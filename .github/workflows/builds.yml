@@ -22,22 +22,19 @@ jobs:
             artifact: cph26ny-linux
             target: x86_64-unknown-linux-gnu
             suffix: ""
-            shell: bash
           - os: macos-14
             label: macOS Apple Silicon
             artifact: cph26ny-macos
             target: aarch64-apple-darwin
             suffix: ""
-            shell: bash
           - os: windows-latest
             label: Windows x86-64
             artifact: cph26ny-windows
             target: x86_64-pc-windows-gnu
             suffix: .exe
-            shell: msys2 {0}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up MinGW
         if: matrix.os == 'windows-latest'
@@ -49,7 +46,7 @@ jobs:
 
       - name: Configure MinGW tools
         if: matrix.os == 'windows-latest'
-        shell: msys2 {0}
+        shell: bash
         run: |
           echo 'CC=gcc' >> "$GITHUB_ENV"
           echo 'CXX=g++' >> "$GITHUB_ENV"
@@ -61,7 +58,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - name: Build and test cgui core
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: |
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             cmake -S cgui -B build/cgui -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_MAKE_PROGRAM=mingw32-make -DCMAKE_BUILD_TYPE=Release
@@ -72,11 +69,11 @@ jobs:
           ctest --test-dir build/cgui --output-on-failure
 
       - name: Test C+ frontend
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: cargo test --target ${{ matrix.target }}
 
       - name: Smoke-test native and C fallback compilers
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: |
           native_log="$(cargo run --target ${{ matrix.target }} -- build examples/hello.cp -o "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}" 2>&1)"
           printf '%s\n' "$native_log"
@@ -92,11 +89,11 @@ jobs:
           "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}"
 
       - name: Build compiler release binary
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Upload desktop compiler and cgui library
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -110,9 +107,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -127,7 +124,7 @@ jobs:
       - name: Build CpH26NY APK with cgui
         run: gradle --no-daemon :app:assembleDebug
       - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cph26ny-android-apk
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -139,7 +136,7 @@ jobs:
     runs-on: macos-14
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Build iPhoneOS and simulator slices
         run: |
           mkdir -p build/ios/device build/ios/simulator
@@ -155,7 +152,7 @@ jobs:
             -library build/ios/simulator/libcgui.a -headers cgui/include \
             -output build/ios/cgui.xcframework
       - name: Upload iOS cgui framework
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cph26ny-ios-cgui-xcframework
           path: build/ios/cgui.xcframework
