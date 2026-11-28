@@ -351,7 +351,7 @@ impl Parser {
                 for argument in args { Self::postfix(argument, out); }
                 out.push(format!("C{name}:{}", args.len()));
             }
-            Expr::Button(id, label) => out.push(format!("U{}:{}", hex(id.as_bytes()), hex(label.as_bytes()))),
+            Expr::Button(id, label) => out.push(format!("Q{}:{}", hex(id.as_bytes()), hex(label.as_bytes()))),
             Expr::Unsafe(value) => Self::postfix(value, out),
             Expr::Unary(op, value) => { Self::postfix(value, out); out.push((*op).into()); }
             Expr::Binary(left, op, right) => {

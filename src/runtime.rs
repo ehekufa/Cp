@@ -164,7 +164,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let first_arg = stack.len() - count;
             let args = stack.drain(first_arg..).collect();
             stack.push(call_ffi(name, args, ffi_functions)?);
-        } else if let Some(button) = token.strip_prefix('U') {
+        } else if let Some(button) = token.strip_prefix('Q') {
             let (id_hex, label_hex) = button.split_once(':').ok_or_else(|| format!("неверная кнопка в IR: {token}"))?;
             let id = super::decode_hex(id_hex)?;
             let label = super::decode_hex(label_hex)?;
