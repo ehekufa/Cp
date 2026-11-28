@@ -11,9 +11,6 @@ final class GlBridge {
     static native void nativeSurfaceCreated(android.content.res.AssetManager assets, String fontAssetPath);
     static native void nativeSetState(String titles, String output, int controlsMode);
     static native void nativeSetTab(int tab);
-    static native void nativeScroll(float delta, int width, int height);
-    static native void nativeSetDemoInput(String value);
-    static native String nativeGetDemoInput();
     static native void nativeSetFilter(int filter);
     static native void nativeToggleTheme();
     static native void nativeSetGameMode(boolean enabled);
