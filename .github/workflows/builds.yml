@@ -127,11 +127,8 @@ jobs:
           linked_binary="$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}"
           if ! cargo run ${{ matrix.target_args }} -- build examples/ffi_linked.cp -o "$linked_binary" --link-search "$RUNNER_TEMP" --link-lib cplus_ffi_test > "$RUNNER_TEMP/ffi-link-build.log" 2>&1; then
             cat "$RUNNER_TEMP/ffi-link-build.log"
-            detail="$(tail -n 35 "$RUNNER_TEMP/ffi-link-build.log")"
-            detail="${detail//'%'/'%25'}"
-            detail="${detail//$'\\r'/'%0D'}"
-            detail="${detail//$'\\n'/'%0A'}"
-            echo "::error title=FFI linked build diagnostic::${detail}"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/ffi-link-build.log")"
+            echo "::error title=FFI linked build log (base64)::${detail}"
             exit 1
           fi
           cat "$RUNNER_TEMP/ffi-link-build.log"
