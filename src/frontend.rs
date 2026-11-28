@@ -109,15 +109,16 @@ impl Parser {
                 if self.in_task { return Err("image нельзя вызывать внутри spawn".into()); }
                 self.expect(Token::LParen, "(")?;
                 let path = match self.take() { Token::String(value) => value, token => return Err(format!("image ожидает путь к изображению, получено {token:?}")) };
-                let mut bounds = [0i64; 4];
-                for bound in &mut bounds {
+                let mut bounds = Vec::with_capacity(4);
+                for _ in 0..4 {
                     self.expect(Token::Comma, ",")?;
-                    *bound = match self.take() { Token::Number(value) => value, token => return Err(format!("координаты image должны быть целыми числами, получено {token:?}")) };
+                    let bound = self.expr(0)?;
+                    if self.ty(&bound)? != Ty::Int { return Err("координаты и размеры image должны быть целыми числами".into()); }
+                    bounds.push(self.ir_expr(&bound));
                 }
                 self.expect(Token::RParen, ")")?;
                 self.expect(Token::Semicolon, ";")?;
                 if !valid_resource_path(&path, &["png", "jpg", "jpeg", "webp"]) { return Err(format!("image ожидает относительный .png/.jpg/.webp путь внутри проекта: {path}")); }
-                if bounds[2] <= 0 || bounds[3] <= 0 || bounds.iter().any(|v| *v < -100000 || *v > 100000) { return Err("размер image должен быть положительным; координаты ограничены ±100000 dp".into()); }
                 self.ir.push_str(&format!("UI_IMAGE\t{}\t{}\t{}\t{}\t{}\n", hex(path.as_bytes()), bounds[0], bounds[1], bounds[2], bounds[3]));
             }
             "play_sound" | "play_music" => {

@@ -279,12 +279,18 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 _ => return Err("print ожидал строку".into()),
             },
             ["UI_LABEL", encoded] => ui.add_label(super::decode_hex(encoded)?)?,
-            ["UI_IMAGE", encoded, x, y, width, height] => {
+            ["UI_IMAGE", encoded, x_expr, y_expr, width_expr, height_expr] => {
                 super::decode_hex(encoded)?;
-                let parse_bound = |value: &str| value.parse::<i64>().map_err(|_| "некорректная координата image в IR".to_owned());
-                let (x, y, width, height) = (parse_bound(x)?, parse_bound(y)?, parse_bound(width)?, parse_bound(height)?);
-                if width <= 0 || height <= 0 || [x, y, width, height].iter().any(|value| *value < -100000 || *value > 100000) { return Err("недопустимые границы image в IR".into()); }
-                ui.add_media(format!("IMAGE\t{encoded}\t{x}\t{y}\t{width}\t{height}"))?;
+                let mut bounds = Vec::with_capacity(4);
+                for expression in [x_expr, y_expr, width_expr, height_expr] {
+                    match eval_postfix(expression, &variables, ffi_functions, ui, clicked_id)? {
+                        RuntimeValue::Int(value) if (-100000..=100000).contains(&value) => bounds.push(value),
+                        RuntimeValue::Int(_) => return Err("координаты image ограничены ±100000 dp".into()),
+                        _ => return Err("координаты и размеры image должны быть целыми числами".into()),
+                    }
+                }
+                if bounds[2] <= 0 || bounds[3] <= 0 { return Err("размер image должен быть положительным".into()); }
+                ui.add_media(format!("IMAGE\t{encoded}\t{}\t{}\t{}\t{}", bounds[0], bounds[1], bounds[2], bounds[3]))?;
             }
             ["UI_SOUND", encoded] | ["UI_MUSIC", encoded] => {
                 super::decode_hex(encoded)?;

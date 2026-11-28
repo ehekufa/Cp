@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn c_abi_runs_image_and_audio_resource_commands() {
-        let source = r#"fn main() { image("assets/sprite.png", 12, 24, 160, 90); play_sound("assets/click.wav"); play_music("assets/theme.ogg"); stop_music(); }"#;
+        let source = r#"fn main() { let x = 10; image("assets/sprite.png", x + 2, 24, 160, 90); play_sound("assets/click.wav"); play_music("assets/theme.ogg"); stop_music(); }"#;
         let output = compiler::run_source(source).unwrap();
         assert!(output.contains("\x1eIMAGE\t6173736574732f7370726974652e706e67\t12\t24\t160\t90\n"));
         assert!(output.contains("\x1eSOUND\t6173736574732f636c69636b2e776176\n"));
