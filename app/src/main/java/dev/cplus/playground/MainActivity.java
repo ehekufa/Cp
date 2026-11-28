@@ -1,18 +1,25 @@
 package dev.cplus.playground;
 
 import android.app.Activity;
-import android.content.res.AssetManager;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
-import android.opengl.GLSurfaceView;
 import android.os.Bundle;
-import android.view.MotionEvent;
-import java.io.BufferedReader;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -20,58 +27,247 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import javax.microedition.khronos.egl.EGLConfig;
-import javax.microedition.khronos.opengles.GL10;
 
-/** Android host for the C+ catalog, native UI bridge, media assets, and reference Snake game. */
+/** Native Android/Java Material-style shell for the C+ catalog, programs, and Snake game. */
 public final class MainActivity extends Activity {
-    private static final String UI_FONT_CONFIG = "fonts/ui-font.txt";
+    private static final int PRIMARY = 0xff6750a4;
+    private static final int ON_PRIMARY = Color.WHITE;
+    private static final int PRIMARY_CONTAINER = 0xffeaddff;
+    private static final int SECONDARY_CONTAINER = 0xffe8def8;
+    private static final int ON_SECONDARY_CONTAINER = 0xff1d192b;
+    private static final int SURFACE = 0xfffef7ff;
+    private static final int SURFACE_CONTAINER = 0xfff3edf7;
+    private static final int SURFACE_HIGH = 0xffece6f0;
+    private static final int ON_SURFACE = 0xff1d1b20;
+    private static final int ON_SURFACE_VARIANT = 0xff49454f;
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
+    private static final int STYLE_MEDIUM = 10;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
-    private NativeSurface surface;
-    private volatile String mainSource;
-    private volatile boolean snakeMode;
-    private MediaPlayer musicPlayer;
     private final List<MediaPlayer> soundPlayers = new ArrayList<>();
-    private volatile boolean destroyed;
-    private volatile boolean controlsMode;
+    private LinearLayout appBar;
+    private LinearLayout contentColumn;
+    private SnakeGameView snakeGameView;
+    private MediaPlayer musicPlayer;
+    private volatile String mainSource;
     private volatile String activeSource;
     private volatile String activePath;
+    private volatile boolean destroyed;
 
-    @Override public void onCreate(Bundle state) {
+    @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
-        surface = new NativeSurface();
-        setContentView(surface);
+        buildShell();
         loadMenu();
+    }
+
+    private void buildShell() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(SURFACE);
+        root.setFitsSystemWindows(true);
+        setContentView(root);
+
+        appBar = new LinearLayout(this);
+        appBar.setGravity(Gravity.CENTER_VERTICAL);
+        appBar.setOrientation(LinearLayout.HORIZONTAL);
+        appBar.setPadding(dp(20), 0, dp(20), 0);
+        appBar.setBackgroundColor(SURFACE_CONTAINER);
+        root.addView(appBar, new LinearLayout.LayoutParams(-1, dp(72)));
+
+        contentColumn = new LinearLayout(this);
+        contentColumn.setOrientation(LinearLayout.VERTICAL);
+        contentColumn.setPadding(dp(20), dp(18), dp(20), dp(12));
+        root.addView(contentColumn, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        rebuildAppBar("home", "");
+    }
+
+    private void rebuildAppBar(String page, String title) {
+        appBar.removeAllViews();
+        if (!"home".equals(page)) {
+            TextView back = text("‹", 34, PRIMARY, Typeface.NORMAL);
+            back.setGravity(Gravity.CENTER);
+            back.setContentDescription("Назад к каталогу");
+            appBar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            back.setOnClickListener(v -> showHome());
+        }
+
+        TextView logo = text("C+", 21, Color.WHITE, Typeface.BOLD);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(circle(PRIMARY));
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        if (!"home".equals(page)) logoParams.setMargins(dp(8), 0, 0, 0);
+        appBar.addView(logo, logoParams);
+
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setPadding(dp(12), 0, 0, 0);
+        TextView brandName = text("CpH26NY", 18, ON_SURFACE, STYLE_MEDIUM);
+        TextView brandSub = text("C+  ·  OPENGL ES 3.0", 10, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        brandSub.setLetterSpacing(0.12f);
+        brand.addView(brandName);
+        brand.addView(brandSub);
+        appBar.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+
+        if ("home".equals(page)) {
+            TextView year = text("2026", 13, ON_SURFACE_VARIANT, Typeface.NORMAL);
+            year.setLetterSpacing(0.18f);
+            appBar.addView(year);
+        } else {
+            TextView pageTitle = text(title, 15, ON_SURFACE_VARIANT, STYLE_MEDIUM);
+            pageTitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+            appBar.addView(pageTitle);
+        }
     }
 
     private void loadMenu() {
         worker.execute(() -> {
             try {
-                String rootSource = readProjectSource("main.cp");
-                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(rootSource);
+                String source = readProjectSource("main.cp");
+                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(source);
+                mainSource = source;
+                activeSource = source;
+                activePath = "main.cp";
                 synchronized (entries) {
                     entries.clear();
                     entries.addAll(loaded);
                 }
-                activePath = "main.cp";
-                activeSource = rootSource;
-                mainSource = rootSource;
-                if (!loaded.isEmpty()) {
-                    launch(0);
-                    return;
-                }
-                CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
-                showProgramResult(mainResult);
+                runOnUiThread(() -> {
+                    if (destroyed) return;
+                    showHome();
+                    if (loaded.isEmpty()) {
+                        CguiBridge.ProgramResult result = CguiBridge.runProgram(source, null);
+                        showProgramResult(result);
+                    }
+                });
             } catch (Exception error) {
-                publish("", "Ошибка запуска main.cp: " + error.getMessage(), false);
+                runOnUiThread(() -> showError("Не удалось открыть main.cp", error));
             }
         });
+    }
+
+    private void showHome() {
+        if (destroyed) return;
+        if (snakeGameView != null) {
+            snakeGameView.setActive(false);
+            snakeGameView = null;
+        }
+        activePath = "main.cp";
+        activeSource = mainSource;
+        synchronized (activeButtons) { activeButtons.clear(); }
+        rebuildAppBar("home", "");
+        contentColumn.removeAllViews();
+
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 700;
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        columns.setGravity(Gravity.TOP);
+        if (wide) {
+            contentColumn.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            ScrollView homeScroll = new ScrollView(this);
+            homeScroll.setFillViewport(true);
+            homeScroll.setClipToPadding(false);
+            contentColumn.addView(homeScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            homeScroll.addView(columns, new ScrollView.LayoutParams(-1, -2));
+        }
+
+        LinearLayout catalog = new LinearLayout(this);
+        catalog.setOrientation(LinearLayout.VERTICAL);
+        int columnPad = wide ? dp(10) : 0;
+        catalog.setPadding(columnPad, dp(2), wide ? dp(16) : 0, 0);
+        LinearLayout.LayoutParams catalogParams = wide
+                ? new LinearLayout.LayoutParams(0, -1, 0.98f)
+                : new LinearLayout.LayoutParams(-1, -2);
+        columns.addView(catalog, catalogParams);
+
+        TextView heading = text("Игры и проекты", 26, ON_SURFACE, Typeface.NORMAL);
+        catalog.addView(heading);
+        TextView subtitle = text("Выбери программу, чтобы запустить её", 14, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        subtitle.setPadding(0, dp(4), 0, dp(18));
+        catalog.addView(subtitle);
+
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.setFillViewport(false);
+        listScroll.setClipToPadding(false);
+        catalog.addView(listScroll, new LinearLayout.LayoutParams(-1, wide ? 0 : -2, wide ? 1 : 0));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(list, new ScrollView.LayoutParams(-1, -2));
+
+        List<CguiBridge.GameEntry> snapshot;
+        synchronized (entries) { snapshot = new ArrayList<>(entries); }
+        for (int i = 0; i < snapshot.size(); i++) addGameCard(list, snapshot.get(i), i);
+        if (snapshot.isEmpty()) {
+            TextView empty = text("Пока нет пунктов каталога. Добавь game(\"Название\", \"путь.cp\") в main.cp.", 15, ON_SURFACE_VARIANT, Typeface.NORMAL);
+            empty.setPadding(dp(18), dp(22), dp(18), dp(22));
+            empty.setBackground(roundRect(SURFACE_HIGH, 18));
+            list.addView(empty, marginParams(-1, -2, 0, 0, 0, 12));
+        }
+
+        LinearLayout outputColumn = new LinearLayout(this);
+        outputColumn.setOrientation(LinearLayout.VERTICAL);
+        outputColumn.setPadding(wide ? dp(16) : 0, wide ? dp(6) : dp(18), 0, 0);
+        columns.addView(outputColumn, wide
+                ? new LinearLayout.LayoutParams(0, -1, 1.02f)
+                : new LinearLayout.LayoutParams(-1, -2));
+        TextView outputLabel = text("ВЫВОД C+", 12, ON_SURFACE_VARIANT, STYLE_MEDIUM);
+        outputLabel.setLetterSpacing(0.13f);
+        outputLabel.setPadding(dp(4), 0, 0, dp(10));
+        outputColumn.addView(outputLabel);
+        LinearLayout welcome = card(SURFACE_HIGH, 18);
+        welcome.setPadding(dp(20), dp(20), dp(20), dp(20));
+        outputColumn.addView(welcome, wide
+                ? new LinearLayout.LayoutParams(-1, 0, 1)
+                : new LinearLayout.LayoutParams(-1, -2));
+        TextView welcomeTitle = text("Добро пожаловать", 18, ON_SURFACE, STYLE_MEDIUM);
+        welcome.addView(welcomeTitle);
+        TextView welcomeText = text("Здесь появится вывод выбранной C+ программы.\n\nВыбирай игру слева — интерфейс остаётся частью приложения и не требует отдельного браузера.", 15, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        welcomeText.setLineSpacing(dp(5), 1.0f);
+        welcomeText.setPadding(0, dp(10), 0, 0);
+        welcome.addView(welcomeText);
+
+        TextView footer = text("MAIN.CP   ›   GAME(…)   ›   TEST/*.CP", 10, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        footer.setLetterSpacing(0.12f);
+        footer.setPadding(dp(2), dp(10), 0, 0);
+        contentColumn.addView(footer);
+    }
+
+    private void addGameCard(LinearLayout parent, CguiBridge.GameEntry entry, int index) {
+        LinearLayout card = card(SURFACE_HIGH, 18);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(14), dp(14));
+        parent.addView(card, marginParams(-1, -2, 0, 0, 0, dp(10)));
+        TextView glyph = text(gameGlyph(entry.title), 20, PRIMARY, STYLE_MEDIUM);
+        glyph.setGravity(Gravity.CENTER);
+        glyph.setBackground(roundRect(PRIMARY_CONTAINER, 15));
+        card.addView(glyph, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setPadding(dp(14), 0, dp(6), 0);
+        card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+        details.addView(text(entry.title, 16, ON_SURFACE, STYLE_MEDIUM));
+        details.addView(text(entry.sourcePath, 13, ON_SURFACE_VARIANT, Typeface.NORMAL));
+        TextView arrow = text("›", 27, PRIMARY, Typeface.NORMAL);
+        arrow.setGravity(Gravity.CENTER);
+        card.addView(arrow, new LinearLayout.LayoutParams(dp(32), dp(42)));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setForeground(ripple(0x226750a4, 18));
+        card.setOnClickListener(v -> launch(index));
+    }
+
+    private static String gameGlyph(String title) {
+        String lower = title.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("змей")) return "↗";
+        if (lower.contains("снеж")) return "❄";
+        if (lower.contains("медиа") || lower.contains("изображ")) return "♫";
+        return "C+";
     }
 
     private void launch(int index) {
@@ -80,16 +276,26 @@ public final class MainActivity extends Activity {
             if (index < 0 || index >= entries.size()) return;
             entry = entries.get(index);
         }
-        publish(currentTitles(), "Запуск " + entry.sourcePath + "…", false);
+        showLoading(entry.title);
         worker.execute(() -> {
             try {
+                String source = readProjectSource(entry.sourcePath);
+                CguiBridge.ProgramResult result = CguiBridge.runProgram(source, null);
                 activePath = entry.sourcePath;
-                activeSource = readProjectSource(entry.sourcePath);
-                showProgramResult(CguiBridge.runProgram(activeSource, null));
+                activeSource = source;
+                showProgramResult(result);
             } catch (Exception error) {
-                publish(currentTitles(), "Ошибка чтения " + entry.sourcePath + ": " + error.getMessage(), false);
+                runOnUiThread(() -> showError("Не удалось запустить " + entry.title, error));
             }
         });
+    }
+
+    private void showLoading(String title) {
+        rebuildAppBar("detail", title);
+        contentColumn.removeAllViews();
+        TextView loading = text("Запускаем " + title + "…", 17, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        loading.setGravity(Gravity.CENTER);
+        contentColumn.addView(loading, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
     private void showProgramResult(CguiBridge.ProgramResult result) {
@@ -97,54 +303,165 @@ public final class MainActivity extends Activity {
             runOnUiThread(this::showSnakeGame);
             return;
         }
-        runOnUiThread(this::showNativeSurface);
-        StringBuilder display = new StringBuilder();
-        for (String label : result.labels) display.append(label).append('\n');
-        display.append(result.text);
-        if (display.length() > 6000) display.setLength(6000);
-        final List<CguiBridge.UiButton> buttons = new ArrayList<>(result.buttons);
-        if (activePath != null) {
-            if ("main.cp".equals(activePath) && !buttons.isEmpty() && !entries.isEmpty()) buttons.add(new CguiBridge.UiButton("__cplus_games", "Список игр"));
-            else if (!"main.cp".equals(activePath)) buttons.add(new CguiBridge.UiButton("__cplus_back", "← Все игры"));
-        }
+        List<CguiBridge.UiButton> buttons = new ArrayList<>(result.buttons);
         synchronized (activeButtons) {
             activeButtons.clear();
             activeButtons.addAll(buttons);
         }
-        final boolean hasControls = !buttons.isEmpty();
-        String titles = hasControls ? joinButtonLabels(buttons) : currentTitles();
-        String output = display.length() == 0 ? "Программа завершилась без вывода." : display.toString();
-        List<RenderedImage> renderedImages = decodeImages(result.images);
-        if (surface != null) surface.setImages(renderedImages);
+        List<RenderedImage> images = decodeImages(result.images);
         runOnUiThread(() -> {
             if (destroyed) return;
+            showProgramPage(result, buttons, images);
             for (CguiBridge.AudioCommand command : result.audio) playAudio(command);
         });
-        publish(titles, output, hasControls);
+    }
+
+    private void showProgramPage(CguiBridge.ProgramResult result, List<CguiBridge.UiButton> buttons, List<RenderedImage> images) {
+        String title = activePath == null ? "Программа" : activePath.substring(activePath.lastIndexOf('/') + 1);
+        rebuildAppBar("detail", title);
+        contentColumn.removeAllViews();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        contentColumn.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        TextView eyebrow = text("ВЫВОД C+", 12, ON_SURFACE_VARIANT, STYLE_MEDIUM);
+        eyebrow.setLetterSpacing(0.14f);
+        eyebrow.setPadding(dp(2), 0, 0, dp(10));
+        page.addView(eyebrow);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout stack = new LinearLayout(this);
+        stack.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(stack, new ScrollView.LayoutParams(-1, -2));
+
+        LinearLayout outputCard = card(SURFACE_HIGH, 18);
+        outputCard.setPadding(dp(20), dp(18), dp(20), dp(18));
+        stack.addView(outputCard, marginParams(-1, -2, 0, 0, 0, dp(12)));
+        for (String label : result.labels) {
+            TextView line = text(label, 18, ON_SURFACE, STYLE_MEDIUM);
+            line.setPadding(0, 0, 0, dp(8));
+            outputCard.addView(line);
+        }
+        String output = result.text == null ? "" : result.text.trim();
+        TextView outputText = text(output.isEmpty() ? "Программа завершилась без текстового вывода." : output, 16, ON_SURFACE, Typeface.NORMAL);
+        outputText.setLineSpacing(dp(5), 1.0f);
+        outputText.setTextIsSelectable(true);
+        outputCard.addView(outputText);
+
+        for (RenderedImage image : images) {
+            LinearLayout imageCard = card(SURFACE_HIGH, 18);
+            imageCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+            stack.addView(imageCard, marginParams(-1, -2, 0, 0, 0, dp(12)));
+            ImageView preview = new ImageView(this);
+            preview.setImageBitmap(image.bitmap);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setAdjustViewBounds(true);
+            imageCard.addView(preview, new LinearLayout.LayoutParams(-1, dp(240)));
+        }
+
+        if (!buttons.isEmpty()) {
+            TextView actionLabel = text("ДЕЙСТВИЯ", 12, ON_SURFACE_VARIANT, STYLE_MEDIUM);
+            actionLabel.setLetterSpacing(0.14f);
+            actionLabel.setPadding(dp(2), dp(5), 0, dp(8));
+            stack.addView(actionLabel);
+            for (int i = 0; i < buttons.size(); i++) {
+                final int buttonIndex = i;
+                CguiBridge.UiButton action = buttons.get(i);
+                Button button = materialButton(action.label, i == 0);
+                stack.addView(button, marginParams(-1, dp(50), 0, 0, 0, dp(8)));
+                button.setOnClickListener(v -> handleUiAction(buttonIndex));
+            }
+        }
+        TextView footer = text("C+ RUNTIME   ·   " + title.toUpperCase(java.util.Locale.ROOT), 10, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        footer.setLetterSpacing(0.1f);
+        footer.setPadding(dp(2), dp(10), 0, 0);
+        contentColumn.addView(footer);
     }
 
     private void showSnakeGame() {
-        if (destroyed) return;
-        snakeMode = true;
-        GlBridge.nativeSetGameMode(true);
-        surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
-        surface.requestRender();
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            rebuildAppBar("detail", "Змейка");
+            contentColumn.removeAllViews();
+
+            LinearLayout scoreCard = card(SURFACE_CONTAINER, 20);
+            scoreCard.setOrientation(LinearLayout.HORIZONTAL);
+            scoreCard.setGravity(Gravity.CENTER_VERTICAL);
+            scoreCard.setPadding(dp(18), dp(10), dp(18), dp(10));
+            contentColumn.addView(scoreCard, new LinearLayout.LayoutParams(-1, dp(58)));
+            LinearLayout scoreText = new LinearLayout(this);
+            scoreText.setOrientation(LinearLayout.VERTICAL);
+            TextView scoreCaption = text("СЧЁТ", 10, ON_SURFACE_VARIANT, STYLE_MEDIUM);
+            scoreCaption.setLetterSpacing(0.12f);
+            TextView scoreValue = text("0", 18, PRIMARY, STYLE_MEDIUM);
+            scoreText.addView(scoreCaption);
+            scoreText.addView(scoreValue);
+            scoreCard.addView(scoreText, new LinearLayout.LayoutParams(dp(68), -2));
+            TextView instruction = text("Свайпай по полю или используй стрелки", 13, ON_SURFACE_VARIANT, Typeface.NORMAL);
+            scoreCard.addView(instruction, new LinearLayout.LayoutParams(0, -2, 1));
+
+            FrameLayout gameArea = new FrameLayout(this);
+            LinearLayout.LayoutParams areaParams = new LinearLayout.LayoutParams(-1, 0, 1);
+            areaParams.topMargin = dp(14);
+            areaParams.bottomMargin = dp(10);
+            contentColumn.addView(gameArea, areaParams);
+            SnakeGameView game = new SnakeGameView(this);
+            snakeGameView = game;
+            game.setOnScoreChanged(score -> runOnUiThread(() -> scoreValue.setText(String.valueOf(score))));
+            gameArea.addView(game, new FrameLayout.LayoutParams(-1, -1));
+            game.requestFocus();
+
+            LinearLayout controls = new LinearLayout(this);
+            controls.setOrientation(LinearLayout.VERTICAL);
+            controls.setGravity(Gravity.CENTER);
+            contentColumn.addView(controls, new LinearLayout.LayoutParams(-1, dp(128)));
+            addDpadRow(controls, game, 0);
+            addDpadRow(controls, game, 1);
+            addDpadRow(controls, game, 2);
+        });
     }
 
-    private void showNativeSurface() {
-        if (destroyed) return;
-        snakeMode = false;
-        GlBridge.nativeSetGameMode(false);
-        surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
-        surface.requestRender();
+    private void addDpadRow(LinearLayout parent, SnakeGameView game, int row) {
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, dp(40)));
+        if (row == 1) addDirectionButton(line, "←", SnakeGameView.LEFT, game);
+        else if (row == 0) line.addView(new View(this), new LinearLayout.LayoutParams(dp(48), dp(38)));
+        else line.addView(new View(this), new LinearLayout.LayoutParams(dp(48), dp(38)));
+
+        if (row == 0) addDirectionButton(line, "↑", SnakeGameView.UP, game);
+        else if (row == 1) {
+            TextView center = text("•", 20, PRIMARY, STYLE_MEDIUM);
+            center.setGravity(Gravity.CENTER);
+            line.addView(center, new LinearLayout.LayoutParams(dp(48), dp(38)));
+        }
+        else addDirectionButton(line, "↓", SnakeGameView.DOWN, game);
+
+        if (row == 1) addDirectionButton(line, "→", SnakeGameView.RIGHT, game);
+        else line.addView(new View(this), new LinearLayout.LayoutParams(dp(48), dp(38)));
     }
 
-    private void openGameList() {
-        if (mainSource == null) return;
-        activePath = "main.cp";
-        activeSource = mainSource;
-        synchronized (activeButtons) { activeButtons.clear(); }
-        worker.execute(() -> showProgramResult(CguiBridge.runProgram(mainSource, null)));
+    private void addDirectionButton(LinearLayout row, String label, int direction, SnakeGameView game) {
+        TextView button = text(label, 20, PRIMARY, STYLE_MEDIUM);
+        button.setGravity(Gravity.CENTER);
+        button.setBackground(ripple(0x226750a4, 14));
+        button.setContentDescription("Направление " + label);
+        row.addView(button, new LinearLayout.LayoutParams(dp(48), dp(38)));
+        button.setOnClickListener(v -> game.changeDirection(direction));
+    }
+
+    private void handleUiAction(int index) {
+        final CguiBridge.UiButton button;
+        synchronized (activeButtons) {
+            if (index < 0 || index >= activeButtons.size()) return;
+            button = activeButtons.get(index);
+        }
+        String source = activeSource;
+        if (source == null) return;
+        showLoading(button.label);
+        worker.execute(() -> showProgramResult(CguiBridge.runProgram(source, button.id)));
     }
 
     private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
@@ -152,23 +469,19 @@ public final class MainActivity extends Activity {
         long totalPixels = 0;
         for (CguiBridge.ImageCommand command : commands) {
             try (InputStream input = getAssets().open(command.path)) {
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeStream(input, null, bounds);
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(input, null, options);
+                if (options.outWidth <= 0 || options.outHeight <= 0 || options.outWidth > 8192 || options.outHeight > 8192)
                     throw new IllegalArgumentException("размер изображения должен быть не больше 8192×8192");
-                }
-                totalPixels += (long) bounds.outWidth * bounds.outHeight;
-                if (totalPixels > 16L * 1024 * 1024) throw new IllegalArgumentException("изображения в кадре превышают лимит 16 мегапикселей");
+                totalPixels += (long) options.outWidth * options.outHeight;
+                if (totalPixels > 16L * 1024 * 1024) throw new IllegalArgumentException("лимит изображений 16 мегапикселей превышен");
                 Bitmap bitmap;
                 try (InputStream pixels = getAssets().open(command.path)) { bitmap = BitmapFactory.decodeStream(pixels); }
-                if (bitmap == null) throw new IllegalArgumentException("формат изображения не поддерживается Android");
-                int[] argb = new int[bitmap.getWidth() * bitmap.getHeight()];
-                bitmap.getPixels(argb, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
-                decoded.add(new RenderedImage(command.path, command.x, command.y, command.width, command.height, bitmap.getWidth(), bitmap.getHeight(), argb));
-                bitmap.recycle();
+                if (bitmap == null) throw new IllegalArgumentException("формат изображения не поддерживается");
+                decoded.add(new RenderedImage(command.path, command.x, command.y, command.width, command.height, bitmap));
             } catch (Exception error) {
-                android.util.Log.w("CpH26NY", "Unable to load image asset " + command.path, error);
+                android.util.Log.w("CpH26NY", "Не удалось открыть изображение " + command.path, error);
             }
         }
         return decoded;
@@ -178,9 +491,7 @@ public final class MainActivity extends Activity {
         if ("STOP_MUSIC".equals(command.kind)) {
             releasePlayer(musicPlayer);
             musicPlayer = null;
-            return;
-        }
-        if ("MUSIC".equals(command.kind)) {
+        } else if ("MUSIC".equals(command.kind)) {
             releasePlayer(musicPlayer);
             musicPlayer = createPlayer(command.path, true, null);
         } else {
@@ -203,7 +514,7 @@ public final class MainActivity extends Activity {
             return player;
         } catch (Exception error) {
             releasePlayer(player);
-            android.util.Log.w("CpH26NY", "Unable to play audio asset " + path, error);
+            android.util.Log.w("CpH26NY", "Не удалось воспроизвести " + path, error);
             return null;
         }
     }
@@ -214,67 +525,23 @@ public final class MainActivity extends Activity {
         try { player.release(); } catch (RuntimeException ignored) { }
     }
 
+    private void showError(String title, Exception error) {
+        rebuildAppBar("detail", title);
+        contentColumn.removeAllViews();
+        TextView message = text(error.getMessage() == null ? "Неизвестная ошибка" : error.getMessage(), 15, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        message.setPadding(dp(18), dp(18), dp(18), dp(18));
+        message.setBackground(roundRect(SURFACE_HIGH, 18));
+        contentColumn.addView(message, new LinearLayout.LayoutParams(-1, -2));
+        Toast.makeText(this, title, Toast.LENGTH_SHORT).show();
+    }
+
     private static final class RenderedImage {
         final String path;
-        final int x, y, width, height, bitmapWidth, bitmapHeight;
-        final int[] argbPixels;
-        RenderedImage(String path, int x, int y, int width, int height, int bitmapWidth, int bitmapHeight, int[] argbPixels) {
-            this.path = path; this.x = x; this.y = y; this.width = width; this.height = height;
-            this.bitmapWidth = bitmapWidth; this.bitmapHeight = bitmapHeight; this.argbPixels = argbPixels;
+        final int x, y, width, height;
+        final Bitmap bitmap;
+        RenderedImage(String path, int x, int y, int width, int height, Bitmap bitmap) {
+            this.path = path; this.x = x; this.y = y; this.width = width; this.height = height; this.bitmap = bitmap;
         }
-    }
-
-    private static String joinButtonLabels(List<CguiBridge.UiButton> buttons) {
-        StringBuilder result = new StringBuilder();
-        for (CguiBridge.UiButton button : buttons) {
-            if (result.length() > 0) result.append('\n');
-            result.append(button.label);
-        }
-        return result.toString();
-    }
-
-    private void handleUiAction(int index) {
-        final CguiBridge.UiButton button;
-        synchronized (activeButtons) {
-            if (index < 0 || index >= activeButtons.size()) return;
-            button = activeButtons.get(index);
-        }
-        if ("__cplus_back".equals(button.id) || "__cplus_games".equals(button.id)) {
-            activePath = "main.cp";
-            activeSource = null;
-            synchronized (activeButtons) { activeButtons.clear(); }
-            publish(currentTitles(), "Выбери программу из main.cp.", false);
-            return;
-        }
-        final String source = activeSource;
-        if (source == null) return;
-        final String labels;
-        synchronized (activeButtons) { labels = joinButtonLabels(activeButtons); }
-        publish(labels, "Нажата кнопка: " + button.label, true);
-        worker.execute(() -> showProgramResult(CguiBridge.runProgram(source, button.id)));
-    }
-
-    private String currentTitles() {
-        StringBuilder titles = new StringBuilder();
-        synchronized (entries) {
-            for (CguiBridge.GameEntry entry : entries) {
-                if (titles.length() > 0) titles.append('\n');
-                titles.append(entry.title);
-            }
-        }
-        return titles.toString();
-    }
-
-    private void publish(String titles, String output) { publish(titles, output, false); }
-
-    private void publish(String titles, String output, boolean showControls) {
-        if (destroyed) return;
-        runOnUiThread(() -> {
-            if (destroyed) return;
-            controlsMode = showControls;
-            GlBridge.nativeSetState(titles, output, showControls ? 1 : 0);
-            if (surface != null) surface.requestRender();
-        });
     }
 
     private String readProjectSource(String path) throws Exception {
@@ -308,9 +575,7 @@ public final class MainActivity extends Activity {
                 String imported = normalizeAssetPath(parent + relative);
                 if (!imported.endsWith(".cp") && !imported.endsWith(".hp")) throw new IllegalArgumentException("импортируются только .cp и .hp файлы: " + imported);
                 expanded.append(expandProjectSource(imported, visited, visiting, totalBytes));
-            } else {
-                expanded.append(line).append('\n');
-            }
+            } else expanded.append(line).append('\n');
         }
         visiting.remove(path);
         return expanded.toString();
@@ -322,17 +587,21 @@ public final class MainActivity extends Activity {
         for (String segment : path.split("/")) {
             if (segment.isEmpty() || segment.equals(".")) continue;
             if (segment.equals("..")) {
-                if (segments.isEmpty()) throw new IllegalArgumentException("путь выходит за пределы каталога проекта");
+                if (segments.isEmpty()) throw new IllegalArgumentException("путь выходит за пределы проекта");
                 segments.remove(segments.size() - 1);
             } else segments.add(segment);
         }
-        if (segments.isEmpty()) throw new IllegalArgumentException("путь к файлу проекта пуст");
-        return String.join("/", segments);
+        if (segments.isEmpty()) throw new IllegalArgumentException("путь к файлу пуст");
+        StringBuilder normalized = new StringBuilder();
+        for (String segment : segments) {
+            if (normalized.length() > 0) normalized.append('/');
+            normalized.append(segment);
+        }
+        return normalized.toString();
     }
 
     private String readAsset(String path) throws Exception {
-        try (InputStream input = getAssets().open(path);
-             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+        try (InputStream input = getAssets().open(path); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int total = 0;
             int count;
@@ -345,14 +614,77 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private LinearLayout card(int color, int radiusDp) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setBackground(roundRect(color, radiusDp));
+        return view;
+    }
+
+    private Button materialButton(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(15);
+        button.setAllCaps(false);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTextColor(primary ? ON_PRIMARY : ON_SECONDARY_CONTAINER);
+        button.setBackground(roundRect(primary ? PRIMARY : SECONDARY_CONTAINER, 18));
+        button.setElevation(dp(1));
+        return button;
+    }
+
+    private TextView text(String value, float sp, int color, int style) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        view.setTypeface(style == STYLE_MEDIUM ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT,
+                style == STYLE_MEDIUM ? Typeface.NORMAL : style);
+        return view;
+    }
+
+    private GradientDrawable roundRect(int color, int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radiusDp));
+        return shape;
+    }
+
+    private GradientDrawable circle(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setShape(GradientDrawable.OVAL);
+        return shape;
+    }
+
+    private android.graphics.drawable.Drawable ripple(int color, int radiusDp) {
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(color), roundRect(Color.TRANSPARENT, radiusDp), null);
+    }
+
+    private LinearLayout.LayoutParams marginParams(int width, int height, int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, height);
+        params.setMargins(left, top, right, bottom);
+        return params;
+    }
+
+    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
     @Override protected void onPause() {
-        if (surface != null) surface.onPause();
+        if (snakeGameView != null) snakeGameView.setActive(false);
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (surface != null) surface.onResume();
+        if (snakeGameView != null) snakeGameView.setActive(true);
+    }
+
+    @Override public void onBackPressed() {
+        if (!"main.cp".equals(activePath)) {
+            showHome();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override protected void onDestroy() {
@@ -363,91 +695,5 @@ public final class MainActivity extends Activity {
         for (MediaPlayer player : new ArrayList<>(soundPlayers)) releasePlayer(player);
         soundPlayers.clear();
         super.onDestroy();
-    }
-
-    private static String loadFontPath(AssetManager assets) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(assets.open(UI_FONT_CONFIG), StandardCharsets.UTF_8))) {
-            String path = reader.readLine();
-            if (path != null) {
-                path = path.trim();
-                if (path.startsWith("fonts/") && !path.contains("..") && (path.endsWith(".ttf") || path.endsWith(".otf"))) return path;
-            }
-        } catch (Exception ignored) { }
-        return "fonts/DejaVuSans.ttf";
-    }
-
-    private final class NativeSurface extends GLSurfaceView {
-        private final NativeRenderer renderer;
-
-        NativeSurface() {
-            super(MainActivity.this);
-            setEGLContextClientVersion(3);
-            setPreserveEGLContextOnPause(true);
-            renderer = new NativeRenderer(getAssets());
-            setRenderer(renderer);
-            setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
-            setFocusable(true);
-            setFocusableInTouchMode(true);
-        }
-
-        void setImages(List<RenderedImage> images) {
-            renderer.setImages(images);
-            queueEvent(renderer::uploadImages);
-            requestRender();
-        }
-
-        @Override public boolean onTouchEvent(MotionEvent event) {
-            if (snakeMode) {
-                int result = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
-                if (result == -2) openGameList();
-                requestRender();
-                return true;
-            }
-            if (event.getAction() == MotionEvent.ACTION_UP) {
-                int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
-                if (selected >= 0) {
-                    if (controlsMode) handleUiAction(selected);
-                    else launch(selected);
-                }
-                return true;
-            }
-            return true;
-        }
-    }
-
-    private static final class NativeRenderer implements GLSurfaceView.Renderer {
-        private final AssetManager assets;
-        private int width;
-        private int height;
-        private volatile List<RenderedImage> images = new ArrayList<>();
-
-        NativeRenderer(AssetManager assets) {
-            this.assets = assets;
-        }
-
-        void setImages(List<RenderedImage> next) { images = new ArrayList<>(next); }
-
-        void uploadImages() {
-            GlBridge.nativeClearImages();
-            for (RenderedImage image : images) {
-                int result = GlBridge.nativeSetImage(image.x, image.y, image.width, image.height,
-                        image.bitmapWidth, image.bitmapHeight, image.argbPixels);
-                if (result != 0) android.util.Log.w("CpH26NY", "Native GL rejected image asset " + image.path);
-            }
-        }
-
-        @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-            GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
-            uploadImages();
-        }
-
-        @Override public void onSurfaceChanged(GL10 gl, int newWidth, int newHeight) {
-            width = newWidth;
-            height = newHeight;
-        }
-
-        @Override public void onDrawFrame(GL10 gl) {
-            GlBridge.nativeRender(width, height);
-        }
     }
 }
