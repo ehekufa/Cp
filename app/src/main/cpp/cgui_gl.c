@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <GLES3/gl3.h>
+#include <math.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -26,6 +27,7 @@
 static GLuint program;
 static GLuint font_texture;
 static uint8_t *font_alpha;
+static float glyph_advances[703];
 static GLfloat *text_vertices;
 static size_t text_vertices_capacity;
 static size_t text_vertices_used;
@@ -42,6 +44,10 @@ static char *menu_titles;
 static char *program_output;
 static unsigned visible_item_count;
 static int ui_controls_mode;
+static int ui_tab;
+static int ui_filter;
+static int dark_theme;
+static unsigned visible_entry_indices[12];
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 #define SNAKE_COLUMNS 18
@@ -62,6 +68,7 @@ static int snake_direction;
 static int snake_next_direction;
 static int snake_score;
 static int snake_game_over;
+static int snake_waiting;
 static int snake_rng = 0x5f3759df;
 static int snake_touch_active;
 static float snake_touch_x;
@@ -85,6 +92,30 @@ static const char *fragment_shader_source =
     "uniform float uTextMode; uniform float uImageMode; in vec2 vUV; in float vCoverage; out vec4 fragColor;"
     "void main(){ vec4 sampleColor=texture(uFont,vUV); vec4 solid=vec4(uColor.rgb,uColor.a*vCoverage*mix(1.0,sampleColor.a,uTextMode));"
     "fragColor=mix(solid,sampleColor*uColor*vCoverage,uImageMode); }";
+
+static uint32_t themed_color(uint32_t color) {
+    if (!dark_theme) return color;
+    const uint32_t alpha = color & 0xff000000u;
+    switch (color & 0x00ffffffu) {
+        case 0x00fef7ffu: return alpha | 0x00141218u;
+        case 0x00f3edf7u: return alpha | 0x00211f26u;
+        case 0x00ece6f0u: return alpha | 0x002b2930u;
+        case 0x00eaddffu: return alpha | 0x004f378bu;
+        case 0x00e8def8u: return alpha | 0x004a4458u;
+        case 0x006750a4u: return alpha | 0x00d0bcffu;
+        case 0x0021005du: return alpha | 0x00eaddffu;
+        case 0x001d1b20u: return alpha | 0x00e6e0e9u;
+        case 0x0049454fu: return alpha | 0x00cac4d0u;
+        case 0x00625b71u: return alpha | 0x00ccc2dcu;
+        case 0x007d5260u: return alpha | 0x00efb8c8u;
+        case 0x0079747eu: return alpha | 0x00938f99u;
+        case 0x001d192bu: return alpha | 0x00e8def8u;
+        case 0x00e1dae5u: return alpha | 0x0049454fu;
+        case 0x008069b5u: return alpha | 0x00d0bcffu;
+        case 0x00ffffffu: return alpha | 0x00381e72u;
+        default: return color;
+    }
+}
 
 static char *copy_text(const char *value) {
     if (value == NULL) return NULL;
@@ -130,6 +161,10 @@ static int load_font_asset(AAssetManager *assets, const char *path) {
     if (atlas == NULL) { free(data); return -1; }
     for (unsigned index = 0; index < 703; ++index) {
         const unsigned cp = codepoint_for_glyph(index);
+        int advance_width = 0, left_side_bearing = 0;
+        stbtt_GetCodepointHMetrics(&font, (int)cp, &advance_width, &left_side_bearing);
+        (void)left_side_bearing;
+        glyph_advances[index] = (float)advance_width * scale / 28.0f;
         int glyph_width = 0, glyph_height = 0, x_offset = 0, y_offset = 0;
         unsigned char *glyph = stbtt_GetCodepointBitmap(&font, scale, scale, (int)cp,
                                                          &glyph_width, &glyph_height, &x_offset, &y_offset);
@@ -260,16 +295,19 @@ static void snake_reset(void) {
     snake_next_direction = SNAKE_RIGHT;
     snake_score = 0;
     snake_game_over = 0;
+    snake_waiting = 1;
     snake_place_food();
     snake_last_tick_ms = monotonic_milliseconds();
 }
 
 static void snake_turn(int requested) {
     if (snake_game_over || requested < SNAKE_UP || requested > SNAKE_LEFT) return;
+    if (snake_waiting) { snake_direction = requested; snake_next_direction = requested; snake_waiting = 0; return; }
     static const int dx[] = {0, 1, 0, -1};
     static const int dy[] = {-1, 0, 1, 0};
     if (dx[snake_direction] + dx[requested] == 0 && dy[snake_direction] + dy[requested] == 0) return;
     snake_next_direction = requested;
+    snake_waiting = 0;
 }
 
 void cgui_gl_set_game_mode(int enabled) {
@@ -316,6 +354,9 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
         else snake_turn(dy > 0 ? SNAKE_DOWN : SNAKE_UP);
     } else if (snake_game_over) {
         snake_reset();
+    } else if (snake_waiting) {
+        snake_waiting = 0;
+        snake_last_tick_ms = monotonic_milliseconds();
     }
     pthread_mutex_unlock(&state_mutex);
     return 1;
@@ -345,6 +386,42 @@ void cgui_gl_set_state(const char *titles, const char *output, int controls_mode
     pthread_mutex_unlock(&state_mutex);
 }
 
+void cgui_gl_set_tab(int tab) {
+    pthread_mutex_lock(&state_mutex);
+    if (tab >= 0 && tab <= 2) ui_tab = tab;
+    pthread_mutex_unlock(&state_mutex);
+}
+
+void cgui_gl_set_filter(int filter) {
+    pthread_mutex_lock(&state_mutex);
+    if (filter >= 0 && filter <= 2) ui_filter = filter;
+    pthread_mutex_unlock(&state_mutex);
+}
+
+void cgui_gl_toggle_theme(void) {
+    pthread_mutex_lock(&state_mutex);
+    dark_theme = !dark_theme;
+    pthread_mutex_unlock(&state_mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetFilter(JNIEnv *env, jclass type, jint filter) {
+    (void)env; (void)type;
+    cgui_gl_set_filter((int)filter);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeToggleTheme(JNIEnv *env, jclass type) {
+    (void)env; (void)type;
+    cgui_gl_toggle_theme();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetTab(JNIEnv *env, jclass type, jint tab) {
+    (void)env; (void)type;
+    cgui_gl_set_tab((int)tab);
+}
+
 JNIEXPORT void JNICALL
 Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output, jint controls_mode) {
     (void)type;
@@ -356,6 +433,7 @@ Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstr
 }
 
 static void submit_quad(float x, float y, float width, float height, uint32_t color, float coverage) {
+    color = themed_color(color);
     const GLfloat x0 = 2.0f * x / (float)screen_width - 1.0f;
     const GLfloat x1 = 2.0f * (x + width) / (float)screen_width - 1.0f;
     const GLfloat y0 = 1.0f - 2.0f * y / (float)screen_height;
@@ -506,18 +584,39 @@ static int append_text_glyph(float x, float y, float width, float height, unsign
     return 1;
 }
 
+static float glyph_advance_for_codepoint(unsigned cp, float size) {
+    const unsigned index = glyph_index(cp);
+    const float em_advance = glyph_advances[index];
+    return size * (em_advance > 0.0f ? em_advance : 0.56f);
+}
+
+static float measure_text_width(const char *text, float size) {
+    if (text == NULL) return 0.0f;
+    const unsigned char *cursor = (const unsigned char *)text;
+    float current = 0.0f, maximum = 0.0f;
+    while (*cursor != 0) {
+        const unsigned cp = utf8_next(&cursor);
+        if (cp == '\n') {
+            if (current > maximum) maximum = current;
+            current = 0.0f;
+        } else current += glyph_advance_for_codepoint(cp, size);
+    }
+    return current > maximum ? current : maximum;
+}
+
 static void text_line(const char *text, float x, float y, float size, float max_width, uint32_t color) {
     if (text == NULL || font_alpha == NULL || screen_width <= 0 || screen_height <= 0) return;
+    color = themed_color(color);
     const unsigned char *cursor = (const unsigned char *)text;
-    const float advance = size * 0.66f;
     const float glyph_width = size * 0.86f;
     const float glyph_height = size * 1.12f;
-    float origin_x = x;
+    const float origin_x = x;
     text_vertices_used = 0;
     while (*cursor != 0) {
         const unsigned cp = utf8_next(&cursor);
         if (cp == '\n') { x = origin_x; y += size * 1.35f; continue; }
-        if (x + advance > origin_x + max_width) { x = origin_x; y += size * 1.35f; }
+        const float advance = glyph_advance_for_codepoint(cp, size);
+        if (x > origin_x && x + advance > origin_x + max_width) { x = origin_x; y += size * 1.35f; }
         if (!append_text_glyph(x, y, glyph_width, glyph_height, glyph_index(cp))) break;
         x += advance;
     }
@@ -572,30 +671,68 @@ static void render_images(float scale) {
 }
 
 static void rounded_rectangle(float x, float y, float width, float height, float radius, uint32_t color) {
-    static const float edge[7] = {0.76f, 0.51f, 0.34f, 0.21f, 0.11f, 0.04f, 0.0f};
-    if (radius <= 0.5f) { rectangle(x, y, width, height, color); return; }
-    const int rows = 14;
-    const float row_height = height / (float)rows;
-    for (int row = 0; row < rows; ++row) {
-        const int from_edge = row < 7 ? row : 13 - row;
-        const float inset = radius * edge[from_edge];
-        rectangle(x + inset, y + row * row_height, width - inset * 2.0f, row_height + 0.5f, color);
+    color = themed_color(color);
+    if (width <= 0.0f || height <= 0.0f) return;
+    if (radius <= 0.5f || screen_width <= 0 || screen_height <= 0) {
+        rectangle(x, y, width, height, color);
+        return;
     }
+    const float max_radius = (width < height ? width : height) * 0.5f;
+    if (radius > max_radius) radius = max_radius;
+    enum { ARC_STEPS = 12, MAX_VERTICES = 4 * (ARC_STEPS + 1) + 2 };
+    GLfloat vertices[MAX_VERTICES * 5];
+    size_t count = 0;
+    const float center_x = x + width * 0.5f;
+    const float center_y = y + height * 0.5f;
+    vertices[count * 5] = 2.0f * center_x / (float)screen_width - 1.0f;
+    vertices[count * 5 + 1] = 1.0f - 2.0f * center_y / (float)screen_height;
+    vertices[count * 5 + 2] = 0.0f; vertices[count * 5 + 3] = 0.0f; vertices[count * 5 + 4] = 1.0f;
+    ++count;
+    const float corner_x[] = {x + width - radius, x + width - radius, x + radius, x + radius};
+    const float corner_y[] = {y + radius, y + height - radius, y + height - radius, y + radius};
+    const float start_angle[] = {-90.0f, 0.0f, 90.0f, 180.0f};
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int step = 0; step <= ARC_STEPS; ++step) {
+            const float angle = (start_angle[corner] + 90.0f * (float)step / ARC_STEPS) * 0.017453292519943295f;
+            const float px = corner_x[corner] + cosf(angle) * radius;
+            const float py = corner_y[corner] + sinf(angle) * radius;
+            vertices[count * 5] = 2.0f * px / (float)screen_width - 1.0f;
+            vertices[count * 5 + 1] = 1.0f - 2.0f * py / (float)screen_height;
+            vertices[count * 5 + 2] = 0.0f; vertices[count * 5 + 3] = 0.0f; vertices[count * 5 + 4] = 1.0f;
+            ++count;
+        }
+    }
+    memcpy(vertices + count * 5, vertices + 5, 5 * sizeof(GLfloat));
+    ++count;
+    const GLfloat rgba[] = {
+        ((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+        (color & 255) / 255.0f, ((color >> 24) & 255) / 255.0f
+    };
+    glUniform4fv(color_uniform, 1, rgba);
+    glUniform1f(text_mode_uniform, 0.0f);
+    glUniform1f(image_mode_uniform, 0.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, font_texture);
+    const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
+    glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices);
+    glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices + 2);
+    glVertexAttribPointer((GLuint)coverage_attribute, 1, GL_FLOAT, GL_FALSE, stride, vertices + 4);
+    glEnableVertexAttribArray((GLuint)position_attribute);
+    glEnableVertexAttribArray((GLuint)uv_attribute);
+    glEnableVertexAttribArray((GLuint)coverage_attribute);
+    glDrawArrays(GL_TRIANGLE_FAN, 0, (GLsizei)count);
 }
 
 static void draw_centered_text(const char *text, float center_x, float baseline_y, float size, float max_width, uint32_t color) {
     if (text == NULL) return;
-    const unsigned char *cursor = (const unsigned char *)text;
-    unsigned count = 0;
-    while (*cursor != 0) { (void)utf8_next(&cursor); ++count; }
-    const float advance = size * 0.66f;
-    float width = (float)count * advance;
+    float width = measure_text_width(text, size);
     if (width > max_width) width = max_width;
     text_line(text, center_x - width / 2.0f, baseline_y, size, max_width, color);
 }
 
 static void snake_tick(void) {
     const uint64_t now = monotonic_milliseconds();
+    if (snake_waiting) { snake_last_tick_ms = now; return; }
     if (snake_last_tick_ms == 0) { snake_last_tick_ms = now; return; }
     if (now - snake_last_tick_ms < 145u) return;
     if (now - snake_last_tick_ms > 700u) snake_last_tick_ms = now - 145u;
@@ -629,11 +766,11 @@ static void render_snake(float width, float height, float scale) {
     const uint32_t on_surface = 0xff1d1b20;
     const uint32_t on_variant = 0xff49454f;
     const uint32_t primary = 0xff6750a4;
-    const uint32_t on_primary = 0xffffffff;
     const uint32_t primary_container = 0xffeaddff;
     const uint32_t on_primary_container = 0xff21005d;
     const uint32_t tertiary = 0xff7d5260;
-    glClearColor(((surface >> 16) & 255)/255.0f, ((surface >> 8) & 255)/255.0f, (surface & 255)/255.0f, 1.0f);
+    const uint32_t background = themed_color(surface);
+    glClearColor(((background >> 16) & 255)/255.0f, ((background >> 8) & 255)/255.0f, (background & 255)/255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     const float pad = 16.0f;
@@ -700,15 +837,24 @@ static void render_snake(float width, float height, float scale) {
         draw_centered_text(arrows[direction], (button_x[direction] + button/2) * scale, (button_y[direction] + 34.0f) * scale, 27.0f * scale, button * scale, ink);
     }
 
-    if (snake_game_over) {
-        rounded_rectangle(pad * scale, (logical_height * 0.5f - 62.0f) * scale,
-                          (logical_width - pad * 2.0f) * scale, 124.0f * scale, 24.0f * scale, 0xffeaddff);
-        draw_centered_text("ИГРА ОКОНЧЕНА", logical_width * 0.5f * scale, (logical_height * 0.5f - 8.0f) * scale,
-                           22.0f * scale, (logical_width - pad * 4) * scale, on_primary_container);
-        char result[64];
-        (void)snprintf(result, sizeof(result), "Счёт: %d · коснись для рестарта", snake_score);
-        draw_centered_text(result, logical_width * 0.5f * scale, (logical_height * 0.5f + 22.0f) * scale,
-                           12.0f * scale, (logical_width - pad * 4) * scale, on_primary_container);
+    if (snake_game_over || snake_waiting) {
+        const float card_width = logical_width < 392.0f ? logical_width - pad * 2.0f : 360.0f;
+        const float card_height = 116.0f;
+        const float card_x = (logical_width - card_width) * 0.5f;
+        const float card_y = logical_height * 0.5f - card_height * 0.5f;
+        rounded_rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale,
+                          22.0f * scale, 0x66fef7ff);
+        rounded_rectangle(card_x * scale, card_y * scale, card_width * scale, card_height * scale,
+                          26.0f * scale, primary_container);
+        draw_centered_text(snake_game_over ? "ИГРА ОКОНЧЕНА" : "СВАЙПНИ, ЧТОБЫ НАЧАТЬ",
+                           logical_width * 0.5f * scale, (card_y + 40.0f) * scale,
+                           snake_game_over ? 19.0f * scale : 16.0f * scale,
+                           (card_width - 24.0f) * scale, on_primary_container);
+        char result[72];
+        if (snake_game_over) (void)snprintf(result, sizeof(result), "Счёт: %d · коснись для рестарта", snake_score);
+        else (void)snprintf(result, sizeof(result), "Счёт: 0 · нажми стрелку или свайпни поле");
+        draw_centered_text(result, logical_width * 0.5f * scale, (card_y + 72.0f) * scale,
+                           11.0f * scale, (card_width - 24.0f) * scale, on_primary_container);
     }
 }
 
@@ -719,46 +865,286 @@ static unsigned count_lines(const char *text) {
     return lines;
 }
 
-static void render_landscape(const char *titles, const char *output, float scale, float pad) {
-    const float left_width = (float)screen_width * 0.47f;
-    const float right_x = (float)screen_width * 0.52f;
-    const float right_width = (float)screen_width - right_x - pad;
-    rectangle(0, 0, (float)screen_width, 70*scale, 0xfff3edf7);
-    rounded_rectangle(pad, 16*scale, 48*scale, 48*scale, 15*scale, 0xff6750a4);
-    text_line("C+", pad + 9*scale, 28*scale, 20*scale, 34*scale, 0xffffffff);
-    text_line("CpH26NY", 78*scale, 18*scale, 17*scale, 180*scale, 0xff1d1b20);
-    text_line("OPENGL ES 3.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff6750a4);
-    text_line("2026", (float)screen_width - 70*scale, 28*scale, 12*scale, 52*scale, 0xff625b71);
-    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xff1d1b20);
-    text_line(ui_controls_mode ? "Действия игры" : "Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff49454f);
+static unsigned wrapped_line_count(const char *text, float size, float max_width) {
+    if (text == NULL || *text == 0 || max_width <= 0.0f) return 1;
+    const unsigned char *cursor = (const unsigned char *)text;
+    unsigned lines = 1;
+    float line_width = 0.0f;
+    while (*cursor != 0) {
+        const unsigned cp = utf8_next(&cursor);
+        if (cp == '\n') { ++lines; line_width = 0.0f; continue; }
+        const float advance = glyph_advance_for_codepoint(cp, size);
+        if (line_width > 0.0f && line_width + advance > max_width) { ++lines; line_width = 0.0f; }
+        line_width += advance;
+    }
+    return lines;
+}
 
-    unsigned available = (unsigned)((((float)screen_height / scale) - 190.0f) / 53.0f);
-    if (available < 1) available = 1;
-    if (available > 12) available = 12;
-    unsigned count = count_lines(titles);
-    if (count > available) count = available;
-    visible_item_count = count;
-    const float row_y = 145*scale;
-    const float row_step = 53*scale;
+static void draw_brand_bar(float scale, float width) {
+    const float bar_height = 64.0f * scale;
+    rectangle(0.0f, 0.0f, width, bar_height, 0xfff3edf7);
+    rounded_rectangle(18.0f * scale, 8.0f * scale, 48.0f * scale, 48.0f * scale,
+                      24.0f * scale, 0xff6750a4);
+    draw_centered_text("C+", 42.0f * scale, 39.0f * scale, 20.0f * scale, 42.0f * scale, 0xffffffff);
+    text_line("CpH26NY", 78.0f * scale, 13.0f * scale, 18.0f * scale, 220.0f * scale, 0xff1d1b20);
+    text_line("C+ PROJECT  ·  MATERIAL 3", 78.0f * scale, 39.0f * scale, 10.0f * scale, 260.0f * scale, 0xff6750a4);
+    text_line("2026", width - 62.0f * scale, 24.0f * scale, 12.0f * scale, 48.0f * scale, 0xff625b71);
+    rounded_rectangle(width - 150.0f * scale, 12.0f * scale, 32.0f * scale, 32.0f * scale,
+                      16.0f * scale, 0xffece6f0);
+    draw_centered_text(dark_theme ? "◑" : "◐", (width - 134.0f) * scale, 33.0f * scale,
+                       15.0f * scale, 26.0f * scale, 0xff6750a4);
+    rounded_rectangle(width - 106.0f * scale, 12.0f * scale, 32.0f * scale, 32.0f * scale,
+                      16.0f * scale, 0xffe8def8);
+    draw_centered_text("···", (width - 90.0f) * scale, 33.0f * scale, 13.0f * scale,
+                       26.0f * scale, 0xff49454f);
+}
+
+static void draw_bottom_navigation(float scale, float width, float height) {
+    const float nav_height = 64.0f * scale;
+    const float top = height - nav_height;
+    const float item_width = width / 3.0f;
+    rectangle(0.0f, top, width, nav_height, 0xfff3edf7);
+    for (int item = 0; item < 3; ++item) {
+        const float center = item_width * ((float)item + 0.5f);
+        const uint32_t ink = item == ui_tab ? 0xff1d1b20 : 0xff49454f;
+        if (item == ui_tab)
+            rounded_rectangle(center - 42.0f * scale, top + 5.0f * scale, 84.0f * scale, 30.0f * scale,
+                              15.0f * scale, 0xffe8def8);
+        const char *icon = item == 0 ? "C+" : (item == 1 ? "···" : "i");
+        const char *label = item == 0 ? "Каталог" : (item == 1 ? "Журнал" : "О проекте");
+        draw_centered_text(icon, center, top + 25.0f * scale, 13.0f * scale, 44.0f * scale, ink);
+        draw_centered_text(label, center, top + 50.0f * scale, 10.0f * scale, item_width - 4.0f * scale, ink);
+    }
+}
+
+static void draw_fab(float scale, float width, float height) {
+    const float nav_top = height - 64.0f * scale;
+    const float size = 54.0f * scale;
+    const float x = width - 20.0f * scale - size;
+    const float y = nav_top - 66.0f * scale;
+    rounded_rectangle(x, y, size, size, 18.0f * scale, 0xffeaddff);
+    draw_centered_text("▶", x + size * 0.5f, y + 35.0f * scale, 17.0f * scale, size, 0xff21005d);
+}
+
+static void draw_filter_chips(float x, float y, float scale, float max_width) {
+    static const char *labels[] = {"Все", "Игры", "Медиа"};
+    static const float widths[] = {52.0f, 64.0f, 74.0f};
+    float cursor = x;
+    for (int i = 0; i < 3; ++i) {
+        const float chip_width = widths[i] * scale;
+        if (cursor + chip_width > x + max_width) break;
+        const uint32_t fill = i == ui_filter ? 0xffe8def8u : 0xfffef7ffu;
+        rounded_rectangle(cursor, y, chip_width, 30.0f * scale, 15.0f * scale, 0xff79747eu);
+        rounded_rectangle(cursor + scale, y + scale, chip_width - 2.0f * scale, 28.0f * scale,
+                          14.0f * scale, fill);
+        draw_centered_text(labels[i], cursor + chip_width * 0.5f, y + 20.0f * scale,
+                           11.0f * scale, chip_width - 8.0f * scale,
+                           i == ui_filter ? 0xff1d192bu : 0xff49454fu);
+        cursor += (chip_width + 8.0f * scale);
+    }
+}
+
+static int project_matches_filter(const char *title, const char *path) {
+    if (ui_filter == 0 || path == NULL) return 1;
+    const int is_media = strstr(path, "media") != NULL || strstr(path, "image") != NULL ||
+                         strstr(title, "Медиа") != NULL || strstr(title, "Изображ") != NULL;
+    return ui_filter == 2 ? is_media : !is_media;
+}
+
+static void draw_project_rows(const char *titles, float x, float y, float width, float scale, unsigned limit, float row_step, float row_height) {
     char *copy = copy_text(titles);
-    if (copy != NULL) {
-        unsigned index = 0;
-        for (char *line = strtok(copy, "\n"); line != NULL && index < count; line = strtok(NULL, "\n"), ++index) {
-            const float y = row_y + index * row_step;
-            rounded_rectangle(pad, y, left_width - 2*pad, 45*scale, 13*scale, 0xffece6f0);
-            text_line(line, pad + 12*scale, y + 13*scale, 15*scale, left_width - 4*pad - 36*scale, 0xff1d1b20);
-            text_line(">", left_width - 33*scale, y + 12*scale, 18*scale, 22*scale, 0xff6750a4);
+    visible_item_count = 0;
+    if (copy == NULL) return;
+    unsigned source_index = 0;
+    unsigned shown = 0;
+    for (char *line = strtok(copy, "\n"); line != NULL && shown < limit; line = strtok(NULL, "\n"), ++source_index) {
+        char *description = strchr(line, '\t');
+        if (description != NULL) *description++ = '\0';
+        if (!project_matches_filter(line, description)) continue;
+        const float row_y = y + (float)shown * row_step;
+        rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffece6f0);
+        rounded_rectangle(x + 10.0f * scale, row_y + (row_height - 40.0f * scale) * 0.5f,
+                          40.0f * scale, 40.0f * scale, 14.0f * scale, 0xffeaddff);
+        draw_centered_text(description != NULL ? "C+" : "›", x + 30.0f * scale,
+                           row_y + row_height * 0.5f + 5.0f * scale, 17.0f * scale,
+                           36.0f * scale, 0xff6750a4);
+        text_line(line, x + 62.0f * scale, row_y + (description != NULL ? 10.0f : 18.0f) * scale,
+                  15.0f * scale, width - 106.0f * scale, 0xff1d1b20);
+        if (description != NULL)
+            text_line(description, x + 62.0f * scale, row_y + 35.0f * scale, 10.0f * scale,
+                      width - 108.0f * scale, 0xff625b71);
+        text_line("›", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
+                  20.0f * scale, 20.0f * scale, 0xff6750a4);
+        if (shown < 12) visible_entry_indices[shown] = source_index;
+        ++shown;
+    }
+    visible_item_count = shown;
+    free(copy);
+}
+
+static float draw_output_card(const char *output, float x, float y, float width, float scale, float max_height) {
+    const float inset = 16.0f * scale;
+    const float text_size = 14.0f * scale;
+    const float text_width = width - inset * 2.0f;
+    const unsigned lines = wrapped_line_count(output, text_size, text_width);
+    float height = 2.0f * inset + (float)lines * text_size * 1.42f;
+    if (height < 76.0f * scale) height = 76.0f * scale;
+    if (height > max_height) height = max_height;
+    rounded_rectangle(x, y, width, height, 18.0f * scale, 0xffece6f0);
+    if (output != NULL && *output != 0)
+        text_line(output, x + inset, y + inset, text_size, text_width, 0xff1d1b20);
+    return height;
+}
+
+static void render_landscape(const char *titles, const char *output, float scale) {
+    const float width = (float)screen_width;
+    const float height = (float)screen_height;
+    const float logical_height = height / scale;
+    const float pad = 22.0f * scale;
+    const float nav_top = height - 64.0f * scale;
+    const float left_width = width * 0.47f;
+    const float right_x = width * 0.51f;
+    const float right_width = width - right_x - pad;
+    draw_brand_bar(scale, width);
+
+    const char *left_title = ui_tab == 0 ? (ui_controls_mode ? "Действия" : "Каталог проектов") :
+                             (ui_tab == 1 ? "Журнал" : "О проекте");
+    const char *left_subtitle = ui_tab == 0 ? (ui_controls_mode ? "Нажми действие программы" : "Все проекты из main.cp") :
+                                (ui_tab == 1 ? "Последний вывод C+ runtime" : "Встроенный C+ Playground");
+    text_line(left_title, pad, 80.0f * scale, 22.0f * scale, left_width - pad * 2.0f, 0xff1d1b20);
+    text_line(left_subtitle, pad, 109.0f * scale, 12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
+
+    if (ui_tab == 0 && !ui_controls_mode) draw_filter_chips(pad, 126.0f * scale, scale, left_width - pad * 2.0f);
+    const float logical_row_y = ui_controls_mode ? 142.0f : 164.0f;
+    const float row_y = logical_row_y * scale;
+    const float row_step = 68.0f * scale;
+    const float row_height = 60.0f * scale;
+    unsigned limit = 0;
+    if (ui_tab == 0) {
+        const float room = (nav_top / scale - 10.0f - logical_row_y) / 68.0f;
+        limit = room > 0.0f ? (unsigned)room : 0;
+        if (limit > 12) limit = 12;
+        const unsigned total = count_lines(titles);
+        if (limit > total) limit = total;
+        draw_project_rows(titles, pad, row_y, left_width - pad * 2.0f, scale, limit, row_step, row_height);
+    } else {
+        visible_item_count = 0;
+        rounded_rectangle(pad, row_y, left_width - pad * 2.0f, 82.0f * scale, 18.0f * scale,
+                          ui_tab == 1 ? 0xffe8def8 : 0xffeaddff);
+        text_line(ui_tab == 1 ? "Журнал C+" : "CpH26NY", pad + 16.0f * scale, row_y + 16.0f * scale,
+                  17.0f * scale, left_width - pad * 2.0f - 32.0f * scale, 0xff21005d);
+        text_line(ui_tab == 1 ? "Текущий результат программы" : "Нативный Material 3 UI",
+                  pad + 16.0f * scale, row_y + 47.0f * scale, 11.0f * scale,
+                  left_width - pad * 2.0f - 32.0f * scale, 0xff49454f);
+        if (ui_tab == 2) {
+            text_line("C+ проекты запускаются через общий runtime.", pad, row_y + 105.0f * scale,
+                      12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
+            text_line("Каталог управляется файлом main.cp.", pad, row_y + 132.0f * scale,
+                      12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
         }
-        free(copy);
     }
 
-    text_line("ВЫВОД C+", right_x, 84*scale, 12*scale, right_width, 0xff625b71);
-    const float output_y = 108*scale;
-    const float output_height = (float)screen_height - output_y - 22*scale;
-    rounded_rectangle(right_x, output_y, right_width, output_height, 18*scale, 0xffece6f0);
-    if (output != NULL && *output != 0) text_line(output, right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff1d1b20);
-    else text_line("Выбери программу слева.", right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff49454f);
-    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, (float)screen_height - 14*scale, 9*scale, left_width - 2*pad, 0xff625b71);
+    const char *right_title = ui_tab == 0 ? "ВЫВОД C+" : (ui_tab == 1 ? "ПОСЛЕДНИЙ ВЫВОД" : "О ПРИЛОЖЕНИИ");
+    text_line(right_title, right_x, 80.0f * scale, 12.0f * scale, right_width, 0xff625b71);
+    const float hero_y = 104.0f * scale;
+    const float hero_height = ui_tab == 0 && !ui_controls_mode ? 80.0f * scale : 60.0f * scale;
+    rounded_rectangle(right_x, hero_y, right_width, hero_height, 18.0f * scale,
+                      ui_tab == 2 ? 0xffeaddff : 0xffe8def8);
+    const char *hero_title = ui_tab == 2 ? "C+ Playground" : (ui_controls_mode ? "Программа запущена" : "Привет! Выбирай проект");
+    const char *hero_subtitle = ui_tab == 2 ? "Android · C+ · native UI" :
+                                (ui_controls_mode ? "Доступны действия из исходного кода" : "Интерфейс Material 3 · работает офлайн");
+    text_line(hero_title, right_x + 17.0f * scale, hero_y + 14.0f * scale, 17.0f * scale,
+              right_width - 34.0f * scale, 0xff21005d);
+    text_line(hero_subtitle, right_x + 17.0f * scale, hero_y + 43.0f * scale, 11.0f * scale,
+              right_width - 34.0f * scale, 0xff49454f);
+
+    float output_y = hero_y + hero_height + 20.0f * scale;
+    if (ui_tab == 0 || ui_tab == 1) {
+        text_line(ui_tab == 0 ? "ВЫВОД ПРОГРАММЫ" : "ЖУРНАЛ ВЫПОЛНЕНИЯ",
+                  right_x, output_y, 10.0f * scale, right_width, 0xff625b71);
+        output_y += 18.0f * scale;
+        const char *visible_output = output != NULL && *output != 0 ? output : "Выбери проект в каталоге, чтобы увидеть вывод.";
+        float remaining = nav_top - output_y - 12.0f * scale;
+        if (remaining > 0.0f) (void)draw_output_card(visible_output, right_x, output_y, right_width, scale, remaining);
+    } else {
+        rounded_rectangle(right_x, output_y, right_width, 74.0f * scale, 18.0f * scale, 0xfff3edf7);
+        draw_centered_text("NATIVE · C+ RUNTIME", right_x + right_width * 0.5f,
+                           output_y + 42.0f * scale, 13.0f * scale, right_width - 24.0f * scale, 0xff6750a4);
+    }
+
+    if (ui_tab == 0 && !ui_controls_mode && ui_filter == 0 && visible_item_count > 0) draw_fab(scale, width, height);
+    draw_bottom_navigation(scale, width, height);
+    render_images(scale);
+    (void)logical_height;
+}
+
+static void render_portrait(const char *titles, const char *output, float scale) {
+    const float width = (float)screen_width;
+    const float height = (float)screen_height;
+    const float pad = 18.0f * scale;
+    const float nav_top = height - 64.0f * scale;
+    draw_brand_bar(scale, width);
+    text_line(ui_tab == 0 ? (ui_controls_mode ? "Действия программы" : "Каталог проектов") :
+              (ui_tab == 1 ? "Журнал C+" : "О проекте"), pad, 78.0f * scale, 23.0f * scale,
+              width - pad * 2.0f, 0xff1d1b20);
+    text_line(ui_tab == 0 ? "Проекты из корневого main.cp" :
+              (ui_tab == 1 ? "Последний запуск и вывод" : "C+ Playground · Android"),
+              pad, 110.0f * scale, 12.0f * scale, width - pad * 2.0f, 0xff49454f);
+
+    float content_y = 136.0f * scale;
+    if (ui_tab == 0) {
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 78.0f * scale, 18.0f * scale, 0xffeaddff);
+        text_line("C+ Playground", pad + 16.0f * scale, content_y + 14.0f * scale,
+                  18.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff21005d);
+        text_line("Material 3 · нативный интерфейс", pad + 16.0f * scale, content_y + 45.0f * scale,
+                  11.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
+        content_y += 96.0f * scale;
+        text_line(ui_controls_mode ? "ДЕЙСТВИЯ" : "ТВОИ ПРОЕКТЫ", pad, content_y, 10.0f * scale,
+                  width - 2.0f * pad, 0xff6750a4);
+        content_y += 18.0f * scale;
+        if (!ui_controls_mode) {
+            draw_filter_chips(pad, content_y, scale, width - 2.0f * pad);
+            content_y += 38.0f * scale;
+        }
+        const float row_y = content_y;
+        const float row_step = 66.0f * scale;
+        const float row_height = 58.0f * scale;
+        float room = (nav_top / scale - row_y / scale - 150.0f) / 66.0f;
+        unsigned limit = room > 0.0f ? (unsigned)room : 0;
+        if (limit > 10) limit = 10;
+        const unsigned total = count_lines(titles);
+        if (limit > total) limit = total;
+        draw_project_rows(titles, pad, row_y, width - 2.0f * pad, scale, limit, row_step, row_height);
+        content_y = row_y + (float)limit * row_step + 5.0f * scale;
+    } else {
+        visible_item_count = 0;
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 82.0f * scale, 18.0f * scale,
+                          ui_tab == 1 ? 0xffe8def8 : 0xffeaddff);
+        text_line(ui_tab == 1 ? "Журнал выполнения" : "О приложении",
+                  pad + 16.0f * scale, content_y + 16.0f * scale, 17.0f * scale,
+                  width - 2.0f * pad - 32.0f * scale, 0xff21005d);
+        text_line(ui_tab == 1 ? "Последний результат C+" : "C+ · Android · Material 3",
+                  pad + 16.0f * scale, content_y + 47.0f * scale, 11.0f * scale,
+                  width - 2.0f * pad - 32.0f * scale, 0xff49454f);
+        content_y += 98.0f * scale;
+    }
+
+    if (ui_tab != 2) {
+        text_line(ui_tab == 0 ? "ВЫВОД C+" : "ПОСЛЕДНИЙ ВЫВОД", pad, content_y,
+                  10.0f * scale, width - 2.0f * pad, 0xff625b71);
+        content_y += 18.0f * scale;
+        const char *visible_output = output != NULL && *output != 0 ? output : "Выбери проект, чтобы увидеть результат.";
+        const float remaining = nav_top - content_y - 10.0f * scale;
+        if (remaining > 0.0f) (void)draw_output_card(visible_output, pad, content_y, width - 2.0f * pad, scale, remaining);
+    } else {
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 76.0f * scale, 18.0f * scale, 0xfff3edf7);
+        text_line("Проекты загружаются из main.cp.", pad + 16.0f * scale,
+                  content_y + 19.0f * scale, 12.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
+        text_line("Все экраны нарисованы в C / GLES.", pad + 16.0f * scale,
+                  content_y + 44.0f * scale, 11.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
+    }
+    if (ui_tab == 0 && !ui_controls_mode && ui_filter == 0 && visible_item_count > 0) draw_fab(scale, width, height);
+    draw_bottom_navigation(scale, width, height);
     render_images(scale);
 }
 
@@ -767,11 +1153,14 @@ void cgui_gl_render(int width, int height) {
     screen_width = width;
     screen_height = height;
     glViewport(0, 0, width, height);
-    glClearColor(254.0f/255.0f, 247.0f/255.0f, 1.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(program);
 
     pthread_mutex_lock(&state_mutex);
+    const uint32_t background = themed_color(0xfffef7ffu);
+    glClearColor(((background >> 16) & 255u) / 255.0f,
+                 ((background >> 8) & 255u) / 255.0f,
+                 (background & 255u) / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
     if (snake_mode) {
         const float horizontal_scale = (float)width / 400.0f;
         const float vertical_scale = (float)height / 780.0f;
@@ -785,51 +1174,14 @@ void cgui_gl_render(int width, int height) {
     if (width > height * 1.1f) {
         const float horizontal_scale = (float)width / 820.0f;
         const float vertical_scale = (float)height / 400.0f;
-        const float landscape_scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-        render_landscape(titles, output, landscape_scale, 22.0f * landscape_scale);
-        pthread_mutex_unlock(&state_mutex);
-        return;
+        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        render_landscape(titles, output, scale > 0.0f ? scale : 1.0f);
+    } else {
+        const float horizontal_scale = (float)width / 400.0f;
+        const float vertical_scale = (float)height / 820.0f;
+        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        render_portrait(titles, output, scale > 0.0f ? scale : 1.0f);
     }
-    const float scale = (float)width / 400.0f;
-    const float vertical_scale = (float)height / 820.0f;
-    const float s = scale < vertical_scale ? scale : vertical_scale;
-    const float pad = 22.0f * s;
-    rectangle(0, 0, width, 88*s, 0xfff3edf7);
-    rounded_rectangle(pad, 28*s, 50*s, 50*s, 15*s, 0xff6750a4);
-    text_line("C+", pad + 9*s, 42*s, 20*s, 38*s, 0xffffffff);
-    text_line("CpH26NY", 84*s, 30*s, 17*s, 175*s, 0xff1d1b20);
-    text_line("OPENGL ES 3.0  /  C+ PROJECT", 84*s, 55*s, 10*s, 240*s, 0xff6750a4);
-    text_line("2026", width - 66*s, 39*s, 12*s, 48*s, 0xff625b71);
-    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 112*s, 27*s, width - 2*pad, 0xff1d1b20);
-    text_line("Каталог программ из корневого main.cp", pad, 154*s, 13*s, width - 2*pad, 0xff49454f);
-    text_line(ui_controls_mode ? "ДЕЙСТВИЯ" : "ПРОГРАММЫ", pad, 202*s, 11*s, width - 2*pad, 0xff6750a4);
-
-    unsigned item_count = count_lines(titles);
-    if (item_count > 12) item_count = 12;
-    visible_item_count = item_count;
-    const float item_y = 230*s;
-    const float row_step = 70*s;
-    char *copy = copy_text(titles);
-    if (copy != NULL) {
-        unsigned index = 0;
-        for (char *line = strtok(copy, "\n"); line != NULL && index < item_count; line = strtok(NULL, "\n"), ++index) {
-            const float y = item_y + index * row_step;
-            rounded_rectangle(pad, y, width - 2*pad, 58*s, 16*s, 0xffece6f0);
-            text_line(line, pad + 15*s, y + 20*s, 16*s, width - 4*pad - 60*s, 0xff1d1b20);
-            text_line(">", width - 48*s, y + 18*s, 20*s, 24*s, 0xff6750a4);
-        }
-        free(copy);
-    }
-    float output_y = 450*s;
-    const float content_y = item_y + item_count * row_step + 25*s;
-    if (content_y > output_y) output_y = content_y;
-    if (output_y + 155*s > height - 20*s) output_y = height - 180*s;
-    text_line("ВЫВОД C+", pad, output_y, 11*s, width - 2*pad, 0xff625b71);
-    rounded_rectangle(pad, output_y + 24*s, width - 2*pad, 145*s, 20*s, 0xffece6f0);
-    if (output != NULL && *output != 0) text_line(output, pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff1d1b20);
-    else text_line("Выбери игру из списка.", pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff49454f);
-    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, height - 23*s, 9*s, width - 2*pad, 0xff625b71);
-    render_images(s);
     pthread_mutex_unlock(&state_mutex);
 }
 
@@ -841,33 +1193,57 @@ Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint w
 
 int cgui_gl_touch(float x, float y, int width, int height) {
     if (width <= 0 || height <= 0) return -1;
-    if (width > height * 1.1f) {
-        if (x < width * 0.04f || x > width * 0.47f) return -1;
-        const float horizontal_scale = (float)width / 820.0f;
-        const float vertical_scale = (float)height / 400.0f;
-        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-        const float local_y = y / scale;
-        if (local_y < 145.0f) return -1;
-        const float relative_y = local_y - 145.0f;
-        const unsigned index = (unsigned)(relative_y / 53.0f);
-        pthread_mutex_lock(&state_mutex);
-        const unsigned count = visible_item_count;
-        pthread_mutex_unlock(&state_mutex);
-        if (index >= count || (relative_y - index * 53.0f) > 45.0f) return -1;
-        return (int)index;
-    }
-    if (x < width * 0.04f || x > width * 0.96f) return -1;
-    const float horizontal_scale = (float)width / 400.0f;
-    const float vertical_scale = (float)height / 820.0f;
+    const int landscape = width > height * 1.1f;
+    const float horizontal_scale = landscape ? (float)width / 820.0f : (float)width / 400.0f;
+    const float vertical_scale = landscape ? (float)height / 400.0f : (float)height / 820.0f;
     const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-    const float local_y = y / scale;
-    if (local_y < 230.0f) return -1;
-    const unsigned index = (unsigned)((local_y - 230.0f) / 70.0f);
+    if (scale <= 0.0f) return -1;
     pthread_mutex_lock(&state_mutex);
+    const int tab = ui_tab;
+    const int controls = ui_controls_mode;
+    const int filter = ui_filter;
     const unsigned count = visible_item_count;
+    unsigned entry_indices[12];
+    memcpy(entry_indices, visible_entry_indices, sizeof(entry_indices));
     pthread_mutex_unlock(&state_mutex);
-    if (index >= count || ((local_y - 230.0f) - index * 70.0f) > 58.0f) return -1;
-    return (int)index;
+
+    const float nav_top = (float)height - 64.0f * scale;
+    if (y >= nav_top) {
+        int item = (int)(x / ((float)width / 3.0f));
+        if (item < 0) item = 0;
+        if (item > 2) item = 2;
+        return 100 + item;
+    }
+    if (y <= 48.0f * scale && x >= (float)width - 154.0f * scale &&
+        x <= (float)width - 116.0f * scale) return 210;
+    if (y <= 48.0f * scale && x >= (float)width - 110.0f * scale &&
+        x <= (float)width - 60.0f * scale) return 102;
+    if (tab == 0 && !controls && filter == 0 && count > 0 && x >= (float)width - 82.0f * scale &&
+        y >= nav_top - 66.0f * scale) return 200;
+    if (tab != 0 || x > (landscape ? (float)width * 0.49f : (float)width)) return -1;
+
+    if (!controls) {
+        const float chip_y = (landscape ? 126.0f : 250.0f) * scale;
+        const float chip_x = (landscape ? 22.0f : 18.0f) * scale;
+        const float chip_widths[] = {52.0f, 64.0f, 74.0f};
+        if (y >= chip_y && y <= chip_y + 30.0f * scale) {
+            float cursor = chip_x;
+            for (int item = 0; item < 3; ++item) {
+                const float next = cursor + chip_widths[item] * scale;
+                if (x >= cursor && x <= next) return 300 + item;
+                cursor = next + 8.0f * scale;
+            }
+        }
+    }
+
+    const float row_top = landscape ? (controls ? 142.0f : 164.0f) * scale
+                                    : (controls ? 250.0f : 288.0f) * scale;
+    const float row_step = (landscape ? 68.0f : 66.0f) * scale;
+    const float row_height = (landscape ? 60.0f : 58.0f) * scale;
+    if (y < row_top || row_step <= 0.0f) return -1;
+    const unsigned index = (unsigned)((y - row_top) / row_step);
+    if (index >= count || index >= 12 || ((y - row_top) - (float)index * row_step) > row_height) return -1;
+    return (int)entry_indices[index];
 }
 
 JNIEXPORT jint JNICALL

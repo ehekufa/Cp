@@ -63,7 +63,11 @@ public final class MainActivity extends Activity {
                 activeSource = rootSource;
                 mainSource = rootSource;
                 if (!loaded.isEmpty()) {
-                    launch(0);
+                    runOnUiThread(() -> {
+                        GlBridge.nativeSetTab(0);
+                        GlBridge.nativeSetFilter(0);
+                        publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
+                    });
                     return;
                 }
                 CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
@@ -141,10 +145,13 @@ public final class MainActivity extends Activity {
 
     private void openGameList() {
         if (mainSource == null) return;
+        showNativeSurface();
         activePath = "main.cp";
         activeSource = mainSource;
         synchronized (activeButtons) { activeButtons.clear(); }
-        worker.execute(() -> showProgramResult(CguiBridge.runProgram(mainSource, null)));
+        GlBridge.nativeSetTab(0);
+        GlBridge.nativeSetFilter(0);
+        publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
     }
 
     private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
@@ -243,7 +250,9 @@ public final class MainActivity extends Activity {
             activePath = "main.cp";
             activeSource = null;
             synchronized (activeButtons) { activeButtons.clear(); }
-            publish(currentTitles(), "Выбери программу из main.cp.", false);
+            GlBridge.nativeSetTab(0);
+            GlBridge.nativeSetFilter(0);
+            publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
             return;
         }
         final String source = activeSource;
@@ -259,7 +268,7 @@ public final class MainActivity extends Activity {
         synchronized (entries) {
             for (CguiBridge.GameEntry entry : entries) {
                 if (titles.length() > 0) titles.append('\n');
-                titles.append(entry.title);
+                titles.append(entry.title).append('\t').append(entry.sourcePath);
             }
         }
         return titles.toString();
@@ -405,7 +414,18 @@ public final class MainActivity extends Activity {
             }
             if (event.getAction() == MotionEvent.ACTION_UP) {
                 int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
-                if (selected >= 0) {
+                if (selected >= 100 && selected <= 102) {
+                    GlBridge.nativeSetTab(selected - 100);
+                    requestRender();
+                } else if (selected >= 300 && selected <= 302) {
+                    GlBridge.nativeSetFilter(selected - 300);
+                    requestRender();
+                } else if (selected == 210) {
+                    GlBridge.nativeToggleTheme();
+                    requestRender();
+                } else if (selected == 200) {
+                    launch(0);
+                } else if (selected >= 0) {
                     if (controlsMode) handleUiAction(selected);
                     else launch(selected);
                 }
