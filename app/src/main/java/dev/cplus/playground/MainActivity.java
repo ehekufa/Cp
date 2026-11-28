@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
         LinearLayout brandText = column();
         brandText.setPadding(dp(12), 0, 0, 0);
         brandText.addView(label("CpH26NY", 15, TEXT, true));
-        brandText.addView(label("C+  ·  NEW YEAR EDITION", 10, MINT, true));
+        brandText.addView(label("cgui " + CguiBridge.nativeVersion() + "  ·  NEW YEAR", 10, MINT, true));
         brand.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1));
         TextView badge = label("✦  2026", 10, GOLD, true);
         badge.setGravity(Gravity.CENTER);

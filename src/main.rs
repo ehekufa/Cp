@@ -209,7 +209,8 @@ fn usage() {
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let backend_source = root.join("backend").join("main.cpp");
-    let backend_binary = env::temp_dir().join(format!("cplus-backend-{}", std::process::id()));
+    let backend_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let backend_binary = env::temp_dir().join(format!("cplus-backend-{}{backend_suffix}", std::process::id()));
     let cxx = env::var("CXX").unwrap_or_else(|_| "c++".into());
     let status = Command::new(cxx).arg("-std=c++17").arg("-O2").arg(&backend_source).arg("-o").arg(&backend_binary)
         .status().map_err(|error| format!("не удалось запустить C++-компилятор: {error}"))?;
@@ -224,8 +225,11 @@ fn build_c(c_path: &Path, binary_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("runtime");
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
-    let status = Command::new(compiler).arg(c_path).arg(runtime.join("cplus_runtime.c"))
-        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread").arg("-o").arg(binary_path)
+    let mut command = Command::new(compiler);
+    command.arg(c_path).arg(runtime.join("cplus_runtime.c"))
+        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2");
+    if !cfg!(windows) { command.arg("-pthread"); }
+    let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
     if status.success() { Ok(()) } else { Err("ошибка сборки сгенерированного C-кода".into()) }
 }
@@ -257,7 +261,7 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
         return Ok(());
     }
 
-    let binary = output.unwrap_or_else(|| input.with_extension(""));
+    let binary = output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }));
     let assembly = temp.join(format!("cplus-{suffix}.s"));
     let native = run_backend("--singularity", &ir_path, &assembly)
         .and_then(|()| build_assembly(&assembly, &binary));

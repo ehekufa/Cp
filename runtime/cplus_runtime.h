@@ -3,7 +3,13 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef HANDLE cp_thread_handle;
+#else
 #include <pthread.h>
+typedef pthread_t cp_thread_handle;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,7 +17,7 @@ extern "C" {
 
 typedef void *(*cp_task_fn)(void *);
 typedef struct {
-    pthread_t thread;
+    cp_thread_handle thread;
     int started;
 } cp_task;
 

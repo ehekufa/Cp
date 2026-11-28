@@ -1,0 +1,163 @@
+name: CpH26NY Cross-platform builds
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop · ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux x86-64
+            artifact: cph26ny-linux
+            target: x86_64-unknown-linux-gnu
+            suffix: ""
+            shell: bash
+          - os: macos-14
+            label: macOS Apple Silicon
+            artifact: cph26ny-macos
+            target: aarch64-apple-darwin
+            suffix: ""
+            shell: bash
+          - os: windows-latest
+            label: Windows x86-64
+            artifact: cph26ny-windows
+            target: x86_64-pc-windows-gnu
+            suffix: .exe
+            shell: msys2 {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MinGW
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+
+      - name: Configure MinGW tools
+        if: matrix.os == 'windows-latest'
+        shell: msys2 {0}
+        run: |
+          echo 'CC=gcc' >> "$GITHUB_ENV"
+          echo 'CXX=g++' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc' >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Build and test cgui core
+        shell: ${{ matrix.shell }}
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cmake -S cgui -B build/cgui -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_MAKE_PROGRAM=mingw32-make -DCMAKE_BUILD_TYPE=Release
+          else
+            cmake -S cgui -B build/cgui -DCMAKE_BUILD_TYPE=Release
+          fi
+          cmake --build build/cgui --parallel
+          ctest --test-dir build/cgui --output-on-failure
+
+      - name: Test C+ frontend
+        shell: ${{ matrix.shell }}
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Smoke-test native and C fallback compilers
+        shell: ${{ matrix.shell }}
+        run: |
+          native_log="$(cargo run --target ${{ matrix.target }} -- build examples/hello.cp -o "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$native_log"
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            grep -q 'Singularity' <<< "$native_log"
+          else
+            grep -q 'C backend' <<< "$native_log"
+          fi
+          "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}"
+          fallback_log="$(cargo run --target ${{ matrix.target }} -- build examples/concurrency.cp -o "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$fallback_log"
+          grep -q 'C backend' <<< "$fallback_log"
+          "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}"
+
+      - name: Build compiler release binary
+        shell: ${{ matrix.shell }}
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload desktop compiler and cgui library
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            target/${{ matrix.target }}/release/cp${{ matrix.suffix }}
+            build/cgui/*cgui*
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android APK + cgui JNI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android SDK, NDK, and CMake
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build CpH26NY APK with cgui
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cph26ny-android-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-cgui:
+    name: iOS cgui XCFramework
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build iPhoneOS and simulator slices
+        run: |
+          mkdir -p build/ios/device build/ios/simulator
+          xcrun --sdk iphoneos clang -std=c11 -O2 -target arm64-apple-ios13.0 -I cgui/include -c cgui/src/cgui.c -o build/ios/device/cgui.o
+          xcrun --sdk iphoneos ar rcs build/ios/device/libcgui.a build/ios/device/cgui.o
+          xcrun --sdk iphonesimulator clang -std=c11 -O2 -target arm64-apple-ios13.0-simulator -I cgui/include -c cgui/src/cgui.c -o build/ios/simulator/cgui-arm64.o
+          xcrun --sdk iphonesimulator clang -std=c11 -O2 -target x86_64-apple-ios13.0-simulator -I cgui/include -c cgui/src/cgui.c -o build/ios/simulator/cgui-x86_64.o
+          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui-arm64.a build/ios/simulator/cgui-arm64.o
+          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui-x86_64.a build/ios/simulator/cgui-x86_64.o
+          xcrun lipo -create build/ios/simulator/libcgui-arm64.a build/ios/simulator/libcgui-x86_64.a -output build/ios/simulator/libcgui.a
+          xcodebuild -create-xcframework \
+            -library build/ios/device/libcgui.a -headers cgui/include \
+            -library build/ios/simulator/libcgui.a -headers cgui/include \
+            -output build/ios/cgui.xcframework
+      - name: Upload iOS cgui framework
+        uses: actions/upload-artifact@v4
+        with:
+          name: cph26ny-ios-cgui-xcframework
+          path: build/ios/cgui.xcframework
+          if-no-files-found: error
+          retention-days: 14
