@@ -727,7 +727,10 @@ static void draw_centered_text(const char *text, float center_x, float baseline_
     if (text == NULL) return;
     float width = measure_text_width(text, size);
     if (width > max_width) width = max_width;
-    text_line(text, center_x - width / 2.0f, baseline_y, size, max_width, color);
+    // Glyph atlas cells place their baseline at 31/40 of the 1.12-em quad.
+    // Convert a requested baseline into text_line's top-left y coordinate.
+    const float text_top = baseline_y - size * 0.868f;
+    text_line(text, center_x - width / 2.0f, text_top, size, max_width, color);
 }
 
 static void snake_tick(void) {
