@@ -1,6 +1,6 @@
 # C+ FFI design and implementation contract
 
-This document tracks the foreign-function interface. The reverse embedding direction has a stable surface in [`include/cplus.h`](../include/cplus.h): C hosts can run C+ source or discover the root menu, and must free returned UTF-8 strings with `cplus_free_string`. A first, deliberately narrow C+ → C interpreter FFI slice is now implemented; it is not yet a general linker/plugin system and has not been built in this environment.
+This document tracks the foreign-function interface. The reverse embedding direction has a stable surface in [`include/cplus.h`](../include/cplus.h): C hosts can run C+ source or discover the root menu, and must free returned UTF-8 strings with `cplus_free_string`. A deliberately narrow C+ → C FFI is implemented in the interpreter and CLI native/C backends; it is not yet a general runtime loader/plugin system. Cross-platform compiler validation runs in CI.
 
 ## Goals
 
@@ -27,19 +27,19 @@ fn main() {
 }
 ```
 
-The prototype supports up to six arguments, `i64` return values, and 64-bit C ABIs. It resolves symbols from the current process/system libraries (`dlsym` on Linux/Android/macOS, UCRT lookup on Windows); it does **not** yet load project-selected plugin libraries, generate bindings, or support native `cp build`/`emit-c` calls. Only call trusted symbols with the exact declared signature. This interpreter FFI is an unsafe capability, not a sandbox.
+The prototype supports up to six arguments (`i64` or `*const u8`), `i64` return values, and 64-bit C ABIs. `cp run` resolves symbols from the current process/system libraries (`dlsym` on Linux/Android/macOS, UCRT lookup on Windows). `cp build` and generated C call symbols through the native linker; pass project libraries with `--link-lib NAME`, `--link-search DIR`, and, when needed, `--link-arg ARG`. This is build-time linking, not runtime loading: selected shared libraries still have to be present on the target machine. Only call trusted symbols with the exact declared signature. FFI is unsafe, not a sandbox.
 
-A later `#[link(name = "...", kind = "dylib")]`/project-manifest mechanism will select libraries. The exact attribute spelling is provisional until the project/package format exists. A raw symbol is never guessed from a C header; generated bindings or an explicit declaration must provide its ABI signature.
+A later project-manifest mechanism may select and package libraries. The exact syntax is provisional until the project/package format exists. A raw symbol is never guessed from a C header; an explicit declaration must provide its ABI signature.
 
 ## Next ABI expansion
 
-After the current integer/string system-symbol interpreter slice is tested on all targets, implement end-to-end:
+Next, implement end-to-end:
 
-- Library selection/loading from project configuration, not hard-coded system symbol lookup.
+- Project-manifest library selection and target packaging; the CLI link flags are an initial manual build interface.
+- Runtime loading of selected shared libraries when that is needed beyond normal linker dependencies.
 - `void`, fixed-width integer, `usize`, `f32`/`f64`, and explicitly typed pointer parameters/returns with correct per-target calling conventions.
 - C-compatible `#[repr(C)]` records after record layout has a specification.
-- Native C backend call generation and link flags, matching the interpreter declaration model.
-- Calling a C test library from CLI-built programs and from Android's shared runtime.
+- Using the same declared native bindings from Android's shared runtime.
 - Exporting selected C+ functions as unmangled `extern "C"` symbols and calling them from a C test harness.
 - Header/binding generation as a separate tool step; no text-based or regex-based source rewriting.
 
@@ -51,21 +51,21 @@ Variadic functions, C++ name mangling/classes/exceptions, callbacks, async callb
 - Raw pointers cannot be dereferenced in safe C+ code. `unsafe` is required for raw FFI calls unless wrapped by a checked safe API.
 - Strings are not implicitly interchangeable with C strings. `CString`/`CStr`-style conversion must state encoding, termination, nullability, and who frees memory.
 - A foreign function's declared signature must match the linked symbol. A mismatch is undefined behavior; the compiler can validate syntax/types, while integration tests validate known bindings.
-- CLI and Android currently share the interpreter call path, but native backend parity is missing. Platform-specific library names and loader behavior must move into manifest/build configuration.
+- Android continues to use the interpreter call path; CLI `cp build` and `cp emit-c` now support the same narrow declaration subset. Platform-specific library names, packaging, and loader behavior must move into manifest/build configuration.
 - Current `unsafe` FFI can call exported symbols in the process/system runtime. Run only trusted `.cp` source while this capability is enabled; a future sandboxed interpreter must disable it unless a registered host capability grants a specific call.
 
 ## Acceptance tests
 
-Already added as source tests (must be run in CI):
+Current acceptance tests in `examples/backend_conformance.cp`, `examples/ffi_linked.cp`, and CI:
 
-- Call a known C runtime symbol with an integer argument and a C string argument; verify the result.
+- Run the same `let mut`/`if`/`while`/boolean/FFI sample through the interpreter, Linux Singularity build, and C emitter; compare output.
+- Compile a tiny static C library and call it from both native `cp build` and `cp emit-c` builds using explicit link search/library options.
 - Reject FFI calls outside `unsafe`, wrong argument counts/types, unsupported declarations, and missing symbols with clear errors.
-- Exercise the same interpreter FFI through the exported Rust C ABI used by Android/JNI.
+- Exercise the interpreter FFI through the exported Rust C ABI used by Android/JNI.
 
 Before general FFI is considered complete:
 
-1. Compile a tiny C shared/static test library in CI and call it from a C+ executable.
-2. Test integer, float, pointer, string conversion, null/error, and exported-symbol cases.
-3. Build and invoke an Android/JNI test binding against the same declaration and verify results on supported ABIs.
-4. Verify library loading, mismatched signatures where detectable, and unsupported targets produce clear diagnostics.
-5. Run memory-safety tests for ownership wrappers; raw pointer calls stay explicitly unsafe.
+1. Test integer, float, pointer, string conversion, null/error, and exported-symbol cases.
+2. Build and invoke an Android/JNI test binding against the same declaration and verify results on supported ABIs.
+3. Verify runtime library loading, mismatched signatures where detectable, and unsupported targets produce clear diagnostics.
+4. Run memory-safety tests for ownership wrappers; raw pointer calls stay explicitly unsafe.

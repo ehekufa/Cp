@@ -6,7 +6,7 @@ use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
-    eprintln!("C+ compiler prototype\n\nUsage:\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  запустить interpreter; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program]");
+    eprintln!("C+ compiler prototype\n\nUsage:\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  запустить interpreter; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]");
 }
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -23,7 +23,7 @@ fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), Str
     if !result.success() { return Err(format!("режим {mode} завершился с кодом {}", result.code().unwrap_or(-1))); }
     Ok(())
 }
-fn build_c(c_path: &Path, binary_path: &Path) -> Result<(), String> {
+fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("runtime");
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
@@ -31,25 +31,23 @@ fn build_c(c_path: &Path, binary_path: &Path) -> Result<(), String> {
     command.arg(c_path).arg(runtime.join("cplus_runtime.c"))
         .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2");
     if !cfg!(windows) { command.arg("-pthread"); }
+    for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
     if status.success() { Ok(()) } else { Err("ошибка сборки сгенерированного C-кода".into()) }
 }
-fn build_assembly(assembly_path: &Path, binary_path: &Path) -> Result<(), String> {
+fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("runtime");
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
-    let status = Command::new(compiler).arg(assembly_path).arg(runtime.join("cplus_runtime.c"))
-        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread").arg("-o").arg(binary_path)
+    let mut command = Command::new(compiler);
+    command.arg(assembly_path).arg(runtime.join("cplus_runtime.c"))
+        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread");
+    for argument in link_args { command.arg(argument); }
+    let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить ассемблер/линкер: {error}"))?;
     if status.success() { Ok(()) } else { Err("ассемблер или линкер завершился с ошибкой".into()) }
 }
-fn run_binary(binary: &Path) -> Result<(), String> {
-    let status = Command::new(binary).status().map_err(|error| format!("не удалось запустить программу: {error}"))?;
-    if status.success() { Ok(()) }
-    else { Err(format!("программа завершилась с кодом {}", status.code().unwrap_or(-1))) }
-}
-
 fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), String> {
     use std::io::{self, Write};
     println!("Приложения из main.cp:");
@@ -66,18 +64,15 @@ fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), 
         value.checked_sub(1).ok_or_else(|| "номер пункта начинается с 1".to_owned())?
     };
     let (_, relative_path) = entries.get(selected).ok_or_else(|| "такого пункта меню нет".to_owned())?;
-    execute("run", &project_root.join(relative_path), None)
+    execute("run", &project_root.join(relative_path), None, &[])
 }
 
-fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), String> {
+fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String]) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.cp") } else { input.to_path_buf() };
     let source = fs::read_to_string(&input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
     if command == "check" { println!("{}: OK", input.display()); return Ok(()); }
     if command != "emit-c" && command != "build" && command != "run" { return Err("неизвестная команда".into()); }
-    if command != "run" && ir.lines().any(|line| line.starts_with("LABEL\t") || line.starts_with("JUMP\t") || line.starts_with("JUMP_IF_FALSE\t") || line.starts_with("SET_") || line.starts_with("LET_B\t") || line.starts_with("PRINT_B\t") || line.starts_with("FFI_DECL\t") || line.split_whitespace().any(|token| token.starts_with('C') && token.contains(':') || matches!(token, "UNARY_NEG" | "LOGICAL_NOT" | "&&" | "||" | "<=" | ">=" | "!=" | "=="))) {
-        return Err("эта возможность пока поддерживается interpreter runtime (`cp run`), но ещё не native backend; следующий этап — унификация backend-ов".into());
-    }
     if command == "run" {
         let entries = game_entries(&ir)?;
         if !entries.is_empty() {
@@ -100,40 +95,25 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
         return Ok(());
     }
 
-    let run_after_build = command == "run";
-    let binary = if run_after_build {
-        temp.join(format!("cplus-run-{suffix}{}", if cfg!(windows) { ".exe" } else { "" }))
-    } else {
-        output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }))
-    };
+    let binary = output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }));
     let assembly = temp.join(format!("cplus-{suffix}.s"));
     let native = run_backend("--singularity", &ir_path, &assembly)
-        .and_then(|()| build_assembly(&assembly, &binary));
+        .and_then(|()| build_assembly(&assembly, &binary, link_args));
     let _ = fs::remove_file(&assembly);
     if native.is_ok() {
         let _ = fs::remove_file(&ir_path);
         println!("Собрано собственным backend Singularity: {}", binary.display());
-        if run_after_build {
-            let result = run_binary(&binary);
-            let _ = fs::remove_file(&binary);
-            return result;
-        }
         return Ok(());
     }
 
     eprintln!("Singularity backend не сработал ({}); переключаюсь на C backend.", native.unwrap_err());
     let generated_c = temp.join(format!("cplus-{suffix}.c"));
     let fallback = run_backend("--c", &ir_path, &generated_c)
-        .and_then(|()| build_c(&generated_c, &binary));
+        .and_then(|()| build_c(&generated_c, &binary, link_args));
     let _ = fs::remove_file(&ir_path);
     let _ = fs::remove_file(&generated_c);
     fallback?;
     println!("Собрано резервным C backend: {}", binary.display());
-    if run_after_build {
-        let result = run_binary(&binary);
-        let _ = fs::remove_file(&binary);
-        return result;
-    }
     Ok(())
 }
 
@@ -155,7 +135,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None) {
+        return match execute("run", &input, None, &[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -166,15 +146,52 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None) {
+        return match execute("run", &input, None, &[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
     }
     if args.len() < 3 { usage(); return ExitCode::from(2); }
     let input = PathBuf::from(&args[2]);
-    let output = args.windows(2).find(|window| window[0] == "-o").map(|window| PathBuf::from(&window[1]));
-    match execute(command, &input, output) {
+    let mut output = None;
+    let mut link_args = Vec::new();
+    let mut index = 3;
+    while index < args.len() {
+        let option = &args[index];
+        index += 1;
+        match option.as_str() {
+            "-o" => {
+                let Some(path) = args.get(index) else { eprintln!("ошибка: после -o нужен путь"); return ExitCode::from(2); };
+                output = Some(PathBuf::from(path));
+                index += 1;
+            }
+            "--link-lib" => {
+                let Some(name) = args.get(index) else { eprintln!("ошибка: после --link-lib нужно имя библиотеки"); return ExitCode::from(2); };
+                if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-')) {
+                    eprintln!("ошибка: неверное имя библиотеки `{name}`"); return ExitCode::from(2);
+                }
+                link_args.push(format!("-l{name}"));
+                index += 1;
+            }
+            "--link-search" => {
+                let Some(path) = args.get(index) else { eprintln!("ошибка: после --link-search нужен каталог"); return ExitCode::from(2); };
+                link_args.push("-L".to_owned());
+                link_args.push(path.clone());
+                index += 1;
+            }
+            "--link-arg" => {
+                let Some(argument) = args.get(index) else { eprintln!("ошибка: после --link-arg нужен аргумент линкера"); return ExitCode::from(2); };
+                link_args.push(argument.clone());
+                index += 1;
+            }
+            other => { eprintln!("ошибка: неизвестный параметр `{other}`"); usage(); return ExitCode::from(2); }
+        }
+    }
+    if command != "build" && !link_args.is_empty() {
+        eprintln!("ошибка: параметры --link-* поддерживаются только командой build");
+        return ExitCode::from(2);
+    }
+    match execute(command, &input, output, &link_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
     }

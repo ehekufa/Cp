@@ -5,3 +5,4 @@
 /examples/hello.c
 /examples/hello
 *.apk
+/.local/android-signing/

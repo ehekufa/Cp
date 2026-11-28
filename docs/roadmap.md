@@ -66,10 +66,10 @@ Define a general game lifecycle, not a Snake-specific host implementation:
 
 ## Current state
 
-- The Rust code is now split into CLI (`src/main.rs`), lexer (`src/lexer.rs`), frontend/parser and IR (`src/frontend.rs`), and interpreter (`src/runtime.rs`); source spans, a separate type checker, golden diagnostics, and all backend parity work remain.
-- The prototype frontend currently supports a small subset (`fn main`, `let`/`let mut`, integer arithmetic and comparisons, booleans/logical operators, strings, `print`, `return`, `if`/`else`, `while`, project menu declarations, and limited `spawn`). It is not yet a general-purpose language; general lexical scope/shadowing, functions, collections, I/O, and graphical/game APIs are still missing.
+- Rust code is split into CLI (`src/main.rs`), lexer (`src/lexer.rs`), frontend/parser and IR (`src/frontend.rs`), and interpreter (`src/runtime.rs`). Source spans, a separate type checker, golden diagnostics, and broader language semantics remain future work; the current backend parity slice is tracked in `examples/backend_conformance.cp`.
+- The prototype frontend supports a small subset (`fn main`, `let`/`let mut`, integer arithmetic and comparisons, booleans/logical operators, strings, `print`, `return`, `if`/`else`, `while`, project menu declarations, and limited `spawn`). It is not yet a general-purpose language; functions, collections, general I/O, and graphical/game APIs are still missing.
 - `game(title, path)` discovery and an Android project menu exist as an initial integration slice.
-- `include/cplus.h` documents the reverse embedding ABI (C host calling the C+ runner/menu API). A narrow interpreter FFI (`i64`, `*const u8`, up to six args, system-process symbols) is implemented in the shared CLI/Android runtime but unverified here; native linking, plugin loading, richer types, and safe wrappers remain in [`ffi-design.md`](ffi-design.md).
+- `include/cplus.h` documents the reverse embedding ABI (C host calling the C+ runner/menu API). A narrow C ABI FFI (`i64`, `*const u8`, up to six args) is available to the interpreter and CLI native/C builds; CLI link flags and a static-library conformance example are documented in [`ffi-design.md`](ffi-design.md). Runtime plugin loading, Android native FFI, richer types, and safe wrappers remain future work.
 - `test/snake.cp` is currently a printed scene, **not a playable Snake game**. It must not be presented as one until milestone 3/4 is complete.
 - The build/test toolchain was unavailable in the last local session (`cargo` was not installed), so the pending menu changes still need CI validation.
 

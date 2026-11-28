@@ -90,6 +90,51 @@ jobs:
           printf '%s\n' "$ffi_log"
           grep -q '^6$' <<< "$ffi_log"
 
+      - name: Smoke-test native and C backend feature parity
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
+          expected="$(printf '3\nmiddle\n1\ntrue\n6')"
+          interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source")"
+          printf '%s\n' "$interpreter"
+          test "$interpreter" = "$expected"
+          binary="$RUNNER_TEMP/cph26ny-backend-parity${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary"
+          actual="$("$binary")"
+          printf '%s\n' "$actual"
+          test "$actual" = "$expected"
+          generated_c="$RUNNER_TEMP/cph26ny-backend-parity.c"
+          c_binary="$RUNNER_TEMP/cph26ny-backend-c${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -o "$c_binary"
+          else
+            cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -pthread -o "$c_binary"
+          fi
+          c_actual="$("$c_binary")"
+          printf '%s\n' "$c_actual"
+          test "$c_actual" = "$expected"
+
+      - name: Smoke-test linkable C ABI libraries
+        shell: bash
+        run: |
+          ${CC:-cc} -std=c11 -c tests/ffi_test_library.c -o "$RUNNER_TEMP/cplus-ffi-test.o"
+          ${AR:-ar} rcs "$RUNNER_TEMP/libcplus_ffi_test.a" "$RUNNER_TEMP/cplus-ffi-test.o"
+          linked_binary="$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- build examples/ffi_linked.cp -o "$linked_binary" --link-search "$RUNNER_TEMP" --link-lib cplus_ffi_test
+          linked_output="$("$linked_binary")"
+          printf '%s\n' "$linked_output"
+          test "$linked_output" = "42"
+          generated_c="$RUNNER_TEMP/cph26ny-ffi-linked.c"
+          c_binary="$RUNNER_TEMP/cph26ny-ffi-linked-c${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- emit-c examples/ffi_linked.cp -o "$generated_c"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -L "$RUNNER_TEMP" -lcplus_ffi_test -o "$c_binary"
+          else
+            cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -L "$RUNNER_TEMP" -lcplus_ffi_test -pthread -o "$c_binary"
+          fi
+          test "$("$c_binary")" = "42"
+
       - name: Smoke-test native and C fallback compilers
         shell: bash
         run: |

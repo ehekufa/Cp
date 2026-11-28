@@ -9,6 +9,10 @@ void cp_print_i64(int64_t value) {
     printf("%" PRId64 "\n", value);
 }
 
+void cp_print_bool(int value) {
+    puts(value ? "true" : "false");
+}
+
 void cp_print_str(const char *value) {
     puts(value != NULL ? value : "null");
 }
