@@ -19,6 +19,7 @@
 #define ATLAS_WIDTH (ATLAS_COLUMNS * ATLAS_CELL_W)
 #define ATLAS_HEIGHT 960
 #define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
+#define TEXT_VERTEX_FLOATS 30
 
 static GLuint program;
 static GLuint font_texture;
@@ -36,6 +37,7 @@ static int screen_width;
 static int screen_height;
 static char *menu_titles;
 static char *program_output;
+static unsigned visible_item_count;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *vertex_shader_source =
@@ -253,9 +255,9 @@ static unsigned glyph_index(unsigned cp) {
 }
 
 static int append_text_glyph(float x, float y, float width, float height, unsigned index) {
-    if (text_vertices_used + 36 > text_vertices_capacity) {
-        size_t capacity = text_vertices_capacity == 0 ? 36 : text_vertices_capacity;
-        while (capacity < text_vertices_used + 36) capacity *= 2;
+    if (text_vertices_used + TEXT_VERTEX_FLOATS > text_vertices_capacity) {
+        size_t capacity = text_vertices_capacity == 0 ? TEXT_VERTEX_FLOATS : text_vertices_capacity;
+        while (capacity < text_vertices_used + TEXT_VERTEX_FLOATS) capacity *= 2;
         GLfloat *grown = (GLfloat *)realloc(text_vertices, capacity * sizeof(GLfloat));
         if (grown == NULL) return 0;
         text_vertices = grown;
@@ -276,7 +278,7 @@ static int append_text_glyph(float x, float y, float width, float height, unsign
         x0,y0,u0,v0,1, x1,y1,u1,v1,1, x1,y0,u1,v0,1
     };
     memcpy(text_vertices + text_vertices_used, quad, sizeof(quad));
-    text_vertices_used += 36;
+    text_vertices_used += TEXT_VERTEX_FLOATS;
     return 1;
 }
 
@@ -321,6 +323,47 @@ static unsigned count_lines(const char *text) {
     return lines;
 }
 
+static void render_landscape(const char *titles, const char *output, float scale, float pad) {
+    const float left_width = (float)screen_width * 0.47f;
+    const float right_x = (float)screen_width * 0.52f;
+    const float right_width = (float)screen_width - right_x - pad;
+    rectangle(pad, 16*scale, 48*scale, 48*scale, 0xff8cf2bd);
+    text_line("C+", pad + 9*scale, 28*scale, 20*scale, 34*scale, 0xff0c111b);
+    text_line("CpH26NY", 78*scale, 18*scale, 17*scale, 180*scale, 0xffeff4fb);
+    text_line("OPENGL ES 2.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff8cf2bd);
+    text_line("2026", (float)screen_width - 70*scale, 28*scale, 12*scale, 52*scale, 0xffffd477);
+    text_line("Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xffeff4fb);
+    text_line("Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff8d9bb0);
+
+    unsigned available = (unsigned)((((float)screen_height / scale) - 190.0f) / 53.0f);
+    if (available < 1) available = 1;
+    if (available > 12) available = 12;
+    unsigned count = count_lines(titles);
+    if (count > available) count = available;
+    visible_item_count = count;
+    const float row_y = 145*scale;
+    const float row_step = 53*scale;
+    char *copy = copy_text(titles);
+    if (copy != NULL) {
+        unsigned index = 0;
+        for (char *line = strtok(copy, "\n"); line != NULL && index < count; line = strtok(NULL, "\n"), ++index) {
+            const float y = row_y + index * row_step;
+            rectangle(pad, y, left_width - 2*pad, 45*scale, 0xff141d2b);
+            text_line(line, pad + 12*scale, y + 13*scale, 15*scale, left_width - 4*pad - 36*scale, 0xffeff4fb);
+            text_line(">", left_width - 33*scale, y + 12*scale, 18*scale, 22*scale, 0xff8cf2bd);
+        }
+        free(copy);
+    }
+
+    text_line("ВЫВОД C+", right_x, 84*scale, 12*scale, right_width, 0xffa6b4c7);
+    const float output_y = 108*scale;
+    const float output_height = (float)screen_height - output_y - 22*scale;
+    rectangle(right_x, output_y, right_width, output_height, 0xff141d2b);
+    if (output != NULL && *output != 0) text_line(output, right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff8cf2bd);
+    else text_line("Выбери программу слева.", right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff8d9bb0);
+    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, (float)screen_height - 14*scale, 9*scale, left_width - 2*pad, 0xff8d9bb0);
+}
+
 void cgui_gl_render(int width, int height) {
     if (width <= 0 || height <= 0 || program == 0) return;
     screen_width = width;
@@ -333,6 +376,14 @@ void cgui_gl_render(int width, int height) {
     pthread_mutex_lock(&state_mutex);
     const char *titles = menu_titles != NULL ? menu_titles : "";
     const char *output = program_output != NULL ? program_output : "";
+    if (width > height * 1.1f) {
+        const float horizontal_scale = (float)width / 820.0f;
+        const float vertical_scale = (float)height / 400.0f;
+        const float landscape_scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        render_landscape(titles, output, landscape_scale, 22.0f * landscape_scale);
+        pthread_mutex_unlock(&state_mutex);
+        return;
+    }
     const float scale = (float)width / 400.0f;
     const float vertical_scale = (float)height / 820.0f;
     const float s = scale < vertical_scale ? scale : vertical_scale;
@@ -348,6 +399,7 @@ void cgui_gl_render(int width, int height) {
 
     unsigned item_count = count_lines(titles);
     if (item_count > 12) item_count = 12;
+    visible_item_count = item_count;
     const float item_y = 230*s;
     const float row_step = 70*s;
     char *copy = copy_text(titles);
@@ -380,12 +432,33 @@ Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint w
 }
 
 int cgui_gl_touch(float x, float y, int width, int height) {
-    if (width <= 0 || height <= 0 || x < width * 0.04f || x > width * 0.96f) return -1;
-    const float scale = (float)width / 400.0f < (float)height / 820.0f ? (float)width / 400.0f : (float)height / 820.0f;
+    if (width <= 0 || height <= 0) return -1;
+    if (width > height * 1.1f) {
+        if (x < width * 0.04f || x > width * 0.47f) return -1;
+        const float horizontal_scale = (float)width / 820.0f;
+        const float vertical_scale = (float)height / 400.0f;
+        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        const float local_y = y / scale;
+        if (local_y < 145.0f) return -1;
+        const float relative_y = local_y - 145.0f;
+        const unsigned index = (unsigned)(relative_y / 53.0f);
+        pthread_mutex_lock(&state_mutex);
+        const unsigned count = visible_item_count;
+        pthread_mutex_unlock(&state_mutex);
+        if (index >= count || (relative_y - index * 53.0f) > 45.0f) return -1;
+        return (int)index;
+    }
+    if (x < width * 0.04f || x > width * 0.96f) return -1;
+    const float horizontal_scale = (float)width / 400.0f;
+    const float vertical_scale = (float)height / 820.0f;
+    const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
     const float local_y = y / scale;
     if (local_y < 230.0f) return -1;
     const unsigned index = (unsigned)((local_y - 230.0f) / 70.0f);
-    if (index >= 12 || ((local_y - 230.0f) - index * 70.0f) > 58.0f) return -1;
+    pthread_mutex_lock(&state_mutex);
+    const unsigned count = visible_item_count;
+    pthread_mutex_unlock(&state_mutex);
+    if (index >= count || ((local_y - 230.0f) - index * 70.0f) > 58.0f) return -1;
     return (int)index;
 }
 
