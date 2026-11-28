@@ -98,6 +98,8 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
             output.push_str(" (воспроизведение доступно в Android host)\n");
         } else if content == "\x1eSTOP_MUSIC" {
             output.push_str("[МУЗЫКА] остановка\n");
+        } else if content == "\x1eSNAKE" {
+            output.push_str("[ИГРА] встроенная Змейка доступна в Android host\n");
         } else {
             output.push_str(line);
         }

@@ -298,6 +298,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 ui.add_media(format!("{kind}\t{encoded}"))?;
             }
             ["UI_STOP_MUSIC"] => ui.add_media("STOP_MUSIC".to_owned())?,
+            ["UI_SNAKE"] => ui.add_media("SNAKE".to_owned())?,
             ["SCOPE_BEGIN"] => scopes.push(std::collections::HashSet::new()),
             ["SCOPE_END"] => {
                 if scopes.len() <= 1 { return Err("SCOPE_END без соответствующего SCOPE_BEGIN".into()); }

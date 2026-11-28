@@ -73,8 +73,9 @@ final class CguiBridge {
         final List<UiButton> buttons;
         final List<ImageCommand> images;
         final List<AudioCommand> audio;
-        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio) {
-            this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.audio = audio;
+        final boolean launchSnake;
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio, boolean launchSnake) {
+            this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.audio = audio; this.launchSnake = launchSnake;
         }
     }
 
@@ -119,11 +120,11 @@ final class CguiBridge {
             requireNativeRuntime();
             byte[] event = eventId == null ? null : eventId.getBytes(StandardCharsets.UTF_8);
             byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8), event);
-            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
             return parseProgramResult(new String(output, StandardCharsets.UTF_8));
         } catch (LinkageError | IllegalStateException error) {
             nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
-            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
         }
     }
 
@@ -132,6 +133,7 @@ final class CguiBridge {
         List<UiButton> buttons = new ArrayList<>();
         List<ImageCommand> images = new ArrayList<>();
         List<AudioCommand> audio = new ArrayList<>();
+        boolean launchSnake = false;
         StringBuilder text = new StringBuilder();
         for (String line : raw.split("\\n", -1)) {
             if (line.startsWith(UI_SEPARATOR + "LABEL\t")) {
@@ -153,11 +155,13 @@ final class CguiBridge {
                 audio.add(new AudioCommand(music ? "MUSIC" : "SOUND", path));
             } else if (line.equals(UI_SEPARATOR + "STOP_MUSIC")) {
                 audio.add(new AudioCommand("STOP_MUSIC", null));
+            } else if (line.equals(UI_SEPARATOR + "SNAKE")) {
+                launchSnake = true;
             } else if (!line.isEmpty()) {
                 text.append(line).append('\n');
             }
         }
-        return new ProgramResult(text.toString(), labels, buttons, images, audio);
+        return new ProgramResult(text.toString(), labels, buttons, images, audio, launchSnake);
     }
 
     private static boolean isSafeAssetPath(String path) {

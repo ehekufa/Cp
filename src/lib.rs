@@ -134,6 +134,12 @@ mod tests {
     }
 
     #[test]
+    fn c_abi_dispatches_builtin_snake_game_view() {
+        let output = compiler::run_source("fn main() { snake(); }").unwrap();
+        assert!(output.contains("\x1eSNAKE\n"));
+    }
+
+    #[test]
     fn c_abi_rejects_unsafe_media_paths_and_dimensions() {
         assert!(compiler::run_source(r#"fn main() { image("../secret.png", 0, 0, 10, 10); }"#).is_err());
         assert!(compiler::run_source(r#"fn main() { play_sound("assets/../../secret.wav"); }"#).is_err());

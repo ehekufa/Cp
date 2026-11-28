@@ -105,6 +105,13 @@ impl Parser {
                 self.expect(Token::Semicolon, ";")?;
                 self.ir.push_str(&format!("UI_LABEL\t{}\n", hex(text.as_bytes())));
             }
+            "snake" => {
+                if self.in_task { return Err("snake нельзя вызывать внутри spawn".into()); }
+                self.expect(Token::LParen, "(")?;
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                self.ir.push_str("UI_SNAKE\n");
+            }
             "image" => {
                 if self.in_task { return Err("image нельзя вызывать внутри spawn".into()); }
                 self.expect(Token::LParen, "(")?;

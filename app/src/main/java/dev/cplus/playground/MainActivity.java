@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-/** Thin Android host for the native OpenGL ES UI; Java is not used to draw the interface. */
+/** Android host for the C+ catalog, native UI bridge, media assets, and reference Snake game. */
 public final class MainActivity extends Activity {
     private static final String UI_FONT_CONFIG = "fonts/ui-font.txt";
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
@@ -38,6 +38,9 @@ public final class MainActivity extends Activity {
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
     private ImageOverlay imageOverlay;
+    private FrameLayout appRoot;
+    private SnakeGameView snakeGameView;
+    private volatile String mainSource;
     private MediaPlayer musicPlayer;
     private final List<MediaPlayer> soundPlayers = new ArrayList<>();
     private volatile boolean destroyed;
@@ -49,12 +52,12 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
-        FrameLayout root = new FrameLayout(this);
+        appRoot = new FrameLayout(this);
         surface = new NativeSurface();
         imageOverlay = new ImageOverlay();
-        root.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        root.addView(imageOverlay, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        setContentView(root);
+        appRoot.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        appRoot.addView(imageOverlay, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(appRoot);
         loadMenu();
     }
 
@@ -69,12 +72,13 @@ public final class MainActivity extends Activity {
                 }
                 activePath = "main.cp";
                 activeSource = rootSource;
-                CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
-                if (loaded.isEmpty() && mainResult.text.isEmpty() && mainResult.labels.isEmpty() && mainResult.buttons.isEmpty()) {
-                    publish("", "main.cp завершился без вывода.", false);
-                } else {
-                    showProgramResult(mainResult);
+                mainSource = rootSource;
+                if (!loaded.isEmpty()) {
+                    launch(0);
+                    return;
                 }
+                CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
+                showProgramResult(mainResult);
             } catch (Exception error) {
                 publish("", "Ошибка запуска main.cp: " + error.getMessage(), false);
             }
@@ -100,13 +104,18 @@ public final class MainActivity extends Activity {
     }
 
     private void showProgramResult(CguiBridge.ProgramResult result) {
+        if (result.launchSnake) {
+            runOnUiThread(this::showSnakeGame);
+            return;
+        }
+        runOnUiThread(this::showNativeSurface);
         StringBuilder display = new StringBuilder();
         for (String label : result.labels) display.append(label).append('\n');
         display.append(result.text);
         if (display.length() > 6000) display.setLength(6000);
         final List<CguiBridge.UiButton> buttons = new ArrayList<>(result.buttons);
-        if (!buttons.isEmpty() && activePath != null) {
-            if ("main.cp".equals(activePath) && !entries.isEmpty()) buttons.add(new CguiBridge.UiButton("__cplus_games", "Список игр"));
+        if (activePath != null) {
+            if ("main.cp".equals(activePath) && !buttons.isEmpty() && !entries.isEmpty()) buttons.add(new CguiBridge.UiButton("__cplus_games", "Список игр"));
             else if (!"main.cp".equals(activePath)) buttons.add(new CguiBridge.UiButton("__cplus_back", "← Все игры"));
         }
         synchronized (activeButtons) {
@@ -123,6 +132,40 @@ public final class MainActivity extends Activity {
             for (CguiBridge.AudioCommand command : result.audio) playAudio(command);
         });
         publish(titles, output, hasControls);
+    }
+
+    private void showSnakeGame() {
+        if (destroyed) return;
+        if (snakeGameView != null) {
+            snakeGameView.dispose();
+            appRoot.removeView(snakeGameView);
+        }
+        surface.onPause();
+        surface.setVisibility(View.GONE);
+        imageOverlay.setVisibility(View.GONE);
+        snakeGameView = new SnakeGameView(this, this::openGameList);
+        appRoot.addView(snakeGameView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        snakeGameView.onResumeGame();
+    }
+
+    private void showNativeSurface() {
+        if (destroyed) return;
+        if (snakeGameView != null) {
+            snakeGameView.dispose();
+            appRoot.removeView(snakeGameView);
+            snakeGameView = null;
+        }
+        surface.setVisibility(View.VISIBLE);
+        imageOverlay.setVisibility(View.VISIBLE);
+        surface.onResume();
+    }
+
+    private void openGameList() {
+        if (mainSource == null) return;
+        activePath = "main.cp";
+        activeSource = mainSource;
+        synchronized (activeButtons) { activeButtons.clear(); }
+        worker.execute(() -> showProgramResult(CguiBridge.runProgram(mainSource, null)));
     }
 
     private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
@@ -338,18 +381,21 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        if (surface != null) surface.onPause();
+        if (snakeGameView != null && snakeGameView.getVisibility() == View.VISIBLE) snakeGameView.onPauseGame();
+        else if (surface != null) surface.onPause();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (surface != null) surface.onResume();
+        if (snakeGameView != null && snakeGameView.getVisibility() == View.VISIBLE) snakeGameView.onResumeGame();
+        else if (surface != null) surface.onResume();
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         worker.shutdownNow();
+        if (snakeGameView != null) snakeGameView.dispose();
         releasePlayer(musicPlayer);
         musicPlayer = null;
         for (MediaPlayer player : new ArrayList<>(soundPlayers)) releasePlayer(player);
