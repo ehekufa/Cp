@@ -10,6 +10,11 @@ typedef struct {
     int label_count;
     int button_count;
     int clicked;
+    int frame_begin_count;
+    int background_count;
+    int image_count;
+    int image_button_count;
+    int frame_end_count;
 } TestState;
 
 static void begin_window(void *userdata, const CguiWidget *window) {
@@ -52,8 +57,36 @@ static int button(void *userdata, const CguiWidget *widget) {
 static const char *editor(void *userdata, CguiWidget *widget) {
     (void)userdata;
     assert(strcmp(cgui_widget_id(widget), "source") == 0);
-    assert(strcmp(cgui_widget_text(widget), "fn main() {}") == 0);
+    assert(strcmp(cgui_widget_text(widget), "fn main() {}") == 0 || strcmp(cgui_widget_text(widget), "fn main() { print(2026); }") == 0);
     return "fn main() { print(2026); }";
+}
+static void image(void *userdata, const CguiWidget *widget) {
+    TestState *state = (TestState *)userdata;
+    assert(cgui_widget_kind(widget) == CGUI_IMAGE);
+    assert(strcmp(cgui_widget_image_path(widget), "test/icon.ppm") == 0);
+    state->image_count++;
+}
+static int image_button(void *userdata, const CguiWidget *widget) {
+    TestState *state = (TestState *)userdata;
+    assert(strcmp(cgui_widget_id(widget), "image-run") == 0);
+    assert(strcmp(cgui_widget_text(widget), "Run image") == 0);
+    assert(strcmp(cgui_widget_image_path(widget), "test/icon.ppm") == 0);
+    state->image_button_count++;
+    return 1;
+}
+static void begin_frame(void *userdata, const CguiWidget *window) {
+    TestState *state = (TestState *)userdata;
+    assert(cgui_widget_kind(window) == CGUI_WINDOW);
+    state->frame_begin_count++;
+}
+static void background(void *userdata, uint32_t color) {
+    TestState *state = (TestState *)userdata;
+    assert(color == 0xff141d2b);
+    state->background_count++;
+}
+static void end_frame(void *userdata) {
+    TestState *state = (TestState *)userdata;
+    state->frame_end_count++;
 }
 static void end_window(void *userdata) {
     TestState *state = (TestState *)userdata;
@@ -66,9 +99,12 @@ static void on_run(CguiWidget *widget, void *userdata) {
 }
 
 int main(void) {
-    assert(strcmp(cgui_version(), "0.2.0") == 0);
+    assert(strcmp(cgui_version(), "0.3.0") == 0);
     TestState state = {0};
-    CguiRenderer renderer = {&state, begin_window, begin_layout, end_layout, text, button, editor, end_window};
+    CguiRenderer renderer = {
+        &state, begin_window, begin_layout, end_layout, text, button, editor, end_window,
+        begin_frame, background, image, image_button, end_frame
+    };
     CguiWidget *window = cgui_window("root", "CpH26NY", 480.0f, 800.0f);
     CguiWidget *column = cgui_column(window, "body");
     CguiWidget *title = cgui_label(column, "greeting", "Happy New Year");
@@ -77,17 +113,32 @@ int main(void) {
     CguiWidget *source = cgui_editor(column, "source", "fn main() {}");
     CguiWidget *examples = cgui_tree(column, "examples", "Examples");
     CguiWidget *example = cgui_label(examples, "example", "hello.cp");
-    assert(window && column && title && run && disabled && source && examples && example);
+    CguiWidget *logo = cgui_image(column, "logo", "test/icon.ppm");
+    CguiWidget *image_run = cgui_image_button(column, "image-run", "Run image", "test/icon.ppm");
+    assert(window && column && title && run && disabled && source && examples && example && logo && image_run);
     assert(cgui_widget_set_enabled(disabled, 0) == 0);
     CguiStyle festive = {0xffeff4fb, 0xff10251d, 0xffffd477, 20.0f, 14.0f, 12.0f};
     assert(cgui_widget_set_style(title, &festive) == 0);
     assert(cgui_widget_on_click(run, on_run, &state) == 0);
+    assert(cgui_widget_on_click(image_run, on_run, &state) == 0);
     assert(cgui_widget_add(source, window) != 0);
     assert(cgui_render(window, &renderer) == 0);
     assert(state.begin_count == 1 && state.end_count == 1 && state.layout_count == 2);
-    assert(state.label_count == 2 && state.button_count == 2 && state.clicked == 1);
+    assert(state.label_count == 2 && state.button_count == 2 && state.clicked == 2);
+    assert(state.frame_begin_count == 1 && state.background_count == 1 && state.frame_end_count == 1);
+    assert(state.image_count == 1 && state.image_button_count == 1);
     assert(cgui_widget_activated(run) == 1 && cgui_widget_activated(disabled) == 0);
+    assert(cgui_widget_activated(image_run) == 1);
     assert(strcmp(cgui_widget_text(source), "fn main() { print(2026); }") == 0);
+
+    CguiFrame frame = {0};
+    assert(cgui_frame_begin(&frame, window, &renderer) == 0 && frame.open);
+    assert(cgui_frame_draw(&frame) == 0 && frame.drawn);
+    assert(cgui_frame_draw(&frame) != 0);
+    assert(cgui_frame_end(&frame) == 0 && !frame.open);
+    assert(cgui_frame_end(&frame) != 0);
+    assert(state.frame_begin_count == 2 && state.background_count == 2 && state.frame_end_count == 2);
+    assert(state.image_count == 2 && state.image_button_count == 2 && state.clicked == 4);
     cgui_widget_destroy(window);
     return 0;
 }

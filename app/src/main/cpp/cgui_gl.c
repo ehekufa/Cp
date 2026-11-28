@@ -185,7 +185,7 @@ static void text_line(const char *text, float x, float y, float size, float max_
         const float right = (float)((column + 1) * ATLAS_CELL_W) / ATLAS_WIDTH;
         const float top = (float)(row * ATLAS_CELL_H) / ATLAS_HEIGHT;
         const float bottom = (float)((row + 1) * ATLAS_CELL_H) / ATLAS_HEIGHT;
-        submit_quad(x, y, glyph_width, glyph_height, left, 1.0f - top, right, 1.0f - bottom, 1, color);
+        submit_quad(x, y, glyph_width, glyph_height, left, top, right, bottom, 1, color);
         x += advance;
     }
 }

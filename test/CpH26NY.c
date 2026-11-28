@@ -28,6 +28,24 @@ static const char *editor(void *userdata, CguiWidget *widget) {
     printf("[editor %s]\n", cgui_widget_id(widget));
     return cgui_widget_text(widget);
 }
+static void begin_frame(void *userdata, const CguiWidget *window) {
+    (void)userdata;
+    printf("[frame begin] %s\n", cgui_widget_text(window));
+}
+static void background(void *userdata, uint32_t color) {
+    (void)userdata;
+    printf("[background #%06x]\n", color & 0x00ffffffu);
+}
+static void image(void *userdata, const CguiWidget *widget) {
+    (void)userdata;
+    printf("[image] %s\n", cgui_widget_image_path(widget));
+}
+static int image_button(void *userdata, const CguiWidget *widget) {
+    (void)userdata;
+    printf("[image button] %s (%s)\n", cgui_widget_text(widget), cgui_widget_image_path(widget));
+    return 0;
+}
+static void end_frame(void *userdata) { (void)userdata; puts("[frame end]"); }
 static void end_window(void *userdata) { (void)userdata; }
 static void run_action(CguiWidget *widget, void *userdata) {
     DemoHost *host = (DemoHost *)userdata;
@@ -37,13 +55,18 @@ static void run_action(CguiWidget *widget, void *userdata) {
 
 int main(void) {
     DemoHost host = {0};
-    CguiRenderer renderer = {&host, begin_window, begin_layout, end_layout, text, button, editor, end_window};
+    CguiRenderer renderer = {
+        &host, begin_window, begin_layout, end_layout, text, button, editor, end_window,
+        begin_frame, background, image, image_button, end_frame
+    };
     CguiWidget *window = cgui_window("main", "CpH26NY · cgui", 480.0f, 800.0f);
     CguiWidget *layout = cgui_column(window, "content");
     CguiWidget *greeting = cgui_label(layout, "greeting", "С Новым годом!");
     CguiWidget *run = cgui_button(layout, "run", "Запустить код");
     CguiWidget *source = cgui_editor(layout, "source", "fn main() { print(2026); }");
-    if (window == NULL || layout == NULL || greeting == NULL || run == NULL || source == NULL) {
+    CguiWidget *logo = cgui_image(layout, "logo", "test/logo.ppm");
+    CguiWidget *image_run = cgui_image_button(layout, "image-run", "Run with image", "test/icon.ppm");
+    if (window == NULL || layout == NULL || greeting == NULL || run == NULL || source == NULL || logo == NULL || image_run == NULL) {
         cgui_widget_destroy(window);
         return 1;
     }

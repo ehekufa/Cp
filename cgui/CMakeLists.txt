@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(cgui VERSION 0.2.0 LANGUAGES C)
+project(cgui VERSION 0.3.0 LANGUAGES C)
 
 add_library(cgui STATIC src/cgui.c)
 target_include_directories(cgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

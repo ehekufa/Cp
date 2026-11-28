@@ -13,7 +13,7 @@ cgui_render(window, &renderer);
 cgui_widget_destroy(window);
 ```
 
-В ядре есть дерево с владением виджетами, row/column layout и иерархический tree-контейнер (пока без встроенного раскрытия/сворачивания), базовые стили, показ/скрытие и enable/disable, события кнопок, редактор текста и platform renderer callbacks. UI описывается один раз; Java/Android, Swift/UIKit, Windows, macOS и Linux hosts должны реализовать тонкий renderer, который отображает этот model на нативные controls.
+В ядре есть дерево с владением виджетами, row/column layout и иерархический tree-контейнер, базовые стили, показ/скрытие и enable/disable, события кнопок, image/image-button, редактор текста и platform renderer callbacks. Рендер делится на явные `cgui_frame_begin` → `cgui_frame_draw` → `cgui_frame_end`; `cgui_render` остаётся сокращённым вызовом всех трёх этапов. Callback `background` получает цвет окна на каждом кадре, а renderer обрабатывает текст, controls и изображения.
 
 ## Тестовая программа
 
@@ -26,4 +26,4 @@ ctest --test-dir build/test --output-on-failure
 cargo run -- build test/CpH26NY.cp -o build/cph26ny-test
 ```
 
-cgui core собирается как библиотека для Linux, Windows, macOS, Android и iOS. Дерево виджетов освобождается рекурсивно через `cgui_widget_destroy`; вызывайте её для корня. Ядро пока не синхронизирует доступ между потоками: изменяйте UI из потока, которому принадлежит renderer, а межпоточные обновления передавайте через очередь host-приложения. В Android APK Java Activity пока ещё формирует экран; callbacks cgui не подключены к визуальным элементам, это отдельная незавершённая часть миграции. iOS CI собирает XCFramework. Полные native renderers и их integration tests для каждой ОС — следующие этапы.
+cgui core собирается как библиотека для Linux, Windows, macOS, Android и iOS. Дерево виджетов освобождается рекурсивно через `cgui_widget_destroy`; вызывайте её для корня. Ядро пока не синхронизирует доступ между потоками: изменяйте UI из потока, которому принадлежит renderer, а межпоточные обновления передавайте через очередь host-приложения. Android APK использует нативный OpenGL ES renderer; отдельный Java host пока остаётся только для GLSurfaceView/lifecycle/touch. Общие callbacks ядра ещё не подключены к Android renderer, а C+ ещё не имеет встроенного frame-DSL. iOS CI собирает XCFramework; native renderers и integration tests для каждой ОС развиваются отдельно.
