@@ -14,7 +14,7 @@
 enum class Type { Integer, String, Boolean };
 struct Value { std::string code; Type type; };
 struct Slot { Type type; int offset; };
-struct FfiFunction { std::vector<Type> params; };
+struct FfiFunction { std::vector<Type> params; std::string library; };
 class Unsupported : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 using FfiMap = std::map<std::string, FfiFunction>;
 
@@ -74,11 +74,12 @@ static FfiMap read_ffi_declarations(const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
         const auto fields = split(line, '\t');
         if (fields.empty() || fields[0] != "FFI_DECL") continue;
-        if (fields.size() != 3 || !identifier(fields[1])) throw std::runtime_error("повреждённый FFI_DECL в IR");
+        if ((fields.size() != 3 && fields.size() != 4) || !identifier(fields[1])) throw std::runtime_error("повреждённый FFI_DECL в IR");
         FfiFunction function;
         if (fields[2] != "-") {
             for (const auto& item : split(fields[2], ',')) function.params.push_back(ffi_type(item));
         }
+        if (fields.size() == 4 && fields[3] != "-") function.library = decode_hex(fields[3]);
         if (function.params.size() > 6) throw std::runtime_error("FFI поддерживает максимум шесть аргументов");
         if (!functions.emplace(fields[1], std::move(function)).second) throw std::runtime_error("повторное FFI имя в IR: " + fields[1]);
     }
@@ -276,6 +277,9 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
     std::vector<std::string> lines;
     while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
     const FfiMap ffi = read_ffi_declarations(lines);
+    for (const auto& [name, function] : ffi) {
+        if (!function.library.empty()) throw Unsupported("загрузка FFI из пользовательских библиотек выполняется через C fallback: " + name);
+    }
 
     std::map<std::string, Slot> variables;
     std::vector<std::vector<std::string>> scopes(1);
@@ -288,7 +292,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
         if (fields[0] == "GAME" && fields.size() == 3) continue;
-        if (fields[0] == "FFI_DECL" && fields.size() == 3) continue;
+        if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn-задачи переключают сборку на C backend");
         if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) { scopes.emplace_back(); continue; }
         if (fields[0] == "SCOPE_END" && fields.size() == 1) {
@@ -379,7 +383,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
         if (fields[0] == "GAME" && fields.size() == 3) continue;
-        if (fields[0] == "FFI_DECL" && fields.size() == 3) continue;
+        if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" && fields.size() == 2) {
             if (active_task != -1 || fields[1] != std::to_string(task_bodies.size())) throw std::runtime_error("неверный TASK_BEGIN в IR");
             active_task = static_cast<int>(task_bodies.size());
@@ -452,13 +456,37 @@ static int compile_c(const char* ir_path, const char* output_path) {
     if (!output) throw std::runtime_error("не удалось создать C-файл");
     output << "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include \"cplus_runtime.h\"\n\n";
     for (const auto& [name, function] : ffi) {
-        output << "extern int64_t " << ffi_c_names.at(name) << '(';
+        const std::string& alias = ffi_c_names.at(name);
+        if (function.library.empty()) {
+            output << "extern int64_t " << alias << '(';
+            if (function.params.empty()) output << "void";
+            for (std::size_t i = 0; i < function.params.size(); ++i) {
+                if (i) output << ", ";
+                output << (function.params[i] == Type::Integer ? "int64_t" : "const char *");
+            }
+            output << ") __asm__(\"" << c_asm_symbol(name) << "\");\n";
+            continue;
+        }
+        output << "static int64_t " << alias << '(';
+        if (function.params.empty()) output << "void";
+        for (std::size_t i = 0; i < function.params.size(); ++i) {
+            if (i) output << ", ";
+            output << (function.params[i] == Type::Integer ? "int64_t" : "const char *") << " cplus_arg" << i;
+        }
+        output << ") {\n    void *cplus_symbol = cp_ffi_resolve(" << c_string(function.library) << ", " << c_string(name) << ");\n"
+               << "    if (cplus_symbol == NULL) cp_ffi_abort();\n    typedef int64_t (*cplus_fn_type)(";
         if (function.params.empty()) output << "void";
         for (std::size_t i = 0; i < function.params.size(); ++i) {
             if (i) output << ", ";
             output << (function.params[i] == Type::Integer ? "int64_t" : "const char *");
         }
-        output << ") __asm__(\"" << c_asm_symbol(name) << "\");\n";
+        output << ");\n    _Static_assert(sizeof(cplus_fn_type) == sizeof(cplus_symbol), \"C function/data pointer size mismatch\");\n"
+               << "    cplus_fn_type cplus_fn;\n    memcpy(&cplus_fn, &cplus_symbol, sizeof(cplus_fn));\n    return cplus_fn(";
+        for (std::size_t i = 0; i < function.params.size(); ++i) {
+            if (i) output << ", ";
+            output << "cplus_arg" << i;
+        }
+        output << ");\n}\n";
     }
     if (!ffi.empty()) output << '\n';
     for (std::size_t i = 0; i < task_bodies.size(); ++i) {

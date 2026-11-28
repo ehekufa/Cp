@@ -31,6 +31,7 @@ fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<()
     command.arg(c_path).arg(runtime.join("cplus_runtime.c"))
         .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2");
     if !cfg!(windows) { command.arg("-pthread"); }
+    if cfg!(any(target_os = "linux", target_os = "android")) { command.arg("-ldl"); }
     for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
@@ -227,6 +228,12 @@ mod tests {
         let source = r#"unsafe extern "C" { fn strlen(value: *const u8) -> i64; fn llabs(value: i64) -> i64; }
 fn main() { let length = unsafe { strlen("C+ FFI") }; let magnitude = unsafe { llabs(-17) }; print(length + magnitude); }"#;
         assert_eq!(run_source(source).unwrap(), "23\n");
+    }
+    #[test]
+    fn encodes_dynamic_ffi_library_metadata_in_ir() {
+        let ir = compile(r#"unsafe extern "C" from "./libexample.so" { fn cplus_example(value: i64) -> i64; }
+fn main() { print(unsafe { cplus_example(17) }); }"#).unwrap();
+        assert!(ir.contains("FFI_DECL\tcplus_example\ti64\t2e2f6c69626578616d706c652e736f\n"));
     }
     #[test]
     fn reports_missing_ffi_symbols_at_runtime() {

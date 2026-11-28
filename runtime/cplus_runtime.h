@@ -26,6 +26,8 @@ void cp_print_bool(int value);
 void cp_print_str(const char *value);
 int cp_spawn(cp_task *task, cp_task_fn function);
 int cp_await(cp_task *task);
+void *cp_ffi_resolve(const char *library, const char *symbol);
+void cp_ffi_abort(void);
 
 #ifdef __cplusplus
 }

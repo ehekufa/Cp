@@ -1,4 +1,5 @@
-use std::{collections::HashMap, ffi::{CString, c_void}};
+use std::{collections::HashMap, ffi::CString, sync::{Mutex, OnceLock}};
+use std::ffi::c_void;
 
 use super::{compile, FfiFunction, FfiParam};
 
@@ -7,10 +8,16 @@ enum RuntimeValue { Int(i64), Bool(bool), Str(String) }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[link(name = "dl")]
-extern "C" { fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void; }
+extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn dlopen(path: *const std::ffi::c_char, flags: i32) -> *mut c_void;
+}
 
 #[cfg(target_os = "macos")]
-extern "C" { fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void; }
+extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn dlopen(path: *const std::ffi::c_char, flags: i32) -> *mut c_void;
+}
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -20,22 +27,46 @@ extern "system" {
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
 
-fn resolve_ffi_symbol(name: &str) -> Result<*mut c_void, String> {
-    let name = CString::new(name).map_err(|_| "имя FFI-функции содержит нулевой байт".to_owned())?;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let address = unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) };
-    #[cfg(target_os = "macos")]
-    let address = unsafe { dlsym((-2isize) as *mut c_void, name.as_ptr()) };
+static FFI_LIBRARIES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn load_ffi_library(path: &str) -> Result<*mut c_void, String> {
+    let path_c = CString::new(path).map_err(|_| "путь FFI-библиотеки содержит нулевой байт".to_owned())?;
+    let libraries = FFI_LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut libraries = libraries.lock().map_err(|_| "блокировка FFI-библиотек повреждена".to_owned())?;
+    if let Some(handle) = libraries.get(path) { return Ok(*handle as *mut c_void); }
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    let handle = unsafe { dlopen(path_c.as_ptr(), 2) }; // RTLD_NOW; keep the handle alive for process lifetime.
     #[cfg(target_os = "windows")]
-    let address = unsafe {
-        let mut module = GetModuleHandleA(b"ucrtbase.dll\0".as_ptr());
-        if module.is_null() { module = LoadLibraryA(b"ucrtbase.dll\0".as_ptr()); }
-        if module.is_null() { std::ptr::null_mut() } else { GetProcAddress(module, name.as_ptr() as *const u8) }
+    let handle = unsafe { LoadLibraryA(path_c.as_ptr() as *const u8) };
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows")))]
+    let handle: *mut c_void = std::ptr::null_mut();
+    if handle.is_null() { return Err(format!("не удалось загрузить FFI-библиотеку `{path}`")); }
+    libraries.insert(path.to_owned(), handle as usize);
+    Ok(handle)
+}
+
+fn resolve_ffi_symbol(name: &str, library: Option<&str>) -> Result<*mut c_void, String> {
+    let symbol = CString::new(name).map_err(|_| "имя FFI-функции содержит нулевой байт".to_owned())?;
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    let handle = if let Some(path) = library { load_ffi_library(path)? }
+        else if cfg!(target_os = "macos") { (-2isize) as *mut c_void }
+        else { std::ptr::null_mut() };
+    #[cfg(target_os = "windows")]
+    let handle = if let Some(path) = library { load_ffi_library(path)? } else {
+        let mut module = unsafe { GetModuleHandleA(b"ucrtbase.dll\0".as_ptr()) };
+        if module.is_null() { module = unsafe { LoadLibraryA(b"ucrtbase.dll\0".as_ptr()) }; }
+        module
     };
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+    #[cfg(target_os = "windows")]
+    let address = unsafe { if handle.is_null() { std::ptr::null_mut() } else { GetProcAddress(handle, symbol.as_ptr() as *const u8) } };
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows")))]
     let address: *mut c_void = std::ptr::null_mut();
-    if address.is_null() { Err(format!("не удалось найти C ABI symbol `{}` в загруженных системных библиотеках", name.to_string_lossy())) }
-    else { Ok(address) }
+    if address.is_null() {
+        let source = library.map(|path| format!(" в `{path}`")).unwrap_or_else(|| " в системных библиотеках".to_owned());
+        Err(format!("не удалось найти C ABI symbol `{name}`{source}"))
+    } else { Ok(address) }
 }
 
 unsafe fn invoke_ffi_i64(address: *mut c_void, args: &[usize]) -> Result<i64, String> {
@@ -68,7 +99,7 @@ fn call_ffi(name: &str, args: Vec<RuntimeValue>, ffi_functions: &HashMap<String,
             _ => return Err(format!("тип аргумента не соответствует FFI-сигнатуре {name}")),
         }
     }
-    let address = resolve_ffi_symbol(name)?;
+    let address = resolve_ffi_symbol(name, signature.library.as_deref())?;
     let result = unsafe { invoke_ffi_i64(address, &raw_args)? };
     drop(c_strings); // Keep temporary C strings alive through the foreign call.
     Ok(RuntimeValue::Int(result))
@@ -231,7 +262,7 @@ pub fn run_source(src: &str) -> Result<String, String> {
     let mut ffi_functions = HashMap::new();
     for line in ir.lines().skip(1).filter(|line| line.starts_with("FFI_DECL\t")) {
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != 3 || fields[0] != "FFI_DECL" { return Err("поврежденное объявление FFI в IR".into()); }
+        if !(fields.len() == 3 || fields.len() == 4) || fields[0] != "FFI_DECL" { return Err("поврежденное объявление FFI в IR".into()); }
         let params = if fields[2] == "-" { Vec::new() } else {
             fields[2].split(',').map(|param| match param {
                 "i64" => Ok(FfiParam::I64),
@@ -239,7 +270,8 @@ pub fn run_source(src: &str) -> Result<String, String> {
                 _ => Err(format!("неизвестный FFI тип в IR: {param}")),
             }).collect::<Result<Vec<_>, _>>()?
         };
-        if ffi_functions.insert(fields[1].to_owned(), FfiFunction { params }).is_some() {
+        let library = if fields.len() == 4 && fields[3] != "-" { Some(super::decode_hex(fields[3])?) } else { None };
+        if ffi_functions.insert(fields[1].to_owned(), FfiFunction { params, library }).is_some() {
             return Err(format!("повторное FFI имя в IR: {}", fields[1]));
         }
     }

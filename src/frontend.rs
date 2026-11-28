@@ -13,7 +13,7 @@ enum Ty { Int, Bool, Str }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
-pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam> }
+pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
 enum Expr { Int(i64), Bool(bool), Str(String), Var(String), Call(String, Vec<Expr>), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
 struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize }
@@ -35,6 +35,13 @@ impl Parser {
         if self.ident("unsafe")? != "unsafe" { return Err("объявление внешних функций должно быть помечено unsafe".into()); }
         if self.ident("extern")? != "extern" { return Err("ожидалось extern \"C\"".into()); }
         match self.take() { Token::String(abi) if abi == "C" => {}, token => return Err(format!("пока поддерживается только ABI C, получено {token:?}")) }
+        let library = if matches!(self.peek(), Token::Ident(word) if word == "from") {
+            self.take();
+            match self.take() {
+                Token::String(path) if !path.is_empty() => Some(path),
+                token => return Err(format!("после from ожидался путь к библиотеке, получено {token:?}")),
+            }
+        } else { None };
         self.expect(Token::LBrace, "{")?;
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if self.ident("fn")? != "fn" { return Err("в extern-блоке ожидается объявление fn".into()); }
@@ -65,8 +72,9 @@ impl Parser {
             let encoded = if params.is_empty() { "-".to_owned() } else {
                 params.iter().map(|param| match param { FfiParam::I64 => "i64", FfiParam::CStr => "cstr" }).collect::<Vec<_>>().join(",")
             };
-            self.ir.push_str(&format!("FFI_DECL\t{name}\t{encoded}\n"));
-            self.ffi_functions.insert(name, FfiFunction { params });
+            let library_ir = library.as_deref().map(|path| hex(path.as_bytes())).unwrap_or_else(|| "-".to_owned());
+            self.ir.push_str(&format!("FFI_DECL\t{name}\t{encoded}\t{library_ir}\n"));
+            self.ffi_functions.insert(name, FfiFunction { params, library: library.clone() });
         }
         self.expect(Token::RBrace, "}")?;
         Ok(())
@@ -369,13 +377,13 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
 }
 
 fn decode_hex(value: &str) -> Result<String, String> {
-    if value.len() % 2 != 0 { return Err("неверная hex-строка в GAME IR".into()); }
+    if value.len() % 2 != 0 { return Err("неверная hex-строка в IR".into()); }
     let mut bytes = Vec::with_capacity(value.len() / 2);
     for pair in value.as_bytes().chunks_exact(2) {
-        let pair = std::str::from_utf8(pair).map_err(|_| "неверная hex-строка в GAME IR")?;
-        bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "неверная hex-строка в GAME IR")?);
+        let pair = std::str::from_utf8(pair).map_err(|_| "неверная hex-строка в IR")?;
+        bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "неверная hex-строка в IR")?);
     }
-    String::from_utf8(bytes).map_err(|_| "GAME IR содержит некорректный UTF-8".into())
+    String::from_utf8(bytes).map_err(|_| "IR содержит некорректный UTF-8".into())
 }
 
 pub(crate) fn game_entries(ir: &str) -> Result<Vec<(String, String)>, String> {

@@ -4,6 +4,80 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
+
+typedef struct cp_ffi_library { struct cp_ffi_library *next; char *path; void *handle; } cp_ffi_library;
+static cp_ffi_library *cp_ffi_libraries;
+#ifdef _WIN32
+static SRWLOCK cp_ffi_lock = SRWLOCK_INIT;
+#define CP_FFI_LOCK() AcquireSRWLockExclusive(&cp_ffi_lock)
+#define CP_FFI_UNLOCK() ReleaseSRWLockExclusive(&cp_ffi_lock)
+#else
+static pthread_mutex_t cp_ffi_lock = PTHREAD_MUTEX_INITIALIZER;
+#define CP_FFI_LOCK() pthread_mutex_lock(&cp_ffi_lock)
+#define CP_FFI_UNLOCK() pthread_mutex_unlock(&cp_ffi_lock)
+#endif
+
+void cp_ffi_abort(void) {
+    fputs("C+ FFI: unable to resolve symbol\n", stderr);
+    abort();
+}
+
+void *cp_ffi_resolve(const char *library, const char *symbol) {
+    if (library == NULL || symbol == NULL) return NULL;
+    CP_FFI_LOCK();
+    void *handle = NULL;
+    for (cp_ffi_library *item = cp_ffi_libraries; item != NULL; item = item->next) {
+        if (strcmp(item->path, library) == 0) {
+            handle = item->handle;
+            break;
+        }
+    }
+    if (handle == NULL) {
+#ifdef _WIN32
+        handle = (void *)LoadLibraryA(library);
+#else
+        handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (handle != NULL) {
+            cp_ffi_library *item = (cp_ffi_library *)malloc(sizeof(*item));
+            const size_t length = strlen(library) + 1;
+            char *path_copy = (char *)malloc(length);
+            if (item == NULL || path_copy == NULL) {
+                free(item);
+                free(path_copy);
+#ifdef _WIN32
+                FreeLibrary((HMODULE)handle);
+#else
+                dlclose(handle);
+#endif
+                handle = NULL;
+            } else {
+                memcpy(path_copy, library, length);
+                item->path = path_copy;
+                item->handle = handle;
+                item->next = cp_ffi_libraries;
+                cp_ffi_libraries = item;
+            }
+        }
+    }
+    void *address = NULL;
+    if (handle != NULL) {
+#ifdef _WIN32
+        address = (void *)GetProcAddress((HMODULE)handle, symbol);
+#else
+        address = dlsym(handle, symbol);
+#endif
+    }
+    CP_FFI_UNLOCK();
+    return address;
+}
 
 void cp_print_i64(int64_t value) {
     printf("%" PRId64 "\n", value);
