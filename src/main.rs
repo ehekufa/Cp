@@ -82,6 +82,22 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
             output.push_str(" (id: ");
             output.push_str(&decode_hex(id_hex)?);
             output.push_str(")\n");
+        } else if let Some(image_fields) = content.strip_prefix("\x1eIMAGE\t") {
+            let fields: Vec<&str> = image_fields.split('\t').collect();
+            if fields.len() != 5 { return Err("поврежденная команда image в runtime".into()); }
+            output.push_str("[ИЗОБРАЖЕНИЕ] ");
+            output.push_str(&decode_hex(fields[0])?);
+            output.push_str(&format!(" at {},{} {}x{} dp (визуализация доступна в Android host)\n", fields[1], fields[2], fields[3], fields[4]));
+        } else if let Some(path_hex) = content.strip_prefix("\x1eSOUND\t") {
+            output.push_str("[ЗВУК] ");
+            output.push_str(&decode_hex(path_hex)?);
+            output.push_str(" (воспроизведение доступно в Android host)\n");
+        } else if let Some(path_hex) = content.strip_prefix("\x1eMUSIC\t") {
+            output.push_str("[МУЗЫКА] ");
+            output.push_str(&decode_hex(path_hex)?);
+            output.push_str(" (воспроизведение доступно в Android host)\n");
+        } else if content == "\x1eSTOP_MUSIC" {
+            output.push_str("[МУЗЫКА] остановка\n");
         } else {
             output.push_str(line);
         }

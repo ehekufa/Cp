@@ -20,6 +20,10 @@ android {
     compileSdk 35
     ndkVersion '27.2.12479018'
 
+    androidResources {
+        noCompress 'wav', 'ogg', 'mp3', 'm4a', 'aac'
+    }
+
     defaultConfig {
         applicationId 'dev.cplus.cph26ny'
         minSdk 23
@@ -113,8 +117,8 @@ tasks.register('buildRustCompilerRuntime') {
 }
 
 tasks.register('prepareCplusProjectAssets', Sync) {
-    def projectAssets = ['**/*.cp', '**/*.hp', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf']
-    inputs.files(rootProject.file('main.cp'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.hp' })
+    def projectAssets = ['**/*.cp', '**/*.hp', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf', '**/*.wav', '**/*.ogg', '**/*.mp3', '**/*.m4a', '**/*.aac']
+    inputs.files(rootProject.file('main.cp'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.hp' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
     from rootProject.file('main.cp')
     from(rootProject.file('test')) {
         includes = projectAssets
@@ -123,6 +127,10 @@ tasks.register('prepareCplusProjectAssets', Sync) {
     from(rootProject.file('include')) {
         include '**/*.hp'
         into 'include'
+    }
+    from(rootProject.file('assets')) {
+        includes = projectAssets
+        into 'assets'
     }
     into file("$buildDir/generated/cplusAssets")
 }

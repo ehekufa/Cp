@@ -105,6 +105,38 @@ impl Parser {
                 self.expect(Token::Semicolon, ";")?;
                 self.ir.push_str(&format!("UI_LABEL\t{}\n", hex(text.as_bytes())));
             }
+            "image" => {
+                if self.in_task { return Err("image нельзя вызывать внутри spawn".into()); }
+                self.expect(Token::LParen, "(")?;
+                let path = match self.take() { Token::String(value) => value, token => return Err(format!("image ожидает путь к изображению, получено {token:?}")) };
+                let mut bounds = [0i64; 4];
+                for bound in &mut bounds {
+                    self.expect(Token::Comma, ",")?;
+                    *bound = match self.take() { Token::Number(value) => value, token => return Err(format!("координаты image должны быть целыми числами, получено {token:?}")) };
+                }
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                if !valid_resource_path(&path, &["png", "jpg", "jpeg", "webp"]) { return Err(format!("image ожидает относительный .png/.jpg/.webp путь внутри проекта: {path}")); }
+                if bounds[2] <= 0 || bounds[3] <= 0 || bounds.iter().any(|v| *v < -100000 || *v > 100000) { return Err("размер image должен быть положительным; координаты ограничены ±100000 dp".into()); }
+                self.ir.push_str(&format!("UI_IMAGE\t{}\t{}\t{}\t{}\t{}\n", hex(path.as_bytes()), bounds[0], bounds[1], bounds[2], bounds[3]));
+            }
+            "play_sound" | "play_music" => {
+                if self.in_task { return Err(format!("{keyword} нельзя вызывать внутри spawn")); }
+                self.expect(Token::LParen, "(")?;
+                let path = match self.take() { Token::String(value) => value, token => return Err(format!("{keyword} ожидает путь к аудиофайлу, получено {token:?}")) };
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                if !valid_resource_path(&path, &["wav", "ogg", "mp3", "m4a", "aac"]) { return Err(format!("{keyword} ожидает относительный .wav/.ogg/.mp3/.m4a/.aac путь внутри проекта: {path}")); }
+                let opcode = if keyword == "play_sound" { "UI_SOUND" } else { "UI_MUSIC" };
+                self.ir.push_str(&format!("{opcode}\t{}\n", hex(path.as_bytes())));
+            }
+            "stop_music" => {
+                if self.in_task { return Err("stop_music нельзя вызывать внутри spawn".into()); }
+                self.expect(Token::LParen, "(")?;
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                self.ir.push_str("UI_STOP_MUSIC\n");
+            }
             "game" => {
                 if self.in_task { return Err("game нельзя объявлять внутри spawn".into()); }
                 self.expect(Token::LParen, "(")?;
@@ -364,6 +396,14 @@ impl Parser {
 fn valid_game_path(value: &str) -> bool {
     value.ends_with(".cp") && !value.starts_with('/') && !value.contains('\\') && !value.contains(':')
         && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn valid_resource_path(value: &str, extensions: &[&str]) -> bool {
+    let extension = value.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    !value.is_empty() && !value.starts_with('/') && !value.contains('\\') && !value.contains(':')
+        && !value.chars().any(char::is_control)
+        && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && extensions.contains(&extension.as_str())
 }
 
 fn contains_variable(expr: &Expr) -> bool {

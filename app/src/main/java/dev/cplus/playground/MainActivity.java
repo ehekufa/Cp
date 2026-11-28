@@ -2,9 +2,18 @@ package dev.cplus.playground;
 
 import android.app.Activity;
 import android.content.res.AssetManager;
+import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.media.MediaPlayer;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -28,6 +37,9 @@ public final class MainActivity extends Activity {
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
+    private ImageOverlay imageOverlay;
+    private MediaPlayer musicPlayer;
+    private final List<MediaPlayer> soundPlayers = new ArrayList<>();
     private volatile boolean destroyed;
     private volatile boolean controlsMode;
     private volatile String activeSource;
@@ -37,8 +49,12 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
+        FrameLayout root = new FrameLayout(this);
         surface = new NativeSurface();
-        setContentView(surface);
+        imageOverlay = new ImageOverlay();
+        root.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(imageOverlay, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
         loadMenu();
     }
 
@@ -100,7 +116,104 @@ public final class MainActivity extends Activity {
         final boolean hasControls = !buttons.isEmpty();
         String titles = hasControls ? joinButtonLabels(buttons) : currentTitles();
         String output = display.length() == 0 ? "Программа завершилась без вывода." : display.toString();
+        List<RenderedImage> renderedImages = decodeImages(result.images);
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            imageOverlay.setImages(renderedImages);
+            for (CguiBridge.AudioCommand command : result.audio) playAudio(command);
+        });
         publish(titles, output, hasControls);
+    }
+
+    private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
+        List<RenderedImage> decoded = new ArrayList<>();
+        long totalPixels = 0;
+        for (CguiBridge.ImageCommand command : commands) {
+            try (InputStream input = getAssets().open(command.path)) {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(input, null, bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) {
+                    throw new IllegalArgumentException("размер изображения должен быть не больше 8192×8192");
+                }
+                totalPixels += (long) bounds.outWidth * bounds.outHeight;
+                if (totalPixels > 16L * 1024 * 1024) throw new IllegalArgumentException("изображения в кадре превышают лимит 16 мегапикселей");
+                Bitmap bitmap;
+                try (InputStream pixels = getAssets().open(command.path)) { bitmap = BitmapFactory.decodeStream(pixels); }
+                if (bitmap == null) throw new IllegalArgumentException("формат изображения не поддерживается Android");
+                decoded.add(new RenderedImage(bitmap, command.x, command.y, command.width, command.height));
+            } catch (Exception error) {
+                android.util.Log.w("CpH26NY", "Unable to load image asset " + command.path, error);
+            }
+        }
+        return decoded;
+    }
+
+    private void playAudio(CguiBridge.AudioCommand command) {
+        if ("STOP_MUSIC".equals(command.kind)) {
+            releasePlayer(musicPlayer);
+            musicPlayer = null;
+            return;
+        }
+        if ("MUSIC".equals(command.kind)) {
+            releasePlayer(musicPlayer);
+            musicPlayer = createPlayer(command.path, true, null);
+        } else {
+            final MediaPlayer[] holder = new MediaPlayer[1];
+            MediaPlayer player = createPlayer(command.path, false, () -> soundPlayers.remove(holder[0]));
+            holder[0] = player;
+            if (player != null) soundPlayers.add(player);
+        }
+    }
+
+    private MediaPlayer createPlayer(String path, boolean looping, Runnable completed) {
+        MediaPlayer player = new MediaPlayer();
+        try (AssetFileDescriptor asset = getAssets().openFd(path)) {
+            player.setDataSource(asset.getFileDescriptor(), asset.getStartOffset(), asset.getLength());
+            player.setLooping(looping);
+            if (completed != null) player.setOnCompletionListener(done -> { completed.run(); releasePlayer(done); });
+            player.setOnErrorListener((failed, what, extra) -> { if (completed != null) completed.run(); releasePlayer(failed); return true; });
+            player.setOnPreparedListener(MediaPlayer::start);
+            player.prepareAsync();
+            return player;
+        } catch (Exception error) {
+            releasePlayer(player);
+            android.util.Log.w("CpH26NY", "Unable to play audio asset " + path, error);
+            return null;
+        }
+    }
+
+    private static void releasePlayer(MediaPlayer player) {
+        if (player == null) return;
+        try { player.stop(); } catch (IllegalStateException ignored) { }
+        try { player.release(); } catch (RuntimeException ignored) { }
+    }
+
+    private static final class RenderedImage {
+        final Bitmap bitmap;
+        final int x, y, width, height;
+        RenderedImage(Bitmap bitmap, int x, int y, int width, int height) {
+            this.bitmap = bitmap; this.x = x; this.y = y; this.width = width; this.height = height;
+        }
+    }
+
+    private final class ImageOverlay extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private List<RenderedImage> images = new ArrayList<>();
+        ImageOverlay() { super(MainActivity.this); setWillNotDraw(false); setClickable(false); }
+        void setImages(List<RenderedImage> next) { images = next; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            canvas.save();
+            canvas.scale(density, density);
+            for (RenderedImage image : images) {
+                RectF destination = new RectF(image.x, image.y, image.x + image.width, image.y + image.height);
+                canvas.drawBitmap(image.bitmap, null, destination, paint);
+            }
+            canvas.restore();
+        }
+        @Override public boolean onTouchEvent(MotionEvent event) { return false; }
     }
 
     private static String joinButtonLabels(List<CguiBridge.UiButton> buttons) {
@@ -237,6 +350,10 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true;
         worker.shutdownNow();
+        releasePlayer(musicPlayer);
+        musicPlayer = null;
+        for (MediaPlayer player : new ArrayList<>(soundPlayers)) releasePlayer(player);
+        soundPlayers.clear();
         super.onDestroy();
     }
 

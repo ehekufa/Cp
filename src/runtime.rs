@@ -7,8 +7,13 @@ use super::{compile, FfiFunction, FfiParam};
 enum RuntimeValue { Int(i64), Bool(bool), Str(String) }
 
 #[derive(Default)]
-struct UiState { labels: Vec<String>, buttons: Vec<(String, String)> }
+struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, media: Vec<String> }
 impl UiState {
+    fn add_media(&mut self, command: String) -> Result<(), String> {
+        if self.media.len() >= 128 { return Err("за один запуск допускается не больше 128 команд с ресурсами".into()); }
+        self.media.push(command);
+        Ok(())
+    }
     fn add_label(&mut self, label: String) -> Result<(), String> {
         if self.labels.len() >= 64 { return Err("UI позволяет не больше 64 надписей за один запуск".into()); }
         self.labels.push(label);
@@ -34,6 +39,11 @@ impl UiState {
             output.push_str(&super::hex(id.as_bytes()));
             output.push('\t');
             output.push_str(&super::hex(label.as_bytes()));
+            output.push('\n');
+        }
+        for command in &self.media {
+            output.push_str("\u{1e}");
+            output.push_str(command);
             output.push('\n');
         }
     }
@@ -269,6 +279,19 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 _ => return Err("print ожидал строку".into()),
             },
             ["UI_LABEL", encoded] => ui.add_label(super::decode_hex(encoded)?)?,
+            ["UI_IMAGE", encoded, x, y, width, height] => {
+                super::decode_hex(encoded)?;
+                let parse_bound = |value: &str| value.parse::<i64>().map_err(|_| "некорректная координата image в IR".to_owned());
+                let (x, y, width, height) = (parse_bound(x)?, parse_bound(y)?, parse_bound(width)?, parse_bound(height)?);
+                if width <= 0 || height <= 0 || [x, y, width, height].iter().any(|value| *value < -100000 || *value > 100000) { return Err("недопустимые границы image в IR".into()); }
+                ui.add_media(format!("IMAGE\t{encoded}\t{x}\t{y}\t{width}\t{height}"))?;
+            }
+            ["UI_SOUND", encoded] | ["UI_MUSIC", encoded] => {
+                super::decode_hex(encoded)?;
+                let kind = if fields[0] == "UI_SOUND" { "SOUND" } else { "MUSIC" };
+                ui.add_media(format!("{kind}\t{encoded}"))?;
+            }
+            ["UI_STOP_MUSIC"] => ui.add_media("STOP_MUSIC".to_owned())?,
             ["SCOPE_BEGIN"] => scopes.push(std::collections::HashSet::new()),
             ["SCOPE_END"] => {
                 if scopes.len() <= 1 { return Err("SCOPE_END без соответствующего SCOPE_BEGIN".into()); }

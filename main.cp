@@ -2,4 +2,5 @@
 fn main() {
     game("Змейка · демо поля", "test/snake.cp");
     game("Снежная задачка", "test/quiz.cp");
+    game("Медиа: изображения и звук", "test/media_demo.cp");
 }

@@ -53,12 +53,28 @@ final class CguiBridge {
         UiButton(String id, String label) { this.id = id; this.label = label; }
     }
 
+    static final class ImageCommand {
+        final String path;
+        final int x, y, width, height;
+        ImageCommand(String path, int x, int y, int width, int height) {
+            this.path = path; this.x = x; this.y = y; this.width = width; this.height = height;
+        }
+    }
+
+    static final class AudioCommand {
+        final String kind;
+        final String path;
+        AudioCommand(String kind, String path) { this.kind = kind; this.path = path; }
+    }
+
     static final class ProgramResult {
         final String text;
         final List<String> labels;
         final List<UiButton> buttons;
-        ProgramResult(String text, List<String> labels, List<UiButton> buttons) {
-            this.text = text; this.labels = labels; this.buttons = buttons;
+        final List<ImageCommand> images;
+        final List<AudioCommand> audio;
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio) {
+            this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.audio = audio;
         }
     }
 
@@ -103,17 +119,19 @@ final class CguiBridge {
             requireNativeRuntime();
             byte[] event = eventId == null ? null : eventId.getBytes(StandardCharsets.UTF_8);
             byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8), event);
-            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>());
+            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
             return parseProgramResult(new String(output, StandardCharsets.UTF_8));
         } catch (LinkageError | IllegalStateException error) {
             nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
-            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>());
+            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         }
     }
 
     private static ProgramResult parseProgramResult(String raw) {
         List<String> labels = new ArrayList<>();
         List<UiButton> buttons = new ArrayList<>();
+        List<ImageCommand> images = new ArrayList<>();
+        List<AudioCommand> audio = new ArrayList<>();
         StringBuilder text = new StringBuilder();
         for (String line : raw.split("\\n", -1)) {
             if (line.startsWith(UI_SEPARATOR + "LABEL\t")) {
@@ -122,10 +140,29 @@ final class CguiBridge {
                 String[] fields = line.substring(UI_SEPARATOR.length() + 7).split("\\t", -1);
                 if (fields.length != 2) throw new IllegalArgumentException("Повреждена запись button(...) в UI IR.");
                 buttons.add(new UiButton(decodeHex(fields[0]), decodeHex(fields[1])));
+            } else if (line.startsWith(UI_SEPARATOR + "IMAGE\t")) {
+                String[] fields = line.substring(UI_SEPARATOR.length() + 6).split("\\t", -1);
+                if (fields.length != 5) throw new IllegalArgumentException("Повреждена команда image(...) в UI IR.");
+                String path = decodeHex(fields[0]);
+                if (!isSafeAssetPath(path)) throw new IllegalArgumentException("Небезопасный путь изображения в UI IR.");
+                images.add(new ImageCommand(path, Integer.parseInt(fields[1]), Integer.parseInt(fields[2]), Integer.parseInt(fields[3]), Integer.parseInt(fields[4])));
+            } else if (line.startsWith(UI_SEPARATOR + "SOUND\t") || line.startsWith(UI_SEPARATOR + "MUSIC\t")) {
+                boolean music = line.startsWith(UI_SEPARATOR + "MUSIC\t");
+                String path = decodeHex(line.substring(UI_SEPARATOR.length() + (music ? 6 : 6)));
+                if (!isSafeAssetPath(path)) throw new IllegalArgumentException("Небезопасный путь аудио в UI IR.");
+                audio.add(new AudioCommand(music ? "MUSIC" : "SOUND", path));
+            } else if (line.equals(UI_SEPARATOR + "STOP_MUSIC")) {
+                audio.add(new AudioCommand("STOP_MUSIC", null));
             } else if (!line.isEmpty()) {
                 text.append(line).append('\n');
             }
         }
-        return new ProgramResult(text.toString(), labels, buttons);
+        return new ProgramResult(text.toString(), labels, buttons, images, audio);
+    }
+
+    private static boolean isSafeAssetPath(String path) {
+        if (path == null || path.isEmpty() || path.startsWith("/") || path.contains("\\") || path.contains(":")) return false;
+        for (String segment : path.split("/", -1)) if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return false;
+        return true;
     }
 }

@@ -124,6 +124,23 @@ mod tests {
     }
 
     #[test]
+    fn c_abi_runs_image_and_audio_resource_commands() {
+        let source = r#"fn main() { image("assets/sprite.png", 12, 24, 160, 90); play_sound("assets/click.wav"); play_music("assets/theme.ogg"); stop_music(); }"#;
+        let output = compiler::run_source(source).unwrap();
+        assert!(output.contains("\x1eIMAGE\t6173736574732f7370726974652e706e67\t12\t24\t160\t90\n"));
+        assert!(output.contains("\x1eSOUND\t6173736574732f636c69636b2e776176\n"));
+        assert!(output.contains("\x1eMUSIC\t6173736574732f7468656d652e6f6767\n"));
+        assert!(output.contains("\x1eSTOP_MUSIC\n"));
+    }
+
+    #[test]
+    fn c_abi_rejects_unsafe_media_paths_and_dimensions() {
+        assert!(compiler::run_source(r#"fn main() { image("../secret.png", 0, 0, 10, 10); }"#).is_err());
+        assert!(compiler::run_source(r#"fn main() { play_sound("assets/../../secret.wav"); }"#).is_err());
+        assert!(compiler::run_source(r#"fn main() { image("assets/sprite.png", 0, 0, 0, 10); }"#).is_err());
+    }
+
+    #[test]
     fn c_abi_returns_compiler_errors_as_text() {
         let source = CString::new("fn main() { print(missing); }").unwrap();
         unsafe {
