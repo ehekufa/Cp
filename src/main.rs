@@ -299,7 +299,7 @@ fn main() { print(strlen("bad")); }"#;
     }
     #[test]
     fn rejects_string_arithmetic() {
-        assert!(compile("fn main() { let bad = \"x\" + 1; }").unwrap_err().contains("целыми числами"));
+        assert!(compile("fn main() { let bad = \"x\" + 1; }").unwrap_err().contains("целые числа"));
     }
     #[test]
     fn interpreter_runs_main_and_arithmetic_from_compiled_ir() {
