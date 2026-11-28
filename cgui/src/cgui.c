@@ -15,6 +15,7 @@ struct CguiWidget {
     char *id;
     char *text;
     char *image_path;
+    char *font_path;
     float width;
     float height;
     CguiStyle style;
@@ -148,6 +149,17 @@ int cgui_widget_set_style(CguiWidget *widget, const CguiStyle *style) {
     widget->style = *style;
     return 0;
 }
+int cgui_widget_set_font(CguiWidget *widget, const char *asset_path) {
+    if (widget == NULL) return -1;
+    char *copy = NULL;
+    if (asset_path != NULL && asset_path[0] != '\0') {
+        copy = copy_string(asset_path);
+        if (copy == NULL) return -1;
+    }
+    free(widget->font_path);
+    widget->font_path = copy;
+    return 0;
+}
 int cgui_widget_set_enabled(CguiWidget *widget, int enabled) {
     if (widget == NULL) return -1;
     widget->enabled = enabled != 0;
@@ -167,6 +179,7 @@ int cgui_widget_on_click(CguiWidget *widget, CguiClickHandler handler, void *use
 const char *cgui_widget_id(const CguiWidget *widget) { return widget == NULL ? "" : widget->id; }
 const char *cgui_widget_text(const CguiWidget *widget) { return widget == NULL ? "" : widget->text; }
 const char *cgui_widget_image_path(const CguiWidget *widget) { return widget == NULL ? "" : widget->image_path; }
+const char *cgui_widget_font_path(const CguiWidget *widget) { return widget == NULL || widget->font_path == NULL ? "" : widget->font_path; }
 CguiWidgetKind cgui_widget_kind(const CguiWidget *widget) { return widget == NULL ? CGUI_LABEL : widget->kind; }
 const CguiStyle *cgui_widget_style(const CguiWidget *widget) { return widget == NULL ? NULL : &widget->style; }
 float cgui_widget_width(const CguiWidget *widget) { return widget == NULL ? 0.0f : widget->width; }
@@ -181,6 +194,7 @@ void cgui_widget_destroy(CguiWidget *widget) {
     free(widget->id);
     free(widget->text);
     free(widget->image_path);
+    free(widget->font_path);
     free(widget);
 }
 

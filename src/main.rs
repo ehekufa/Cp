@@ -1,6 +1,6 @@
 #[path = "frontend.rs"]
 mod frontend;
-use frontend::{compile, game_entries, run_source};
+use frontend::{compile, game_entries, load_project_source, run_source};
 #[cfg(test)]
 use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
@@ -70,7 +70,7 @@ fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), 
 
 fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String]) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.cp") } else { input.to_path_buf() };
-    let source = fs::read_to_string(&input).map_err(|error| format!("{}: {error}", input.display()))?;
+    let source = load_project_source(&input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
     if command == "check" { println!("{}: OK", input.display()); return Ok(()); }
     if command != "emit-c" && command != "build" && command != "run" { return Err("неизвестная команда".into()); }

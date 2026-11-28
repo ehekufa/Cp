@@ -13,7 +13,7 @@ cgui_render(window, &renderer);
 cgui_widget_destroy(window);
 ```
 
-В ядре есть дерево с владением виджетами, row/column layout и иерархический tree-контейнер, базовые стили, показ/скрытие и enable/disable, события кнопок, image/image-button, редактор текста и platform renderer callbacks. Рендер делится на явные `cgui_frame_begin` → `cgui_frame_draw` → `cgui_frame_end`; `cgui_render` остаётся сокращённым вызовом всех трёх этапов. Callback `background` получает цвет окна на каждом кадре, а renderer обрабатывает текст, controls и изображения.
+В ядре есть дерево с владением виджетами, row/column layout и иерархический tree-контейнер, базовые стили, назначение asset-шрифта через `cgui_widget_set_font`, показ/скрытие и enable/disable, события кнопок, image/image-button, редактор текста и platform renderer callbacks. Asset-шрифт задаётся как путь относительно хранилища host-приложения; `cgui_widget_font_path` возвращает его renderer callback-у, а `cgui_widget_set_font(widget, NULL)` сбрасывает путь. Рендер делится на явные `cgui_frame_begin` → `cgui_frame_draw` → `cgui_frame_end`; `cgui_render` остаётся сокращённым вызовом всех трёх этапов. Callback `background` получает цвет окна на каждом кадре, а renderer обрабатывает текст, controls и изображения.
 
 ## Тестовая программа
 

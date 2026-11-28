@@ -1,22 +1,37 @@
 #include <jni.h>
 #include <GLES2/gl2.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <android/log.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+#include "cgui_gl.h"
 
 #define ATLAS_COLUMNS 32
 #define ATLAS_CELL_W 32
 #define ATLAS_CELL_H 40
 #define ATLAS_WIDTH (ATLAS_COLUMNS * ATLAS_CELL_W)
 #define ATLAS_HEIGHT 960
+#define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
 
 static GLuint program;
 static GLuint font_texture;
+static uint8_t *font_alpha;
+static GLfloat *text_vertices;
+static size_t text_vertices_capacity;
+static size_t text_vertices_used;
 static GLint position_attribute;
 static GLint uv_attribute;
+static GLint coverage_attribute;
 static GLint color_uniform;
-static GLint textured_uniform;
+static GLint texture_uniform;
+static GLint text_mode_uniform;
 static int screen_width;
 static int screen_height;
 static char *menu_titles;
@@ -24,13 +39,13 @@ static char *program_output;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *vertex_shader_source =
-    "attribute vec2 aPosition; attribute vec2 aUv; varying vec2 vUv;"
-    "void main(){ gl_Position=vec4(aPosition,0.0,1.0); vUv=aUv; }";
+    "attribute vec2 aPosition; attribute vec2 aUV; attribute float aCoverage;"
+    "varying vec2 vUV; varying float vCoverage;"
+    "void main(){ gl_Position=vec4(aPosition,0.0,1.0); vUV=aUV; vCoverage=aCoverage; }";
 static const char *fragment_shader_source =
-    "precision mediump float; uniform vec4 uColor; uniform sampler2D uTexture;"
-    "uniform float uTextured; varying vec2 vUv;"
-    "void main(){ float a=mix(1.0,texture2D(uTexture,vUv).a,uTextured);"
-    "gl_FragColor=vec4(uColor.rgb,uColor.a*a); }";
+    "precision mediump float; uniform vec4 uColor; uniform sampler2D uFont;"
+    "uniform float uTextMode; varying vec2 vUV; varying float vCoverage;"
+    "void main(){ float a=mix(1.0,texture2D(uFont,vUV).a,uTextMode); gl_FragColor=vec4(uColor.rgb,uColor.a*vCoverage*a); }";
 
 static char *copy_text(const char *value) {
     if (value == NULL) return NULL;
@@ -44,11 +59,63 @@ static char *copy_jstring(JNIEnv *env, jstring value) {
     if (value == NULL) return NULL;
     const char *utf = (*env)->GetStringUTFChars(env, value, NULL);
     if (utf == NULL) return NULL;
-    const size_t size = strlen(utf) + 1;
-    char *copy = (char *)malloc(size);
-    if (copy != NULL) memcpy(copy, utf, size);
+    char *copy = copy_text(utf);
     (*env)->ReleaseStringUTFChars(env, value, utf);
     return copy;
+}
+
+static unsigned codepoint_for_glyph(unsigned index) {
+    if (index < 95) return 32 + index;
+    if (index < 191) return 0x00a0 + index - 95;
+    if (index < 447) return 0x0400 + index - 191;
+    return 0x2500 + index - 447;
+}
+
+static int load_font_asset(AAssetManager *assets, const char *path) {
+    if (assets == NULL || path == NULL || *path == '\0') return -1;
+    AAsset *asset = AAssetManager_open(assets, path, AASSET_MODE_BUFFER);
+    if (asset == NULL) return -1;
+    const off_t length = AAsset_getLength(asset);
+    if (length <= 0 || length > MAX_FONT_ASSET_BYTES) { AAsset_close(asset); return -1; }
+    unsigned char *data = (unsigned char *)malloc((size_t)length);
+    if (data == NULL) { AAsset_close(asset); return -1; }
+    const off_t read_bytes = (off_t)AAsset_read(asset, data, (size_t)length);
+    AAsset_close(asset);
+    if (read_bytes != length) { free(data); return -1; }
+
+    stbtt_fontinfo font;
+    const int offset = stbtt_GetFontOffsetForIndex(data, 0);
+    if (offset < 0 || !stbtt_InitFont(&font, data, offset)) { free(data); return -1; }
+    const float scale = stbtt_ScaleForPixelHeight(&font, 28.0f);
+    uint8_t *atlas = (uint8_t *)calloc((size_t)ATLAS_WIDTH * ATLAS_HEIGHT, 1);
+    if (atlas == NULL) { free(data); return -1; }
+    for (unsigned index = 0; index < 703; ++index) {
+        const unsigned cp = codepoint_for_glyph(index);
+        int glyph_width = 0, glyph_height = 0, x_offset = 0, y_offset = 0;
+        unsigned char *glyph = stbtt_GetCodepointBitmap(&font, scale, scale, (int)cp,
+                                                         &glyph_width, &glyph_height, &x_offset, &y_offset);
+        if (glyph == NULL || glyph_width <= 0 || glyph_height <= 0) { stbtt_FreeBitmap(glyph, NULL); continue; }
+        const int cell_x = (int)(index % ATLAS_COLUMNS) * ATLAS_CELL_W;
+        const int cell_y = (int)(index / ATLAS_COLUMNS) * ATLAS_CELL_H;
+        (void)x_offset;
+        const int dest_x = cell_x + (ATLAS_CELL_W - glyph_width) / 2;
+        const int baseline = cell_y + 31;
+        const int dest_y = baseline + y_offset;
+        for (int gy = 0; gy < glyph_height; ++gy) {
+            const int dy = dest_y + gy;
+            if (dy < cell_y || dy >= cell_y + ATLAS_CELL_H) continue;
+            for (int gx = 0; gx < glyph_width; ++gx) {
+                const int dx = dest_x + gx;
+                if (dx >= cell_x && dx < cell_x + ATLAS_CELL_W)
+                    atlas[(size_t)dy * ATLAS_WIDTH + (size_t)dx] = glyph[(size_t)gy * glyph_width + (size_t)gx];
+            }
+        }
+        stbtt_FreeBitmap(glyph, NULL);
+    }
+    free(data);
+    free(font_alpha);
+    font_alpha = atlas;
+    return 0;
 }
 
 static GLuint compile_shader(GLenum kind, const char *source) {
@@ -61,12 +128,11 @@ static GLuint compile_shader(GLenum kind, const char *source) {
     return shader;
 }
 
-JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jintArray atlas) {
-    (void)type;
+int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) {
+    if (load_font_asset(assets, font_asset_path) != 0) return -1;
     GLuint vertex = compile_shader(GL_VERTEX_SHADER, vertex_shader_source);
     GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_source);
-    if (vertex == 0 || fragment == 0) return;
+    if (vertex == 0 || fragment == 0) return -1;
     program = glCreateProgram();
     glAttachShader(program, vertex);
     glAttachShader(program, fragment);
@@ -75,39 +141,43 @@ Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type
     glDeleteShader(fragment);
     GLint linked = GL_FALSE;
     glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (!linked) { glDeleteProgram(program); program = 0; return; }
+    if (!linked) { glDeleteProgram(program); program = 0; return -1; }
     position_attribute = glGetAttribLocation(program, "aPosition");
-    uv_attribute = glGetAttribLocation(program, "aUv");
+    uv_attribute = glGetAttribLocation(program, "aUV");
+    coverage_attribute = glGetAttribLocation(program, "aCoverage");
     color_uniform = glGetUniformLocation(program, "uColor");
-    textured_uniform = glGetUniformLocation(program, "uTextured");
-
-    const jsize count = (*env)->GetArrayLength(env, atlas);
-    if (count != ATLAS_WIDTH * ATLAS_HEIGHT) return;
-    jint *pixels = (*env)->GetIntArrayElements(env, atlas, NULL);
-    if (pixels == NULL) return;
-    uint8_t *alpha = (uint8_t *)malloc((size_t)count);
-    if (alpha != NULL) {
-        for (jsize i = 0; i < count; ++i) alpha[i] = (uint8_t)(((uint32_t)pixels[i]) >> 24);
-        glGenTextures(1, &font_texture);
-        glBindTexture(GL_TEXTURE_2D, font_texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_WIDTH, ATLAS_HEIGHT, 0, GL_ALPHA, GL_UNSIGNED_BYTE, alpha);
-        free(alpha);
-    }
-    (*env)->ReleaseIntArrayElements(env, atlas, pixels, JNI_ABORT);
+    texture_uniform = glGetUniformLocation(program, "uFont");
+    text_mode_uniform = glGetUniformLocation(program, "uTextMode");
+    glGenTextures(1, &font_texture);
+    glBindTexture(GL_TEXTURE_2D, font_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, ATLAS_WIDTH, ATLAS_HEIGHT, 0, GL_ALPHA, GL_UNSIGNED_BYTE, font_alpha);
+    glUniform1i(texture_uniform, 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    return 0;
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output) {
+Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jobject java_assets, jstring font_path) {
     (void)type;
-    char *new_titles = copy_jstring(env, titles);
-    char *new_output = copy_jstring(env, output);
+    AAssetManager *assets = AAssetManager_fromJava(env, java_assets);
+    char *path = copy_jstring(env, font_path);
+    int result = cgui_gl_surface_created(assets, path);
+    if (result != 0 && (path == NULL || strcmp(path, "fonts/DejaVuSans.ttf") != 0)) {
+        __android_log_print(ANDROID_LOG_WARN, "CpH26NY", "Unable to load configured font %s; falling back to DejaVu Sans", path != NULL ? path : "(null)");
+        result = cgui_gl_surface_created(assets, "fonts/DejaVuSans.ttf");
+    }
+    if (result != 0) __android_log_print(ANDROID_LOG_ERROR, "CpH26NY", "Failed to load bundled OpenGL fallback font");
+    free(path);
+}
+
+void cgui_gl_set_state(const char *titles, const char *output) {
+    char *new_titles = copy_text(titles);
+    char *new_output = copy_text(output);
     pthread_mutex_lock(&state_mutex);
     free(menu_titles);
     free(program_output);
@@ -116,15 +186,24 @@ Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstr
     pthread_mutex_unlock(&state_mutex);
 }
 
-static void submit_quad(float x, float y, float width, float height,
-                        float u0, float v0, float u1, float v1, int textured, uint32_t color) {
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output) {
+    (void)type;
+    char *title_text = copy_jstring(env, titles);
+    char *output_text = copy_jstring(env, output);
+    cgui_gl_set_state(title_text, output_text);
+    free(title_text);
+    free(output_text);
+}
+
+static void submit_quad(float x, float y, float width, float height, uint32_t color, float coverage) {
     const GLfloat x0 = 2.0f * x / (float)screen_width - 1.0f;
     const GLfloat x1 = 2.0f * (x + width) / (float)screen_width - 1.0f;
     const GLfloat y0 = 1.0f - 2.0f * y / (float)screen_height;
     const GLfloat y1 = 1.0f - 2.0f * (y + height) / (float)screen_height;
     const GLfloat vertices[] = {
-        x0,y0,u0,v0, x0,y1,u0,v1, x1,y1,u1,v1,
-        x0,y0,u0,v0, x1,y1,u1,v1, x1,y0,u1,v0
+        x0,y0,0,0,coverage, x0,y1,0,1,coverage, x1,y1,1,1,coverage,
+        x0,y0,0,0,coverage, x1,y1,1,1,coverage, x1,y0,1,0,coverage
     };
     const GLfloat rgba[] = {
         ((color >> 16) & 255) / 255.0f,
@@ -133,16 +212,21 @@ static void submit_quad(float x, float y, float width, float height,
         ((color >> 24) & 255) / 255.0f
     };
     glUniform4fv(color_uniform, 1, rgba);
-    glUniform1f(textured_uniform, textured ? 1.0f : 0.0f);
-    glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), vertices);
-    glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), vertices + 2);
+    glUniform1f(text_mode_uniform, 0.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, font_texture);
+    const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
+    glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices);
+    glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices + 2);
+    glVertexAttribPointer((GLuint)coverage_attribute, 1, GL_FLOAT, GL_FALSE, stride, vertices + 4);
     glEnableVertexAttribArray((GLuint)position_attribute);
     glEnableVertexAttribArray((GLuint)uv_attribute);
+    glEnableVertexAttribArray((GLuint)coverage_attribute);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
 static void rectangle(float x, float y, float width, float height, uint32_t color) {
-    submit_quad(x, y, width, height, 0, 0, 0, 0, 0, color);
+    submit_quad(x, y, width, height, color, 1.0f);
 }
 
 static unsigned utf8_next(const unsigned char **text) {
@@ -168,26 +252,66 @@ static unsigned glyph_index(unsigned cp) {
     return (unsigned)'?' - 32;
 }
 
+static int append_text_glyph(float x, float y, float width, float height, unsigned index) {
+    if (text_vertices_used + 36 > text_vertices_capacity) {
+        size_t capacity = text_vertices_capacity == 0 ? 36 : text_vertices_capacity;
+        while (capacity < text_vertices_used + 36) capacity *= 2;
+        GLfloat *grown = (GLfloat *)realloc(text_vertices, capacity * sizeof(GLfloat));
+        if (grown == NULL) return 0;
+        text_vertices = grown;
+        text_vertices_capacity = capacity;
+    }
+    const GLfloat x0 = 2.0f * x / (float)screen_width - 1.0f;
+    const GLfloat x1 = 2.0f * (x + width) / (float)screen_width - 1.0f;
+    const GLfloat y0 = 1.0f - 2.0f * y / (float)screen_height;
+    const GLfloat y1 = 1.0f - 2.0f * (y + height) / (float)screen_height;
+    const float cell_x = (float)((index % ATLAS_COLUMNS) * ATLAS_CELL_W);
+    const float cell_y = (float)((index / ATLAS_COLUMNS) * ATLAS_CELL_H);
+    const float u0 = (cell_x + 0.5f) / ATLAS_WIDTH;
+    const float u1 = (cell_x + ATLAS_CELL_W - 0.5f) / ATLAS_WIDTH;
+    const float v0 = (cell_y + 0.5f) / ATLAS_HEIGHT;
+    const float v1 = (cell_y + ATLAS_CELL_H - 0.5f) / ATLAS_HEIGHT;
+    const GLfloat quad[] = {
+        x0,y0,u0,v0,1, x0,y1,u0,v1,1, x1,y1,u1,v1,1,
+        x0,y0,u0,v0,1, x1,y1,u1,v1,1, x1,y0,u1,v0,1
+    };
+    memcpy(text_vertices + text_vertices_used, quad, sizeof(quad));
+    text_vertices_used += 36;
+    return 1;
+}
+
 static void text_line(const char *text, float x, float y, float size, float max_width, uint32_t color) {
+    if (text == NULL || font_alpha == NULL || screen_width <= 0 || screen_height <= 0) return;
     const unsigned char *cursor = (const unsigned char *)text;
     const float advance = size * 0.66f;
     const float glyph_width = size * 0.86f;
     const float glyph_height = size * 1.12f;
     float origin_x = x;
+    text_vertices_used = 0;
     while (*cursor != 0) {
-        unsigned cp = utf8_next(&cursor);
+        const unsigned cp = utf8_next(&cursor);
         if (cp == '\n') { x = origin_x; y += size * 1.35f; continue; }
         if (x + advance > origin_x + max_width) { x = origin_x; y += size * 1.35f; }
-        const unsigned index = glyph_index(cp);
-        const unsigned row = index / ATLAS_COLUMNS;
-        const unsigned column = index % ATLAS_COLUMNS;
-        const float left = (float)(column * ATLAS_CELL_W) / ATLAS_WIDTH;
-        const float right = (float)((column + 1) * ATLAS_CELL_W) / ATLAS_WIDTH;
-        const float top = (float)(row * ATLAS_CELL_H) / ATLAS_HEIGHT;
-        const float bottom = (float)((row + 1) * ATLAS_CELL_H) / ATLAS_HEIGHT;
-        submit_quad(x, y, glyph_width, glyph_height, left, top, right, bottom, 1, color);
+        if (!append_text_glyph(x, y, glyph_width, glyph_height, glyph_index(cp))) break;
         x += advance;
     }
+    if (text_vertices_used == 0) return;
+    const GLfloat rgba[] = {
+        ((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+        (color & 255) / 255.0f, ((color >> 24) & 255) / 255.0f
+    };
+    glUniform4fv(color_uniform, 1, rgba);
+    glUniform1f(text_mode_uniform, 1.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, font_texture);
+    const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
+    glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, stride, text_vertices);
+    glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, stride, text_vertices + 2);
+    glVertexAttribPointer((GLuint)coverage_attribute, 1, GL_FLOAT, GL_FALSE, stride, text_vertices + 4);
+    glEnableVertexAttribArray((GLuint)position_attribute);
+    glEnableVertexAttribArray((GLuint)uv_attribute);
+    glEnableVertexAttribArray((GLuint)coverage_attribute);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(text_vertices_used / 5));
 }
 
 static unsigned count_lines(const char *text) {
@@ -197,9 +321,7 @@ static unsigned count_lines(const char *text) {
     return lines;
 }
 
-JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint width, jint height) {
-    (void)env; (void)type;
+void cgui_gl_render(int width, int height) {
     if (width <= 0 || height <= 0 || program == 0) return;
     screen_width = width;
     screen_height = height;
@@ -207,9 +329,6 @@ Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint w
     glClearColor(12.0f/255.0f, 17.0f/255.0f, 27.0f/255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(program);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, font_texture);
-    glUniform1i(glGetUniformLocation(program, "uTexture"), 0);
 
     pthread_mutex_lock(&state_mutex);
     const char *titles = menu_titles != NULL ? menu_titles : "";
@@ -254,14 +373,24 @@ Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint w
     pthread_mutex_unlock(&state_mutex);
 }
 
-JNIEXPORT jint JNICALL
-Java_dev_cplus_playground_GlBridge_nativeTouch(JNIEnv *env, jclass type, jfloat x, jfloat y, jint width, jint height) {
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint width, jint height) {
     (void)env; (void)type;
+    cgui_gl_render(width, height);
+}
+
+int cgui_gl_touch(float x, float y, int width, int height) {
     if (width <= 0 || height <= 0 || x < width * 0.04f || x > width * 0.96f) return -1;
     const float scale = (float)width / 400.0f < (float)height / 820.0f ? (float)width / 400.0f : (float)height / 820.0f;
     const float local_y = y / scale;
     if (local_y < 230.0f) return -1;
     const unsigned index = (unsigned)((local_y - 230.0f) / 70.0f);
     if (index >= 12 || ((local_y - 230.0f) - index * 70.0f) > 58.0f) return -1;
-    return (jint)index;
+    return (int)index;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_cplus_playground_GlBridge_nativeTouch(JNIEnv *env, jclass type, jfloat x, jfloat y, jint width, jint height) {
+    (void)env; (void)type;
+    return (jint)cgui_gl_touch(x, y, width, height);
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 
 #[path = "lexer.rs"]
 mod lexer;
@@ -376,6 +376,83 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
     Parser { tokens, pos: 0, vars: HashMap::new(), mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0 }.parse()
 }
 
+const MAX_PROJECT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROJECT_MODULES: usize = 64;
+
+fn parse_import_line(line: &str) -> Result<Option<&str>, String> {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed.strip_prefix("import") else { return Ok(None); };
+    if !rest.chars().next().map(char::is_whitespace).unwrap_or(false) { return Ok(None); }
+    let rest = rest.trim_start();
+    if !rest.starts_with('"') { return Err("после import ожидался путь в кавычках".into()); }
+    let rest = &rest[1..];
+    let end = rest.find('"').ok_or_else(|| "незакрытая кавычка в import".to_owned())?;
+    let path = &rest[..end];
+    if path.is_empty() { return Err("путь import не может быть пустым".into()); }
+    if rest[end + 1..].trim() != ";" { return Err("после пути import ожидалась точка с запятой".into()); }
+    Ok(Some(path))
+}
+
+fn expand_project_file(
+    file: &Path,
+    project_root: &Path,
+    is_root: bool,
+    visiting: &mut Vec<PathBuf>,
+    visited: &mut HashSet<PathBuf>,
+    modules: &mut Vec<String>,
+    total_bytes: &mut usize,
+) -> Result<String, String> {
+    let canonical = file.canonicalize().map_err(|error| format!("не удалось открыть импорт {}: {error}", file.display()))?;
+    if !canonical.starts_with(project_root) {
+        return Err(format!("импорт выходит за пределы проекта: {}", file.display()));
+    }
+    if visiting.contains(&canonical) {
+        return Err(format!("цикл импортов обнаружен в {}", canonical.display()));
+    }
+    if !is_root && !matches!(canonical.extension().and_then(|ext| ext.to_str()), Some("cp" | "hp")) {
+        return Err(format!("поддерживаются только импорты .cp и .hp: {}", canonical.display()));
+    }
+    if !is_root && visited.contains(&canonical) { return Ok(String::new()); }
+    if visited.len() >= MAX_PROJECT_MODULES { return Err("проект превышает лимит 64 файлов".into()); }
+    let file_size = fs::metadata(&canonical).map_err(|error| format!("{}: {error}", canonical.display()))?.len();
+    if file_size > MAX_PROJECT_SOURCE_BYTES as u64 || (*total_bytes as u64).saturating_add(file_size) > MAX_PROJECT_SOURCE_BYTES as u64 {
+        return Err("суммарный размер файлов проекта превышает 16 МиБ".into());
+    }
+    let source = fs::read_to_string(&canonical).map_err(|error| format!("{}: {error}", canonical.display()))?;
+    *total_bytes = total_bytes.checked_add(source.len()).ok_or_else(|| "слишком большой проект".to_owned())?;
+    visiting.push(canonical.clone());
+    let mut body = String::new();
+    for line in source.lines() {
+        match parse_import_line(line)? {
+            Some(import) => {
+                let relative = Path::new(import);
+                if import.contains('\\') || import.contains(':') || relative.is_absolute() || relative.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
+                    return Err(format!("путь import должен оставаться внутри проекта: {import}"));
+                }
+                let imported_path = canonical.parent().unwrap_or(project_root).join(relative);
+                let imported_body = expand_project_file(&imported_path, project_root, false, visiting, visited, modules, total_bytes)?;
+                if !imported_body.is_empty() { modules.push(imported_body); }
+            }
+            None => { body.push_str(line); body.push('\n'); }
+        }
+    }
+    visiting.pop();
+    visited.insert(canonical);
+    Ok(body)
+}
+
+pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
+    let root_file = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
+    let project_root = root_file.parent().ok_or_else(|| "не удалось определить корень проекта".to_owned())?.to_path_buf();
+    let mut visiting = Vec::new();
+    let mut visited = HashSet::new();
+    let mut modules = Vec::new();
+    let mut total_bytes = 0usize;
+    let root_source = expand_project_file(&root_file, &project_root, true, &mut visiting, &mut visited, &mut modules, &mut total_bytes)?;
+    modules.push(root_source);
+    Ok(modules.join("\n"))
+}
+
 fn decode_hex(value: &str) -> Result<String, String> {
     if value.len() % 2 != 0 { return Err("неверная hex-строка в IR".into()); }
     let mut bytes = Vec::with_capacity(value.len() / 2);
@@ -412,3 +489,25 @@ pub fn list_games(src: &str) -> Result<String, String> {
     Ok(result)
 }
 
+
+#[cfg(test)]
+mod project_import_tests {
+    use super::{compile, load_project_source};
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    #[test]
+    fn expands_nested_project_imports_and_rejects_cycles() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("cplus-import-test-{}-{unique}", std::process::id()));
+        fs::create_dir_all(root.join("include")).unwrap();
+        fs::write(root.join("main.cp"), "import \"include/api.hp\";\nfn main() { print(42); }\n").unwrap();
+        fs::write(root.join("include/api.hp"), "unsafe extern \"C\" { fn strlen(value: *const u8) -> i64; }\n").unwrap();
+        let expanded = load_project_source(&root.join("main.cp")).unwrap();
+        let ir = compile(&expanded).unwrap();
+        assert!(ir.contains("FFI_DECL\tstrlen\t"));
+        fs::write(root.join("include/api.hp"), "import \"loop.hp\";\n").unwrap();
+        fs::write(root.join("include/loop.hp"), "import \"api.hp\";\n").unwrap();
+        assert!(load_project_source(&root.join("main.cp")).unwrap_err().contains("цикл импортов"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

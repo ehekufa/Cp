@@ -36,6 +36,7 @@ static void text(void *userdata, const CguiWidget *label) {
     if (strcmp(cgui_widget_id(label), "greeting") == 0) {
         assert(strcmp(cgui_widget_text(label), "Happy New Year") == 0);
         assert(cgui_widget_style(label)->font_size == 20.0f);
+        assert(strcmp(cgui_widget_font_path(label), "fonts/DejaVuSans.ttf") == 0);
     } else {
         assert(strcmp(cgui_widget_id(label), "example") == 0);
         assert(strcmp(cgui_widget_text(label), "hello.cp") == 0);
@@ -119,6 +120,8 @@ int main(void) {
     assert(cgui_widget_set_enabled(disabled, 0) == 0);
     CguiStyle festive = {0xffeff4fb, 0xff10251d, 0xffffd477, 20.0f, 14.0f, 12.0f};
     assert(cgui_widget_set_style(title, &festive) == 0);
+    assert(cgui_widget_set_font(title, "fonts/DejaVuSans.ttf") == 0);
+    assert(strcmp(cgui_widget_font_path(title), "fonts/DejaVuSans.ttf") == 0);
     assert(cgui_widget_on_click(run, on_run, &state) == 0);
     assert(cgui_widget_on_click(image_run, on_run, &state) == 0);
     assert(cgui_widget_add(source, window) != 0);
@@ -139,6 +142,8 @@ int main(void) {
     assert(cgui_frame_end(&frame) != 0);
     assert(state.frame_begin_count == 2 && state.background_count == 2 && state.frame_end_count == 2);
     assert(state.image_count == 2 && state.image_button_count == 2 && state.clicked == 4);
+    assert(cgui_widget_set_font(title, NULL) == 0);
+    assert(strcmp(cgui_widget_font_path(title), "") == 0);
     cgui_widget_destroy(window);
     return 0;
 }

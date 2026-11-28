@@ -1,18 +1,19 @@
 package dev.cplus.playground;
 
 import android.app.Activity;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Typeface;
+import android.content.res.AssetManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.MotionEvent;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.microedition.khronos.egl.EGLConfig;
@@ -20,11 +21,7 @@ import javax.microedition.khronos.opengles.GL10;
 
 /** Thin Android host for the native OpenGL ES UI; Java is not used to draw the interface. */
 public final class MainActivity extends Activity {
-    private static final int ATLAS_COLUMNS = 32;
-    private static final int CELL_WIDTH = 32;
-    private static final int CELL_HEIGHT = 40;
-    private static final int ATLAS_WIDTH = ATLAS_COLUMNS * CELL_WIDTH;
-    private static final int ATLAS_HEIGHT = 960;
+    private static final String UI_FONT_CONFIG = "fonts/ui-font.txt";
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -46,7 +43,7 @@ public final class MainActivity extends Activity {
             String output;
             StringBuilder titles = new StringBuilder();
             try {
-                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(readAsset("main.cp"));
+                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(readProjectSource("main.cp"));
                 synchronized (entries) {
                     entries.clear();
                     entries.addAll(loaded);
@@ -73,7 +70,7 @@ public final class MainActivity extends Activity {
         worker.execute(() -> {
             String result;
             try {
-                result = CguiBridge.runSource(readAsset(entry.sourcePath));
+                result = CguiBridge.runSource(readProjectSource(entry.sourcePath));
             } catch (Exception error) {
                 result = "Ошибка чтения " + entry.sourcePath + ": " + error.getMessage();
             }
@@ -100,6 +97,59 @@ public final class MainActivity extends Activity {
             GlBridge.nativeSetState(titles, output);
             if (surface != null) surface.requestRender();
         });
+    }
+
+    private String readProjectSource(String path) throws Exception {
+        Set<String> visited = new HashSet<>();
+        Set<String> visiting = new HashSet<>();
+        int[] totalBytes = {0};
+        return expandProjectSource(normalizeAssetPath(path), visited, visiting, totalBytes);
+    }
+
+    private String expandProjectSource(String path, Set<String> visited, Set<String> visiting, int[] totalBytes) throws Exception {
+        if (visiting.contains(path)) throw new IllegalArgumentException("обнаружен цикл import: " + path);
+        if (!visited.add(path)) return "";
+        if (visited.size() > 64) throw new IllegalArgumentException("проект превышает лимит 64 файлов");
+        visiting.add(path);
+        String source = readAsset(path);
+        totalBytes[0] += source.getBytes(StandardCharsets.UTF_8).length;
+        if (totalBytes[0] > MAX_SOURCE_BYTES) throw new IllegalArgumentException("суммарный размер проекта превышает 16 МиБ");
+        StringBuilder expanded = new StringBuilder();
+        String parent = "";
+        int slash = path.lastIndexOf('/');
+        if (slash >= 0) parent = path.substring(0, slash + 1);
+        for (String line : source.split("\\n", -1)) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("import") && trimmed.length() > 6 && Character.isWhitespace(trimmed.charAt(6))) {
+                String declaration = trimmed.substring(6).trim();
+                if (!declaration.startsWith("\"") || declaration.length() < 3) throw new IllegalArgumentException("ожидался путь в кавычках после import");
+                int close = declaration.indexOf('"', 1);
+                if (close < 0 || !declaration.substring(close + 1).trim().equals(";")) throw new IllegalArgumentException("ожидался import \"path\";");
+                String relative = declaration.substring(1, close);
+                if (relative.isEmpty() || relative.startsWith("/") || relative.contains("\\") || relative.contains(":") || relative.matches("(^|/)\\.\\.(/|$)")) throw new IllegalArgumentException("путь import должен оставаться внутри проекта");
+                String imported = normalizeAssetPath(parent + relative);
+                if (!imported.endsWith(".cp") && !imported.endsWith(".hp")) throw new IllegalArgumentException("импортируются только .cp и .hp файлы: " + imported);
+                expanded.append(expandProjectSource(imported, visited, visiting, totalBytes));
+            } else {
+                expanded.append(line).append('\n');
+            }
+        }
+        visiting.remove(path);
+        return expanded.toString();
+    }
+
+    private static String normalizeAssetPath(String path) {
+        if (path == null || path.isEmpty() || path.startsWith("/")) throw new IllegalArgumentException("нужен относительный путь к файлу проекта");
+        List<String> segments = new ArrayList<>();
+        for (String segment : path.split("/")) {
+            if (segment.isEmpty() || segment.equals(".")) continue;
+            if (segment.equals("..")) {
+                if (segments.isEmpty()) throw new IllegalArgumentException("путь выходит за пределы каталога проекта");
+                segments.remove(segments.size() - 1);
+            } else segments.add(segment);
+        }
+        if (segments.isEmpty()) throw new IllegalArgumentException("путь к файлу проекта пуст");
+        return String.join("/", segments);
     }
 
     private String readAsset(String path) throws Exception {
@@ -133,29 +183,15 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private static int[] buildFontAtlas() {
-        Bitmap bitmap = Bitmap.createBitmap(ATLAS_WIDTH, ATLAS_HEIGHT, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        paint.setColor(0xffffffff);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        paint.setTextSize(27.0f);
-        for (int index = 0; index < 703; index++) {
-            final int codePoint;
-            if (index < 95) codePoint = 32 + index;
-            else if (index < 191) codePoint = 0x00a0 + index - 95;
-            else if (index < 447) codePoint = 0x0400 + index - 191;
-            else codePoint = 0x2500 + index - 447;
-            String glyph = new String(Character.toChars(codePoint));
-            float x = (index % ATLAS_COLUMNS) * CELL_WIDTH;
-            float y = (index / ATLAS_COLUMNS) * CELL_HEIGHT;
-            float centeredX = x + (CELL_WIDTH - paint.measureText(glyph)) * 0.5f;
-            canvas.drawText(glyph, centeredX, y + 31.0f, paint);
-        }
-        int[] pixels = new int[ATLAS_WIDTH * ATLAS_HEIGHT];
-        bitmap.getPixels(pixels, 0, ATLAS_WIDTH, 0, 0, ATLAS_WIDTH, ATLAS_HEIGHT);
-        bitmap.recycle();
-        return pixels;
+    private static String loadFontPath(AssetManager assets) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(assets.open(UI_FONT_CONFIG), StandardCharsets.UTF_8))) {
+            String path = reader.readLine();
+            if (path != null) {
+                path = path.trim();
+                if (path.startsWith("fonts/") && !path.contains("..") && (path.endsWith(".ttf") || path.endsWith(".otf"))) return path;
+            }
+        } catch (Exception ignored) { }
+        return "fonts/DejaVuSans.ttf";
     }
 
     private final class NativeSurface extends GLSurfaceView {
@@ -164,7 +200,7 @@ public final class MainActivity extends Activity {
         NativeSurface() {
             super(MainActivity.this);
             setEGLContextClientVersion(2);
-            renderer = new NativeRenderer();
+            renderer = new NativeRenderer(getAssets());
             setRenderer(renderer);
             setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
             setFocusable(true);
@@ -182,11 +218,16 @@ public final class MainActivity extends Activity {
     }
 
     private static final class NativeRenderer implements GLSurfaceView.Renderer {
+        private final AssetManager assets;
         private int width;
         private int height;
 
+        NativeRenderer(AssetManager assets) {
+            this.assets = assets;
+        }
+
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-            GlBridge.nativeSurfaceCreated(buildFontAtlas());
+            GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
         }
 
         @Override public void onSurfaceChanged(GL10 gl, int newWidth, int newHeight) {
