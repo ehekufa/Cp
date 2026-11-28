@@ -255,15 +255,33 @@ jobs:
           fi
           cat "$RUNNER_TEMP/android-build.log"
           set -e
-          if [ -n "$ANDROID_SIGNING_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            gradle --no-daemon --stacktrace :app:assembleRelease > "$RUNNER_TEMP/android-release-build.log" 2>&1 || {
-              tail -n 60 "$RUNNER_TEMP/android-release-build.log" >&2
-              exit 1
-            }
-            cat "$RUNNER_TEMP/android-release-build.log"
-          else
-            echo "::warning::Persistent release signing secrets are not configured; only the debug-signed APK will be uploaded. Add ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to repository Actions secrets."
+      - name: Verify Android JNI dependency names
+        shell: bash
+        run: |
+          set -euo pipefail
+          jni_library="$(find app/build/intermediates -path '*merged_native_libs*' -name libcgui_jni.so -print -quit)"
+          if [ -z "$jni_library" ]; then
+            echo "libcgui_jni.so was not found in merged APK libraries" >&2
+            exit 1
           fi
+          readelf -d "$jni_library" | tee "$RUNNER_TEMP/android-jni-dependencies.txt"
+          if grep -F "Shared library: [$GITHUB_WORKSPACE/" "$RUNNER_TEMP/android-jni-dependencies.txt"; then
+            echo "JNI library contains an absolute build path in DT_NEEDED" >&2
+            exit 1
+          fi
+          grep -Fq 'Shared library: [libcplus.so]' "$RUNNER_TEMP/android-jni-dependencies.txt"
+      - name: Build persistently signed release APK
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
+        shell: bash
+        run: |
+          gradle --no-daemon --stacktrace :app:assembleRelease > "$RUNNER_TEMP/android-release-build.log" 2>&1 || {
+            tail -n 60 "$RUNNER_TEMP/android-release-build.log" >&2
+            exit 1
+          }
+          cat "$RUNNER_TEMP/android-release-build.log"
+      - name: Explain unsigned release fallback
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 == '' || env.ANDROID_KEYSTORE_PASSWORD == '' || env.ANDROID_KEY_ALIAS == '' || env.ANDROID_KEY_PASSWORD == '' }}
+        run: echo "::warning::Persistent release signing secrets are not configured; only the debug-signed APK will be uploaded. Add ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to repository Actions secrets."
       - name: Upload debug APK (fallback)
         uses: actions/upload-artifact@v6
         with:
