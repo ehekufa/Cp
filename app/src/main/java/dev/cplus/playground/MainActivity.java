@@ -5,15 +5,10 @@ import android.content.res.AssetManager;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.RectF;
 import android.media.MediaPlayer;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.MotionEvent;
-import android.view.View;
-import android.widget.FrameLayout;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -37,10 +32,8 @@ public final class MainActivity extends Activity {
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
-    private ImageOverlay imageOverlay;
-    private FrameLayout appRoot;
-    private SnakeGameView snakeGameView;
     private volatile String mainSource;
+    private volatile boolean snakeMode;
     private MediaPlayer musicPlayer;
     private final List<MediaPlayer> soundPlayers = new ArrayList<>();
     private volatile boolean destroyed;
@@ -52,12 +45,8 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
-        appRoot = new FrameLayout(this);
         surface = new NativeSurface();
-        imageOverlay = new ImageOverlay();
-        appRoot.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        appRoot.addView(imageOverlay, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        setContentView(appRoot);
+        setContentView(surface);
         loadMenu();
     }
 
@@ -126,9 +115,9 @@ public final class MainActivity extends Activity {
         String titles = hasControls ? joinButtonLabels(buttons) : currentTitles();
         String output = display.length() == 0 ? "Программа завершилась без вывода." : display.toString();
         List<RenderedImage> renderedImages = decodeImages(result.images);
+        if (surface != null) surface.setImages(renderedImages);
         runOnUiThread(() -> {
             if (destroyed) return;
-            imageOverlay.setImages(renderedImages);
             for (CguiBridge.AudioCommand command : result.audio) playAudio(command);
         });
         publish(titles, output, hasControls);
@@ -136,28 +125,18 @@ public final class MainActivity extends Activity {
 
     private void showSnakeGame() {
         if (destroyed) return;
-        if (snakeGameView != null) {
-            snakeGameView.dispose();
-            appRoot.removeView(snakeGameView);
-        }
-        surface.onPause();
-        surface.setVisibility(View.GONE);
-        imageOverlay.setVisibility(View.GONE);
-        snakeGameView = new SnakeGameView(this, this::openGameList);
-        appRoot.addView(snakeGameView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        snakeGameView.onResumeGame();
+        snakeMode = true;
+        GlBridge.nativeSetGameMode(true);
+        surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+        surface.requestRender();
     }
 
     private void showNativeSurface() {
         if (destroyed) return;
-        if (snakeGameView != null) {
-            snakeGameView.dispose();
-            appRoot.removeView(snakeGameView);
-            snakeGameView = null;
-        }
-        surface.setVisibility(View.VISIBLE);
-        imageOverlay.setVisibility(View.VISIBLE);
-        surface.onResume();
+        snakeMode = false;
+        GlBridge.nativeSetGameMode(false);
+        surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        surface.requestRender();
     }
 
     private void openGameList() {
@@ -184,7 +163,10 @@ public final class MainActivity extends Activity {
                 Bitmap bitmap;
                 try (InputStream pixels = getAssets().open(command.path)) { bitmap = BitmapFactory.decodeStream(pixels); }
                 if (bitmap == null) throw new IllegalArgumentException("формат изображения не поддерживается Android");
-                decoded.add(new RenderedImage(bitmap, command.x, command.y, command.width, command.height));
+                int[] argb = new int[bitmap.getWidth() * bitmap.getHeight()];
+                bitmap.getPixels(argb, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
+                decoded.add(new RenderedImage(command.path, command.x, command.y, command.width, command.height, bitmap.getWidth(), bitmap.getHeight(), argb));
+                bitmap.recycle();
             } catch (Exception error) {
                 android.util.Log.w("CpH26NY", "Unable to load image asset " + command.path, error);
             }
@@ -233,30 +215,13 @@ public final class MainActivity extends Activity {
     }
 
     private static final class RenderedImage {
-        final Bitmap bitmap;
-        final int x, y, width, height;
-        RenderedImage(Bitmap bitmap, int x, int y, int width, int height) {
-            this.bitmap = bitmap; this.x = x; this.y = y; this.width = width; this.height = height;
+        final String path;
+        final int x, y, width, height, bitmapWidth, bitmapHeight;
+        final int[] argbPixels;
+        RenderedImage(String path, int x, int y, int width, int height, int bitmapWidth, int bitmapHeight, int[] argbPixels) {
+            this.path = path; this.x = x; this.y = y; this.width = width; this.height = height;
+            this.bitmapWidth = bitmapWidth; this.bitmapHeight = bitmapHeight; this.argbPixels = argbPixels;
         }
-    }
-
-    private final class ImageOverlay extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private List<RenderedImage> images = new ArrayList<>();
-        ImageOverlay() { super(MainActivity.this); setWillNotDraw(false); setClickable(false); }
-        void setImages(List<RenderedImage> next) { images = next; invalidate(); }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float density = getResources().getDisplayMetrics().density;
-            canvas.save();
-            canvas.scale(density, density);
-            for (RenderedImage image : images) {
-                RectF destination = new RectF(image.x, image.y, image.x + image.width, image.y + image.height);
-                canvas.drawBitmap(image.bitmap, null, destination, paint);
-            }
-            canvas.restore();
-        }
-        @Override public boolean onTouchEvent(MotionEvent event) { return false; }
     }
 
     private static String joinButtonLabels(List<CguiBridge.UiButton> buttons) {
@@ -381,21 +346,18 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        if (snakeGameView != null && snakeGameView.getVisibility() == View.VISIBLE) snakeGameView.onPauseGame();
-        else if (surface != null) surface.onPause();
+        if (surface != null) surface.onPause();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (snakeGameView != null && snakeGameView.getVisibility() == View.VISIBLE) snakeGameView.onResumeGame();
-        else if (surface != null) surface.onResume();
+        if (surface != null) surface.onResume();
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         worker.shutdownNow();
-        if (snakeGameView != null) snakeGameView.dispose();
         releasePlayer(musicPlayer);
         musicPlayer = null;
         for (MediaPlayer player : new ArrayList<>(soundPlayers)) releasePlayer(player);
@@ -420,6 +382,7 @@ public final class MainActivity extends Activity {
         NativeSurface() {
             super(MainActivity.this);
             setEGLContextClientVersion(3);
+            setPreserveEGLContextOnPause(true);
             renderer = new NativeRenderer(getAssets());
             setRenderer(renderer);
             setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
@@ -427,7 +390,19 @@ public final class MainActivity extends Activity {
             setFocusableInTouchMode(true);
         }
 
+        void setImages(List<RenderedImage> images) {
+            renderer.setImages(images);
+            queueEvent(renderer::uploadImages);
+            requestRender();
+        }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (snakeMode) {
+                int result = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
+                if (result == -2) openGameList();
+                requestRender();
+                return true;
+            }
             if (event.getAction() == MotionEvent.ACTION_UP) {
                 int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
                 if (selected >= 0) {
@@ -444,13 +419,26 @@ public final class MainActivity extends Activity {
         private final AssetManager assets;
         private int width;
         private int height;
+        private volatile List<RenderedImage> images = new ArrayList<>();
 
         NativeRenderer(AssetManager assets) {
             this.assets = assets;
         }
 
+        void setImages(List<RenderedImage> next) { images = new ArrayList<>(next); }
+
+        void uploadImages() {
+            GlBridge.nativeClearImages();
+            for (RenderedImage image : images) {
+                int result = GlBridge.nativeSetImage(image.x, image.y, image.width, image.height,
+                        image.bitmapWidth, image.bitmapHeight, image.argbPixels);
+                if (result != 0) android.util.Log.w("CpH26NY", "Native GL rejected image asset " + image.path);
+            }
+        }
+
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
             GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
+            uploadImages();
         }
 
         @Override public void onSurfaceChanged(GL10 gl, int newWidth, int newHeight) {

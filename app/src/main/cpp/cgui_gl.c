@@ -5,9 +5,11 @@
 #include <android/log.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
@@ -33,6 +35,7 @@ static GLint coverage_attribute;
 static GLint color_uniform;
 static GLint texture_uniform;
 static GLint text_mode_uniform;
+static GLint image_mode_uniform;
 static int screen_width;
 static int screen_height;
 static char *menu_titles;
@@ -41,6 +44,37 @@ static unsigned visible_item_count;
 static int ui_controls_mode;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+#define SNAKE_COLUMNS 18
+#define SNAKE_ROWS 20
+#define SNAKE_MAX_CELLS (SNAKE_COLUMNS * SNAKE_ROWS)
+#define SNAKE_UP 0
+#define SNAKE_RIGHT 1
+#define SNAKE_DOWN 2
+#define SNAKE_LEFT 3
+typedef struct { int x; int y; } SnakeCell;
+typedef struct { float left; float top; float right; float bottom; } UiRect;
+static int snake_mode;
+static SnakeCell snake_body[SNAKE_MAX_CELLS];
+static int snake_length;
+static int snake_food_x;
+static int snake_food_y;
+static int snake_direction;
+static int snake_next_direction;
+static int snake_score;
+static int snake_game_over;
+static int snake_rng = 0x5f3759df;
+static int snake_touch_active;
+static float snake_touch_x;
+static float snake_touch_y;
+static float snake_scale = 1.0f;
+static UiRect snake_menu_bounds;
+static UiRect snake_dpad_bounds[4];
+static uint64_t snake_last_tick_ms;
+#define MAX_GAME_IMAGES 128
+typedef struct { GLuint texture; int x; int y; int width; int height; } CguiImage;
+static CguiImage game_images[MAX_GAME_IMAGES];
+static unsigned game_image_count;
+
 static const char *vertex_shader_source =
     "#version 300 es\n"
     "in vec2 aPosition; in vec2 aUV; in float aCoverage;"
@@ -48,8 +82,9 @@ static const char *vertex_shader_source =
     "void main(){ gl_Position=vec4(aPosition,0.0,1.0); vUV=aUV; vCoverage=aCoverage; }";
 static const char *fragment_shader_source =
     "#version 300 es\nprecision mediump float; uniform vec4 uColor; uniform sampler2D uFont;"
-    "uniform float uTextMode; in vec2 vUV; in float vCoverage; out vec4 fragColor;"
-    "void main(){ float a=mix(1.0,texture(uFont,vUV).a,uTextMode); fragColor=vec4(uColor.rgb,uColor.a*vCoverage*a); }";
+    "uniform float uTextMode; uniform float uImageMode; in vec2 vUV; in float vCoverage; out vec4 fragColor;"
+    "void main(){ vec4 sampleColor=texture(uFont,vUV); vec4 solid=vec4(uColor.rgb,uColor.a*vCoverage*mix(1.0,sampleColor.a,uTextMode));"
+    "fragColor=mix(solid,sampleColor*uColor*vCoverage,uImageMode); }";
 
 static char *copy_text(const char *value) {
     if (value == NULL) return NULL;
@@ -133,6 +168,8 @@ static GLuint compile_shader(GLenum kind, const char *source) {
 }
 
 int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) {
+    memset(game_images, 0, sizeof(game_images));
+    game_image_count = 0;
     if (load_font_asset(assets, font_asset_path) != 0) return -1;
     GLuint vertex = compile_shader(GL_VERTEX_SHADER, vertex_shader_source);
     GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_source);
@@ -152,6 +189,7 @@ int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) 
     color_uniform = glGetUniformLocation(program, "uColor");
     texture_uniform = glGetUniformLocation(program, "uFont");
     text_mode_uniform = glGetUniformLocation(program, "uTextMode");
+    image_mode_uniform = glGetUniformLocation(program, "uImageMode");
     glGenTextures(1, &font_texture);
     glBindTexture(GL_TEXTURE_2D, font_texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -177,6 +215,122 @@ Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type
     }
     if (result != 0) __android_log_print(ANDROID_LOG_ERROR, "CpH26NY", "Failed to load bundled OpenGL fallback font");
     free(path);
+}
+
+static uint64_t monotonic_milliseconds(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}
+
+static unsigned snake_random(void) {
+    unsigned value = (unsigned)snake_rng;
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    snake_rng = (int)value;
+    return value;
+}
+
+static void snake_place_food(void) {
+    int free_cells[SNAKE_MAX_CELLS];
+    int count = 0;
+    for (int y = 0; y < SNAKE_ROWS; ++y) {
+        for (int x = 0; x < SNAKE_COLUMNS; ++x) {
+            int occupied = 0;
+            for (int i = 0; i < snake_length; ++i) {
+                if (snake_body[i].x == x && snake_body[i].y == y) { occupied = 1; break; }
+            }
+            if (!occupied) free_cells[count++] = y * SNAKE_COLUMNS + x;
+        }
+    }
+    if (count == 0) { snake_game_over = 1; return; }
+    const int cell = free_cells[snake_random() % (unsigned)count];
+    snake_food_x = cell % SNAKE_COLUMNS;
+    snake_food_y = cell / SNAKE_COLUMNS;
+}
+
+static void snake_reset(void) {
+    snake_length = 3;
+    const int y = SNAKE_ROWS / 2;
+    snake_body[0] = (SnakeCell){SNAKE_COLUMNS / 2, y};
+    snake_body[1] = (SnakeCell){SNAKE_COLUMNS / 2 - 1, y};
+    snake_body[2] = (SnakeCell){SNAKE_COLUMNS / 2 - 2, y};
+    snake_direction = SNAKE_RIGHT;
+    snake_next_direction = SNAKE_RIGHT;
+    snake_score = 0;
+    snake_game_over = 0;
+    snake_place_food();
+    snake_last_tick_ms = monotonic_milliseconds();
+}
+
+static void snake_turn(int requested) {
+    if (snake_game_over || requested < SNAKE_UP || requested > SNAKE_LEFT) return;
+    static const int dx[] = {0, 1, 0, -1};
+    static const int dy[] = {-1, 0, 1, 0};
+    if (dx[snake_direction] + dx[requested] == 0 && dy[snake_direction] + dy[requested] == 0) return;
+    snake_next_direction = requested;
+}
+
+void cgui_gl_set_game_mode(int enabled) {
+    pthread_mutex_lock(&state_mutex);
+    snake_mode = enabled != 0;
+    snake_touch_active = 0;
+    if (snake_mode) snake_reset();
+    pthread_mutex_unlock(&state_mutex);
+}
+
+int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
+    if (width <= 0 || height <= 0) return 0;
+    pthread_mutex_lock(&state_mutex);
+    if (!snake_mode) { pthread_mutex_unlock(&state_mutex); return 0; }
+    const float logical_x = x / snake_scale;
+    const float logical_y = y / snake_scale;
+    if (action == 0) {
+        snake_touch_active = 1;
+        snake_touch_x = logical_x;
+        snake_touch_y = logical_y;
+        pthread_mutex_unlock(&state_mutex);
+        return 1;
+    }
+    if (action == 3) { snake_touch_active = 0; pthread_mutex_unlock(&state_mutex); return 1; }
+    if (action != 1 || !snake_touch_active) { pthread_mutex_unlock(&state_mutex); return 1; }
+    snake_touch_active = 0;
+    if (logical_x >= snake_menu_bounds.left && logical_x <= snake_menu_bounds.right &&
+        logical_y >= snake_menu_bounds.top && logical_y <= snake_menu_bounds.bottom) {
+        pthread_mutex_unlock(&state_mutex);
+        return -2;
+    }
+    for (int direction = 0; direction < 4; ++direction) {
+        const UiRect bounds = snake_dpad_bounds[direction];
+        if (logical_x >= bounds.left && logical_x <= bounds.right && logical_y >= bounds.top && logical_y <= bounds.bottom) {
+            snake_turn(direction);
+            pthread_mutex_unlock(&state_mutex);
+            return 1;
+        }
+    }
+    const float dx = logical_x - snake_touch_x;
+    const float dy = logical_y - snake_touch_y;
+    if ((dx > 24.0f || dx < -24.0f || dy > 24.0f || dy < -24.0f)) {
+        if (dx > 24.0f || dx < -24.0f) snake_turn(dx > 0 ? SNAKE_RIGHT : SNAKE_LEFT);
+        else snake_turn(dy > 0 ? SNAKE_DOWN : SNAKE_UP);
+    } else if (snake_game_over) {
+        snake_reset();
+    }
+    pthread_mutex_unlock(&state_mutex);
+    return 1;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetGameMode(JNIEnv *env, jclass type, jboolean enabled) {
+    (void)env; (void)type;
+    cgui_gl_set_game_mode(enabled ? 1 : 0);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_cplus_playground_GlBridge_nativeGameTouch(JNIEnv *env, jclass type, jint action, jfloat x, jfloat y, jint width, jint height) {
+    (void)env; (void)type;
+    return (jint)cgui_gl_game_touch(action, x, y, width, height);
 }
 
 void cgui_gl_set_state(const char *titles, const char *output, int controls_mode) {
@@ -218,6 +372,7 @@ static void submit_quad(float x, float y, float width, float height, uint32_t co
     };
     glUniform4fv(color_uniform, 1, rgba);
     glUniform1f(text_mode_uniform, 0.0f);
+    glUniform1f(image_mode_uniform, 0.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, font_texture);
     const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
@@ -232,6 +387,71 @@ static void submit_quad(float x, float y, float width, float height, uint32_t co
 
 static void rectangle(float x, float y, float width, float height, uint32_t color) {
     submit_quad(x, y, width, height, color, 1.0f);
+}
+
+void cgui_gl_clear_images(void) {
+    for (unsigned i = 0; i < game_image_count; ++i) {
+        if (game_images[i].texture != 0) glDeleteTextures(1, &game_images[i].texture);
+    }
+    memset(game_images, 0, sizeof(game_images));
+    game_image_count = 0;
+}
+
+int cgui_gl_set_image(int x, int y, int width, int height, int bitmap_width, int bitmap_height, const uint32_t *pixels) {
+    GLint max_texture_size = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+    if (pixels == NULL || width <= 0 || height <= 0 || bitmap_width <= 0 || bitmap_height <= 0 ||
+        bitmap_width > max_texture_size || bitmap_height > max_texture_size || game_image_count >= MAX_GAME_IMAGES) return -1;
+    const size_t count = (size_t)bitmap_width * (size_t)bitmap_height;
+    if (count > 16u * 1024u * 1024u) return -1;
+    uint8_t *rgba = (uint8_t *)malloc(count * 4u);
+    if (rgba == NULL) return -1;
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t pixel = pixels[i];
+        rgba[i * 4u] = (uint8_t)((pixel >> 16) & 0xffu);
+        rgba[i * 4u + 1u] = (uint8_t)((pixel >> 8) & 0xffu);
+        rgba[i * 4u + 2u] = (uint8_t)(pixel & 0xffu);
+        rgba[i * 4u + 3u] = (uint8_t)((pixel >> 24) & 0xffu);
+    }
+    CguiImage image = {0};
+    image.x = x; image.y = y; image.width = width; image.height = height;
+    glGenTextures(1, &image.texture);
+    glBindTexture(GL_TEXTURE_2D, image.texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bitmap_width, bitmap_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    const GLenum upload_error = glGetError();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    free(rgba);
+    if (image.texture == 0 || upload_error != GL_NO_ERROR) {
+        if (image.texture != 0) glDeleteTextures(1, &image.texture);
+        return -1;
+    }
+    game_images[game_image_count++] = image;
+    return 0;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeClearImages(JNIEnv *env, jclass type) {
+    (void)env; (void)type;
+    cgui_gl_clear_images();
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetImage(JNIEnv *env, jclass type, jint x, jint y, jint width, jint height,
+                                                    jint bitmap_width, jint bitmap_height, jintArray pixels) {
+    (void)type;
+    if (pixels == NULL || bitmap_width <= 0 || bitmap_height <= 0) return -1;
+    const jsize length = (*env)->GetArrayLength(env, pixels);
+    const int64_t expected = (int64_t)bitmap_width * (int64_t)bitmap_height;
+    if (expected <= 0 || expected > 16 * 1024 * 1024 || length < expected) return -1;
+    jint *data = (*env)->GetIntArrayElements(env, pixels, NULL);
+    if (data == NULL) return -1;
+    const int result = cgui_gl_set_image(x, y, width, height, bitmap_width, bitmap_height, (const uint32_t *)data);
+    (*env)->ReleaseIntArrayElements(env, pixels, data, JNI_ABORT);
+    return (jint)result;
 }
 
 static unsigned utf8_next(const unsigned char **text) {
@@ -308,6 +528,7 @@ static void text_line(const char *text, float x, float y, float size, float max_
     };
     glUniform4fv(color_uniform, 1, rgba);
     glUniform1f(text_mode_uniform, 1.0f);
+    glUniform1f(image_mode_uniform, 0.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, font_texture);
     const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
@@ -318,6 +539,177 @@ static void text_line(const char *text, float x, float y, float size, float max_
     glEnableVertexAttribArray((GLuint)uv_attribute);
     glEnableVertexAttribArray((GLuint)coverage_attribute);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(text_vertices_used / 5));
+}
+
+static void render_images(float scale) {
+    const GLfloat white[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const GLfloat stride = 5.0f * (GLfloat)sizeof(GLfloat);
+    for (unsigned i = 0; i < game_image_count; ++i) {
+        const CguiImage *image = &game_images[i];
+        const GLfloat x0 = 2.0f * (float)image->x * scale / (float)screen_width - 1.0f;
+        const GLfloat x1 = 2.0f * ((float)image->x + image->width) * scale / (float)screen_width - 1.0f;
+        const GLfloat y0 = 1.0f - 2.0f * (float)image->y * scale / (float)screen_height;
+        const GLfloat y1 = 1.0f - 2.0f * ((float)image->y + image->height) * scale / (float)screen_height;
+        const GLfloat vertices[] = {
+            x0,y0,0,0,1, x0,y1,0,1,1, x1,y1,1,1,1,
+            x0,y0,0,0,1, x1,y1,1,1,1, x1,y0,1,0,1
+        };
+        glUniform4fv(color_uniform, 1, white);
+        glUniform1f(text_mode_uniform, 0.0f);
+        glUniform1f(image_mode_uniform, 1.0f);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, image->texture);
+        glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, (GLsizei)stride, vertices);
+        glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, (GLsizei)stride, vertices + 2);
+        glVertexAttribPointer((GLuint)coverage_attribute, 1, GL_FLOAT, GL_FALSE, (GLsizei)stride, vertices + 4);
+        glEnableVertexAttribArray((GLuint)position_attribute);
+        glEnableVertexAttribArray((GLuint)uv_attribute);
+        glEnableVertexAttribArray((GLuint)coverage_attribute);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+    glUniform1f(image_mode_uniform, 0.0f);
+    glBindTexture(GL_TEXTURE_2D, font_texture);
+}
+
+static void rounded_rectangle(float x, float y, float width, float height, float radius, uint32_t color) {
+    static const float edge[7] = {0.76f, 0.51f, 0.34f, 0.21f, 0.11f, 0.04f, 0.0f};
+    if (radius <= 0.5f) { rectangle(x, y, width, height, color); return; }
+    const int rows = 14;
+    const float row_height = height / (float)rows;
+    for (int row = 0; row < rows; ++row) {
+        const int from_edge = row < 7 ? row : 13 - row;
+        const float inset = radius * edge[from_edge];
+        rectangle(x + inset, y + row * row_height, width - inset * 2.0f, row_height + 0.5f, color);
+    }
+}
+
+static void draw_centered_text(const char *text, float center_x, float baseline_y, float size, float max_width, uint32_t color) {
+    if (text == NULL) return;
+    const unsigned char *cursor = (const unsigned char *)text;
+    unsigned count = 0;
+    while (*cursor != 0) { (void)utf8_next(&cursor); ++count; }
+    const float advance = size * 0.66f;
+    float width = (float)count * advance;
+    if (width > max_width) width = max_width;
+    text_line(text, center_x - width / 2.0f, baseline_y, size, max_width, color);
+}
+
+static void snake_tick(void) {
+    const uint64_t now = monotonic_milliseconds();
+    if (snake_last_tick_ms == 0) { snake_last_tick_ms = now; return; }
+    if (now - snake_last_tick_ms < 145u) return;
+    if (now - snake_last_tick_ms > 700u) snake_last_tick_ms = now - 145u;
+    snake_last_tick_ms += 145u;
+    if (snake_game_over) return;
+    snake_direction = snake_next_direction;
+    static const int dx[] = {0, 1, 0, -1};
+    static const int dy[] = {-1, 0, 1, 0};
+    const SnakeCell head = snake_body[0];
+    const SnakeCell next = {head.x + dx[snake_direction], head.y + dy[snake_direction]};
+    if (next.x < 0 || next.x >= SNAKE_COLUMNS || next.y < 0 || next.y >= SNAKE_ROWS) { snake_game_over = 1; return; }
+    const int grow = next.x == snake_food_x && next.y == snake_food_y;
+    const int check_count = snake_length - (grow ? 0 : 1);
+    for (int i = 0; i < check_count; ++i) {
+        if (snake_body[i].x == next.x && snake_body[i].y == next.y) { snake_game_over = 1; return; }
+    }
+    if (grow && snake_length < SNAKE_MAX_CELLS) ++snake_length;
+    for (int i = snake_length - 1; i > 0; --i) snake_body[i] = snake_body[i - 1];
+    snake_body[0] = next;
+    if (grow) { ++snake_score; snake_place_food(); }
+}
+
+static void render_snake(float width, float height, float scale) {
+    snake_tick();
+    const float logical_width = width / scale;
+    const float logical_height = height / scale;
+    snake_scale = scale;
+    const uint32_t surface = 0xfffef7ff;
+    const uint32_t surface_container = 0xfff3edf7;
+    const uint32_t surface_high = 0xffece6f0;
+    const uint32_t on_surface = 0xff1d1b20;
+    const uint32_t on_variant = 0xff49454f;
+    const uint32_t primary = 0xff6750a4;
+    const uint32_t on_primary = 0xffffffff;
+    const uint32_t primary_container = 0xffeaddff;
+    const uint32_t on_primary_container = 0xff21005d;
+    const uint32_t tertiary = 0xff7d5260;
+    glClearColor(((surface >> 16) & 255)/255.0f, ((surface >> 8) & 255)/255.0f, (surface & 255)/255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    const float pad = 16.0f;
+    rectangle(0, 0, width, 64.0f * scale, surface_container);
+    text_line("C+", pad * scale, 20.0f * scale, 23.0f * scale, 42.0f * scale, primary);
+    text_line("Змейка", 66.0f * scale, 20.0f * scale, 21.0f * scale, (logical_width - 170.0f) * scale, on_surface);
+    snake_menu_bounds = (UiRect){logical_width - 88.0f, 13.0f, logical_width - 14.0f, 51.0f};
+    rounded_rectangle(snake_menu_bounds.left * scale, snake_menu_bounds.top * scale,
+                      (snake_menu_bounds.right - snake_menu_bounds.left) * scale,
+                      (snake_menu_bounds.bottom - snake_menu_bounds.top) * scale, 19.0f * scale, primary_container);
+    draw_centered_text("ИГРЫ", (snake_menu_bounds.left + snake_menu_bounds.right) * 0.5f * scale, 37.0f * scale, 12.0f * scale, 70.0f * scale, on_primary_container);
+
+    rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 52.0f * scale, 20.0f * scale, surface_container);
+    text_line("СЧЁТ", (pad + 16.0f) * scale, 91.0f * scale, 11.0f * scale, 72.0f * scale, on_variant);
+    char score[32];
+    (void)snprintf(score, sizeof(score), "%d", snake_score);
+    text_line(score, (pad + 16.0f) * scale, 107.0f * scale, 18.0f * scale, 75.0f * scale, primary);
+    text_line("Свайпай или нажимай стрелки", (pad + 115.0f) * scale, 96.0f * scale, 12.0f * scale, (logical_width - pad * 2 - 130.0f) * scale, on_variant);
+
+    const float top = 145.0f;
+    const float available_height = logical_height - top - 205.0f;
+    const float available_width = logical_width - pad * 2.0f;
+    float cell = available_width / SNAKE_COLUMNS;
+    if (available_height / SNAKE_ROWS < cell) cell = available_height / SNAKE_ROWS;
+    if (cell < 8.0f) cell = 8.0f;
+    const float board_width = cell * SNAKE_COLUMNS;
+    const float board_height = cell * SNAKE_ROWS;
+    const float board_x = (logical_width - board_width) * 0.5f;
+    float board_y = top + (available_height - board_height) * 0.5f;
+    if (board_y < 138.0f) board_y = 138.0f;
+    rounded_rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, 22.0f * scale, surface_container_high);
+    for (int col = 1; col < SNAKE_COLUMNS; ++col)
+        rectangle((board_x + col * cell) * scale, board_y * scale, 0.7f * scale, board_height * scale, 0xffe1dae5);
+    for (int row = 1; row < SNAKE_ROWS; ++row)
+        rectangle(board_x * scale, (board_y + row * cell) * scale, board_width * scale, 0.7f * scale, 0xffe1dae5);
+
+    const float food_inset = cell * 0.19f;
+    rounded_rectangle((board_x + snake_food_x * cell + food_inset) * scale,
+                      (board_y + snake_food_y * cell + food_inset) * scale,
+                      (cell - food_inset * 2) * scale, (cell - food_inset * 2) * scale,
+                      cell * 0.32f * scale, tertiary);
+    for (int i = snake_length - 1; i >= 0; --i) {
+        const float inset = cell * (i == 0 ? 0.08f : 0.14f);
+        const uint32_t color = i == 0 ? primary : 0xff8069b5;
+        const float segment_x = (board_x + snake_body[i].x * cell + inset) * scale;
+        const float segment_y = (board_y + snake_body[i].y * cell + inset) * scale;
+        const float segment_size = (cell - inset * 2) * scale;
+        if (i == 0) rounded_rectangle(segment_x, segment_y, segment_size, segment_size, cell * 0.28f * scale, color);
+        else rectangle(segment_x, segment_y, segment_size, segment_size, color);
+    }
+
+    const float button = 54.0f;
+    const float gap = 8.0f;
+    const float cx = logical_width * 0.5f;
+    const float cy = logical_height - 76.0f;
+    const float button_x[] = {cx - button/2, cx + gap, cx - button/2, cx - button - gap};
+    const float button_y[] = {cy - button - gap, cy - button/2, cy, cy - button/2};
+    const char *arrows[] = {"^", ">", "v", "<"};
+    for (int direction = 0; direction < 4; ++direction) {
+        snake_dpad_bounds[direction] = (UiRect){button_x[direction], button_y[direction], button_x[direction] + button, button_y[direction] + button};
+        const uint32_t fill = direction == snake_next_direction && !snake_game_over ? primary_container : surface_high;
+        const uint32_t ink = direction == snake_next_direction && !snake_game_over ? on_primary_container : primary;
+        rounded_rectangle(button_x[direction] * scale, button_y[direction] * scale, button * scale, button * scale, 18.0f * scale, fill);
+        draw_centered_text(arrows[direction], (button_x[direction] + button/2) * scale, (button_y[direction] + 34.0f) * scale, 27.0f * scale, button * scale, ink);
+    }
+
+    if (snake_game_over) {
+        rounded_rectangle(pad * scale, (logical_height * 0.5f - 62.0f) * scale,
+                          (logical_width - pad * 2.0f) * scale, 124.0f * scale, 24.0f * scale, 0xffeaddff);
+        draw_centered_text("ИГРА ОКОНЧЕНА", logical_width * 0.5f * scale, (logical_height * 0.5f - 8.0f) * scale,
+                           22.0f * scale, (logical_width - pad * 4) * scale, on_primary_container);
+        char result[64];
+        (void)snprintf(result, sizeof(result), "Счёт: %d · коснись для рестарта", snake_score);
+        draw_centered_text(result, logical_width * 0.5f * scale, (logical_height * 0.5f + 22.0f) * scale,
+                           12.0f * scale, (logical_width - pad * 4) * scale, on_primary_container);
+    }
 }
 
 static unsigned count_lines(const char *text) {
@@ -331,13 +723,14 @@ static void render_landscape(const char *titles, const char *output, float scale
     const float left_width = (float)screen_width * 0.47f;
     const float right_x = (float)screen_width * 0.52f;
     const float right_width = (float)screen_width - right_x - pad;
-    rectangle(pad, 16*scale, 48*scale, 48*scale, 0xff8cf2bd);
-    text_line("C+", pad + 9*scale, 28*scale, 20*scale, 34*scale, 0xff0c111b);
-    text_line("CpH26NY", 78*scale, 18*scale, 17*scale, 180*scale, 0xffeff4fb);
-    text_line("OPENGL ES 3.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff8cf2bd);
-    text_line("2026", (float)screen_width - 70*scale, 28*scale, 12*scale, 52*scale, 0xffffd477);
-    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xffeff4fb);
-    text_line(ui_controls_mode ? "Действия игры" : "Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff8d9bb0);
+    rectangle(0, 0, (float)screen_width, 70*scale, 0xfff3edf7);
+    rounded_rectangle(pad, 16*scale, 48*scale, 48*scale, 15*scale, 0xff6750a4);
+    text_line("C+", pad + 9*scale, 28*scale, 20*scale, 34*scale, 0xffffffff);
+    text_line("CpH26NY", 78*scale, 18*scale, 17*scale, 180*scale, 0xff1d1b20);
+    text_line("OPENGL ES 3.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff6750a4);
+    text_line("2026", (float)screen_width - 70*scale, 28*scale, 12*scale, 52*scale, 0xff625b71);
+    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xff1d1b20);
+    text_line(ui_controls_mode ? "Действия игры" : "Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff49454f);
 
     unsigned available = (unsigned)((((float)screen_height / scale) - 190.0f) / 53.0f);
     if (available < 1) available = 1;
@@ -352,20 +745,21 @@ static void render_landscape(const char *titles, const char *output, float scale
         unsigned index = 0;
         for (char *line = strtok(copy, "\n"); line != NULL && index < count; line = strtok(NULL, "\n"), ++index) {
             const float y = row_y + index * row_step;
-            rectangle(pad, y, left_width - 2*pad, 45*scale, 0xff141d2b);
-            text_line(line, pad + 12*scale, y + 13*scale, 15*scale, left_width - 4*pad - 36*scale, 0xffeff4fb);
-            text_line(">", left_width - 33*scale, y + 12*scale, 18*scale, 22*scale, 0xff8cf2bd);
+            rounded_rectangle(pad, y, left_width - 2*pad, 45*scale, 13*scale, 0xffece6f0);
+            text_line(line, pad + 12*scale, y + 13*scale, 15*scale, left_width - 4*pad - 36*scale, 0xff1d1b20);
+            text_line(">", left_width - 33*scale, y + 12*scale, 18*scale, 22*scale, 0xff6750a4);
         }
         free(copy);
     }
 
-    text_line("ВЫВОД C+", right_x, 84*scale, 12*scale, right_width, 0xffa6b4c7);
+    text_line("ВЫВОД C+", right_x, 84*scale, 12*scale, right_width, 0xff625b71);
     const float output_y = 108*scale;
     const float output_height = (float)screen_height - output_y - 22*scale;
-    rectangle(right_x, output_y, right_width, output_height, 0xff141d2b);
-    if (output != NULL && *output != 0) text_line(output, right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff8cf2bd);
-    else text_line("Выбери программу слева.", right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff8d9bb0);
-    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, (float)screen_height - 14*scale, 9*scale, left_width - 2*pad, 0xff8d9bb0);
+    rounded_rectangle(right_x, output_y, right_width, output_height, 18*scale, 0xffece6f0);
+    if (output != NULL && *output != 0) text_line(output, right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff1d1b20);
+    else text_line("Выбери программу слева.", right_x + 13*scale, output_y + 16*scale, 14*scale, right_width - 26*scale, 0xff49454f);
+    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, (float)screen_height - 14*scale, 9*scale, left_width - 2*pad, 0xff625b71);
+    render_images(scale);
 }
 
 void cgui_gl_render(int width, int height) {
@@ -373,11 +767,19 @@ void cgui_gl_render(int width, int height) {
     screen_width = width;
     screen_height = height;
     glViewport(0, 0, width, height);
-    glClearColor(12.0f/255.0f, 17.0f/255.0f, 27.0f/255.0f, 1.0f);
+    glClearColor(254.0f/255.0f, 247.0f/255.0f, 1.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(program);
 
     pthread_mutex_lock(&state_mutex);
+    if (snake_mode) {
+        const float horizontal_scale = (float)width / 400.0f;
+        const float vertical_scale = (float)height / 780.0f;
+        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        render_snake((float)width, (float)height, scale > 0.0f ? scale : 1.0f);
+        pthread_mutex_unlock(&state_mutex);
+        return;
+    }
     const char *titles = menu_titles != NULL ? menu_titles : "";
     const char *output = program_output != NULL ? program_output : "";
     if (width > height * 1.1f) {
@@ -392,14 +794,15 @@ void cgui_gl_render(int width, int height) {
     const float vertical_scale = (float)height / 820.0f;
     const float s = scale < vertical_scale ? scale : vertical_scale;
     const float pad = 22.0f * s;
-    rectangle(pad, 28*s, 50*s, 50*s, 0xff8cf2bd);
-    text_line("C+", pad + 9*s, 42*s, 20*s, 38*s, 0xff0c111b);
-    text_line("CpH26NY", 84*s, 30*s, 17*s, 175*s, 0xffeff4fb);
-    text_line("OPENGL ES 3.0  /  C+ PROJECT", 84*s, 55*s, 10*s, 240*s, 0xff8cf2bd);
-    text_line("2026", width - 66*s, 39*s, 12*s, 48*s, 0xffffd477);
-    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 112*s, 27*s, width - 2*pad, 0xffeff4fb);
-    text_line("Каталог программ из корневого main.cp", pad, 154*s, 13*s, width - 2*pad, 0xff8d9bb0);
-    text_line(ui_controls_mode ? "ДЕЙСТВИЯ" : "ПРОГРАММЫ", pad, 202*s, 11*s, width - 2*pad, 0xffffd477);
+    rectangle(0, 0, width, 88*s, 0xfff3edf7);
+    rounded_rectangle(pad, 28*s, 50*s, 50*s, 15*s, 0xff6750a4);
+    text_line("C+", pad + 9*s, 42*s, 20*s, 38*s, 0xffffffff);
+    text_line("CpH26NY", 84*s, 30*s, 17*s, 175*s, 0xff1d1b20);
+    text_line("OPENGL ES 3.0  /  C+ PROJECT", 84*s, 55*s, 10*s, 240*s, 0xff6750a4);
+    text_line("2026", width - 66*s, 39*s, 12*s, 48*s, 0xff625b71);
+    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 112*s, 27*s, width - 2*pad, 0xff1d1b20);
+    text_line("Каталог программ из корневого main.cp", pad, 154*s, 13*s, width - 2*pad, 0xff49454f);
+    text_line(ui_controls_mode ? "ДЕЙСТВИЯ" : "ПРОГРАММЫ", pad, 202*s, 11*s, width - 2*pad, 0xff6750a4);
 
     unsigned item_count = count_lines(titles);
     if (item_count > 12) item_count = 12;
@@ -411,9 +814,9 @@ void cgui_gl_render(int width, int height) {
         unsigned index = 0;
         for (char *line = strtok(copy, "\n"); line != NULL && index < item_count; line = strtok(NULL, "\n"), ++index) {
             const float y = item_y + index * row_step;
-            rectangle(pad, y, width - 2*pad, 58*s, 0xff141d2b);
-            text_line(line, pad + 15*s, y + 20*s, 16*s, width - 4*pad - 60*s, 0xffeff4fb);
-            text_line(">", width - 48*s, y + 18*s, 20*s, 24*s, 0xff8cf2bd);
+            rounded_rectangle(pad, y, width - 2*pad, 58*s, 16*s, 0xffece6f0);
+            text_line(line, pad + 15*s, y + 20*s, 16*s, width - 4*pad - 60*s, 0xff1d1b20);
+            text_line(">", width - 48*s, y + 18*s, 20*s, 24*s, 0xff6750a4);
         }
         free(copy);
     }
@@ -421,11 +824,12 @@ void cgui_gl_render(int width, int height) {
     const float content_y = item_y + item_count * row_step + 25*s;
     if (content_y > output_y) output_y = content_y;
     if (output_y + 155*s > height - 20*s) output_y = height - 180*s;
-    text_line("ВЫВОД C+", pad, output_y, 11*s, width - 2*pad, 0xffa6b4c7);
-    rectangle(pad, output_y + 24*s, width - 2*pad, 145*s, 0xff141d2b);
-    if (output != NULL && *output != 0) text_line(output, pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff8cf2bd);
-    else text_line("Выбери игру из списка.", pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff8d9bb0);
-    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, height - 23*s, 9*s, width - 2*pad, 0xff8d9bb0);
+    text_line("ВЫВОД C+", pad, output_y, 11*s, width - 2*pad, 0xff625b71);
+    rounded_rectangle(pad, output_y + 24*s, width - 2*pad, 145*s, 20*s, 0xffece6f0);
+    if (output != NULL && *output != 0) text_line(output, pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff1d1b20);
+    else text_line("Выбери игру из списка.", pad + 13*s, output_y + 39*s, 13*s, width - 4*pad - 20*s, 0xff49454f);
+    text_line("MAIN.CP  >  GAME(...)  >  TEST/*.CP", pad, height - 23*s, 9*s, width - 2*pad, 0xff625b71);
+    render_images(s);
     pthread_mutex_unlock(&state_mutex);
 }
 
