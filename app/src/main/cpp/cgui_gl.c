@@ -23,6 +23,7 @@
 #define ATLAS_HEIGHT 960
 #define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
 #define TEXT_VERTEX_FLOATS (6 * 5)
+#define NATIVE_TEXT_SCALE 1.25f
 
 static GLuint program;
 static GLuint font_texture;
@@ -142,16 +143,31 @@ static unsigned codepoint_for_glyph(unsigned index) {
 }
 
 static int load_font_asset(AAssetManager *assets, const char *path) {
-    if (assets == NULL || path == NULL || *path == '\0') return -1;
-    AAsset *asset = AAssetManager_open(assets, path, AASSET_MODE_BUFFER);
-    if (asset == NULL) return -1;
-    const off_t length = AAsset_getLength(asset);
-    if (length <= 0 || length > MAX_FONT_ASSET_BYTES) { AAsset_close(asset); return -1; }
-    unsigned char *data = (unsigned char *)malloc((size_t)length);
-    if (data == NULL) { AAsset_close(asset); return -1; }
-    const off_t read_bytes = (off_t)AAsset_read(asset, data, (size_t)length);
-    AAsset_close(asset);
-    if (read_bytes != length) { free(data); return -1; }
+    if (path == NULL || *path == '\0') return -1;
+    AAsset *asset = assets != NULL ? AAssetManager_open(assets, path, AASSET_MODE_BUFFER) : NULL;
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (asset != NULL) {
+        const off_t asset_length = AAsset_getLength(asset);
+        if (asset_length <= 0 || asset_length > MAX_FONT_ASSET_BYTES) { AAsset_close(asset); return -1; }
+        length = (size_t)asset_length;
+        data = (unsigned char *)malloc(length);
+        if (data == NULL) { AAsset_close(asset); return -1; }
+        const off_t read_bytes = (off_t)AAsset_read(asset, data, length);
+        AAsset_close(asset);
+        if (read_bytes != asset_length) { free(data); return -1; }
+    } else if (strcmp(path, "system/Roboto-Regular.ttf") == 0) {
+        FILE *file = fopen("/system/fonts/Roboto-Regular.ttf", "rb");
+        if (file == NULL || fseek(file, 0, SEEK_END) != 0) { if (file != NULL) fclose(file); return -1; }
+        const long file_length = ftell(file);
+        if (file_length <= 0 || file_length > MAX_FONT_ASSET_BYTES || fseek(file, 0, SEEK_SET) != 0) { fclose(file); return -1; }
+        length = (size_t)file_length;
+        data = (unsigned char *)malloc(length);
+        if (data == NULL) { fclose(file); return -1; }
+        const size_t read_bytes = fread(data, 1, length, file);
+        fclose(file);
+        if (read_bytes != length) { free(data); return -1; }
+    } else return -1;
 
     stbtt_fontinfo font;
     const int offset = stbtt_GetFontOffsetForIndex(data, 0);
@@ -592,6 +608,7 @@ static float glyph_advance_for_codepoint(unsigned cp, float size) {
 
 static float measure_text_width(const char *text, float size) {
     if (text == NULL) return 0.0f;
+    size *= NATIVE_TEXT_SCALE;
     const unsigned char *cursor = (const unsigned char *)text;
     float current = 0.0f, maximum = 0.0f;
     while (*cursor != 0) {
@@ -606,6 +623,7 @@ static float measure_text_width(const char *text, float size) {
 
 static void text_line(const char *text, float x, float y, float size, float max_width, uint32_t color) {
     if (text == NULL || font_alpha == NULL || screen_width <= 0 || screen_height <= 0) return;
+    size *= NATIVE_TEXT_SCALE;
     color = themed_color(color);
     const unsigned char *cursor = (const unsigned char *)text;
     const float glyph_width = size * 0.86f;
@@ -729,7 +747,7 @@ static void draw_centered_text(const char *text, float center_x, float baseline_
     if (width > max_width) width = max_width;
     // Glyph atlas cells place their baseline at 31/40 of the 1.12-em quad.
     // Convert a requested baseline into text_line's top-left y coordinate.
-    const float text_top = baseline_y - size * 0.868f;
+    const float text_top = baseline_y - size * NATIVE_TEXT_SCALE * 0.868f;
     text_line(text, center_x - width / 2.0f, text_top, size, max_width, color);
 }
 
@@ -786,7 +804,7 @@ static void render_snake(float width, float height, float scale) {
                       (snake_menu_bounds.bottom - snake_menu_bounds.top) * scale, 19.0f * scale, primary_container);
     draw_centered_text("ИГРЫ", (snake_menu_bounds.left + snake_menu_bounds.right) * 0.5f * scale, 37.0f * scale, 12.0f * scale, 70.0f * scale, on_primary_container);
 
-    rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 52.0f * scale, 20.0f * scale, surface_container);
+    rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 60.0f * scale, 20.0f * scale, surface_container);
     text_line("СЧЁТ", (pad + 16.0f) * scale, 91.0f * scale, 11.0f * scale, 72.0f * scale, on_variant);
     char score[32];
     (void)snprintf(score, sizeof(score), "%d", snake_score);
@@ -870,6 +888,7 @@ static unsigned count_lines(const char *text) {
 
 static unsigned wrapped_line_count(const char *text, float size, float max_width) {
     if (text == NULL || *text == 0 || max_width <= 0.0f) return 1;
+    size *= NATIVE_TEXT_SCALE;
     const unsigned char *cursor = (const unsigned char *)text;
     unsigned lines = 1;
     float line_width = 0.0f;
@@ -965,19 +984,25 @@ static void draw_project_rows(const char *titles, float x, float y, float width,
         if (description != NULL) *description++ = '\0';
         if (!project_matches_filter(line, description)) continue;
         const float row_y = y + (float)shown * row_step;
-        rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffece6f0);
-        rounded_rectangle(x + 10.0f * scale, row_y + (row_height - 40.0f * scale) * 0.5f,
-                          40.0f * scale, 40.0f * scale, 14.0f * scale, 0xffeaddff);
-        draw_centered_text(description != NULL ? "C+" : "›", x + 30.0f * scale,
-                           row_y + row_height * 0.5f + 5.0f * scale, 17.0f * scale,
-                           36.0f * scale, 0xff6750a4);
-        text_line(line, x + 62.0f * scale, row_y + (description != NULL ? 10.0f : 18.0f) * scale,
-                  15.0f * scale, width - 106.0f * scale, 0xff1d1b20);
-        if (description != NULL)
+        if (description == NULL) {
+            rounded_rectangle(x, row_y, width, row_height, 18.0f * scale, 0xffe8def8);
+            const float label_size = 15.0f * scale;
+            const float baseline = row_y + row_height * 0.5f + label_size * NATIVE_TEXT_SCALE * 0.308f;
+            draw_centered_text(line, x + width * 0.5f, baseline, label_size, width - 28.0f * scale, 0xff1d192b);
+        } else {
+            rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffece6f0);
+            rounded_rectangle(x + 10.0f * scale, row_y + (row_height - 40.0f * scale) * 0.5f,
+                              40.0f * scale, 40.0f * scale, 14.0f * scale, 0xffeaddff);
+            draw_centered_text("C+", x + 30.0f * scale,
+                               row_y + row_height * 0.5f + 5.0f * scale, 17.0f * scale,
+                               36.0f * scale, 0xff6750a4);
+            text_line(line, x + 62.0f * scale, row_y + 10.0f * scale,
+                      15.0f * scale, width - 106.0f * scale, 0xff1d1b20);
             text_line(description, x + 62.0f * scale, row_y + 35.0f * scale, 10.0f * scale,
                       width - 108.0f * scale, 0xff625b71);
-        text_line("›", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
-                  20.0f * scale, 20.0f * scale, 0xff6750a4);
+            text_line(">", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
+                      20.0f * scale, 20.0f * scale, 0xff6750a4);
+        }
         if (shown < 12) visible_entry_indices[shown] = source_index;
         ++shown;
     }
@@ -990,7 +1015,7 @@ static float draw_output_card(const char *output, float x, float y, float width,
     const float text_size = 14.0f * scale;
     const float text_width = width - inset * 2.0f;
     const unsigned lines = wrapped_line_count(output, text_size, text_width);
-    float height = 2.0f * inset + (float)lines * text_size * 1.42f;
+    float height = 2.0f * inset + (float)lines * text_size * NATIVE_TEXT_SCALE * 1.42f;
     if (height < 76.0f * scale) height = 76.0f * scale;
     if (height > max_height) height = max_height;
     rounded_rectangle(x, y, width, height, 18.0f * scale, 0xffece6f0);

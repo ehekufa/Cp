@@ -379,6 +379,7 @@ public final class MainActivity extends Activity {
             String path = reader.readLine();
             if (path != null) {
                 path = path.trim();
+                if ("system/Roboto-Regular.ttf".equals(path)) return path;
                 if (path.startsWith("fonts/") && !path.contains("..") && (path.endsWith(".ttf") || path.endsWith(".otf"))) return path;
             }
         } catch (Exception ignored) { }
