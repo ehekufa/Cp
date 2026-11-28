@@ -28,6 +28,13 @@ static bool label_name(const std::string& value) {
     for (std::size_t i = 1; i < value.size(); ++i) if (!std::isdigit(static_cast<unsigned char>(value[i]))) return false;
     return true;
 }
+static std::string c_asm_symbol(const std::string& name) {
+#if defined(__APPLE__)
+    return "_" + name; // Mach-O external symbols use a leading underscore.
+#else
+    return name;
+#endif
+}
 static std::vector<std::string> split(const std::string& value, char separator) {
     std::vector<std::string> fields;
     std::stringstream stream(value);
@@ -451,7 +458,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             if (i) output << ", ";
             output << (function.params[i] == Type::Integer ? "int64_t" : "const char *");
         }
-        output << ") __asm__(\"" << name << "\");\n";
+        output << ") __asm__(\"" << c_asm_symbol(name) << "\");\n";
     }
     if (!ffi.empty()) output << '\n';
     for (std::size_t i = 0; i < task_bodies.size(); ++i) {
