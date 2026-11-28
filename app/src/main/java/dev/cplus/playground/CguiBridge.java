@@ -6,15 +6,35 @@ import java.util.List;
 
 /** JNI bridge to the shared, platform-neutral cgui core. */
 final class CguiBridge {
+    private static volatile String nativeLoadError;
+
     static {
-        System.loadLibrary("cgui_jni");
+        try {
+            System.loadLibrary("cgui_jni");
+        } catch (LinkageError | SecurityException error) {
+            nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
+        }
     }
 
     private CguiBridge() { }
 
-    static native String nativeVersion();
+    private static native String nativeVersion();
     private static native byte[] nativeRunUtf8(byte[] source);
     private static native byte[] nativeListGamesUtf8(byte[] source);
+
+    static String version() {
+        if (nativeLoadError != null) return "RUNTIME ERROR";
+        try {
+            return nativeVersion();
+        } catch (LinkageError error) {
+            nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
+            return "RUNTIME ERROR";
+        }
+    }
+
+    private static void requireNativeRuntime() {
+        if (nativeLoadError != null) throw new IllegalStateException("Не загрузился C+ runtime: " + nativeLoadError);
+    }
 
     static final class GameEntry {
         final String title;
@@ -27,7 +47,14 @@ final class CguiBridge {
     }
 
     static List<GameEntry> listGames(String mainSource) {
-        byte[] output = nativeListGamesUtf8(mainSource.getBytes(StandardCharsets.UTF_8));
+        requireNativeRuntime();
+        final byte[] output;
+        try {
+            output = nativeListGamesUtf8(mainSource.getBytes(StandardCharsets.UTF_8));
+        } catch (LinkageError error) {
+            nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
+            throw new IllegalStateException("Не удалось вызвать C+ runtime: " + nativeLoadError, error);
+        }
         if (output == null) throw new IllegalStateException("Не удалось прочитать меню main.cp.");
         String encoded = new String(output, StandardCharsets.UTF_8);
         if (encoded.startsWith("Ошибка:")) throw new IllegalArgumentException(encoded);
@@ -54,7 +81,13 @@ final class CguiBridge {
     }
 
     static String runSource(String source) {
-        byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8));
-        return output == null ? "Ошибка: не удалось связаться с C+ runtime." : new String(output, StandardCharsets.UTF_8);
+        try {
+            requireNativeRuntime();
+            byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8));
+            return output == null ? "Ошибка: не удалось связаться с C+ runtime." : new String(output, StandardCharsets.UTF_8);
+        } catch (LinkageError | IllegalStateException error) {
+            nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
+            return "Ошибка загрузки C+ runtime: " + nativeLoadError;
+        }
     }
 }

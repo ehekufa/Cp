@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
         LinearLayout brandName = column();
         brandName.setPadding(dp(13), dp(5), 0, 0);
         brandName.addView(label("CpH26NY", 17, TEXT, true));
-        brandName.addView(label("PROJECT · " + CguiBridge.nativeVersion(), 10, MINT, true));
+        brandName.addView(label("PROJECT · " + CguiBridge.version(), 10, MINT, true));
         brand.addView(brandName, new LinearLayout.LayoutParams(0, -2, 1));
         TextView year = label("✦  2026", 12, GOLD, true);
         year.setGravity(Gravity.CENTER);
