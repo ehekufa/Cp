@@ -96,6 +96,12 @@ jobs:
           test_log="$(cargo run ${{ matrix.target_args }} -- build test/CpH26NY.cp -o "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}" 2>&1)"
           printf '%s\n' "$test_log"
           "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}"
+          run_log="$(cargo run ${{ matrix.target_args }} -- run test/ 2>&1)"
+          printf '%s\n' "$run_log"
+          grep -q 'main.cp' <<< "$run_log"
+          default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
+          printf '%s\n' "$default_log"
+          grep -q 'main.cp!' <<< "$default_log"
 
       - name: Build compiler release binary
         shell: bash
@@ -126,6 +132,10 @@ jobs:
         uses: android-actions/setup-android@v4
       - name: Install Android SDK, NDK, and CMake
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Set up Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: aarch64-linux-android,x86_64-linux-android
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

@@ -1,28 +1,35 @@
 package dev.cplus.playground;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
+import android.provider.OpenableColumns;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-/** Java-only Android playground. Preview work runs away from the UI thread. */
+/** Android project picker and editor; C+ parsing/execution runs in the shared Rust compiler runtime. */
 public class MainActivity extends Activity {
     private static final int BG = 0xff0c111b;
     private static final int PANEL = 0xff141d2b;
@@ -31,12 +38,12 @@ public class MainActivity extends Activity {
     private static final int MUTED = 0xff8d9bb0;
     private static final int MINT = 0xff8cf2bd;
     private static final int GOLD = 0xffffd477;
-    private static final String SAMPLE = "fn main() {\n    print(\"С Новым годом, C+!\");\n    print(2026);\n}";
-    private static final Pattern PRINT = Pattern.compile(
-            "print\\s*\\(\\s*(?:\\\"((?:\\\\.|[^\\\"\\\\])*)\\\"|(-?\\d+))\\s*\\)\\s*;");
+    private static final int OPEN_CPLUS_FILE = 4102;
+    private static final int MAX_SOURCE_BYTES = 512 * 1024;
+    private static final String SAMPLE = "fn main() {\n    print(\"Привет из main.cp!\");\n    let answer = 40 + 2;\n    print(answer);\n}";
 
-    private final ExecutorService previewWorker = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "cplus-preview-worker");
+    private final ExecutorService compilerWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "cplus-compiler-worker");
         thread.setDaemon(true);
         return thread;
     });
@@ -44,8 +51,10 @@ public class MainActivity extends Activity {
     private EditText editor;
     private Button runButton;
     private Button resetButton;
+    private Button chooseFileButton;
     private TextView status;
     private TextView output;
+    private TextView fileName;
     private volatile boolean closing;
 
     @Override public void onCreate(Bundle state) {
@@ -103,7 +112,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams headlineParams = params(-1, -2);
         headlineParams.topMargin = dp(7);
         page.addView(headline, headlineParams);
-        TextView description = label("Праздничный C+ Playground — экспериментируй\nс кодом и собирай свои идеи в 2026 году.", 14, MUTED, false);
+        TextView description = label("Открой main.cp или выбери свой файл C+,\nзапусти fn main() настоящим C+ runtime.", 14, MUTED, false);
         LinearLayout.LayoutParams descriptionParams = params(-1, -2);
         descriptionParams.topMargin = dp(8);
         descriptionParams.bottomMargin = dp(19);
@@ -134,8 +143,15 @@ public class MainActivity extends Activity {
         LinearLayout editorToolbar = row();
         editorToolbar.setGravity(Gravity.CENTER_VERTICAL);
         editorToolbar.setPadding(dp(15), 0, dp(15), 0);
-        TextView fileName = label("●   main.cp", 12, 0xffd8e1ee, true);
+        fileName = label("●   main.cp", 12, 0xffd8e1ee, true);
         editorToolbar.addView(fileName, new LinearLayout.LayoutParams(0, dp(46), 1));
+        chooseFileButton = new Button(this);
+        chooseFileButton.setText("Файл");
+        chooseFileButton.setAllCaps(false);
+        chooseFileButton.setTextSize(12);
+        chooseFileButton.setTextColor(TEXT);
+        chooseFileButton.setBackground(rounded(PANEL_SOFT, dp(10), 0xff29384d, dp(1)));
+        editorToolbar.addView(chooseFileButton, new LinearLayout.LayoutParams(dp(76), dp(38)));
         TextView languageTag = label("C+", 11, MINT, true);
         languageTag.setGravity(Gravity.CENTER);
         languageTag.setPadding(dp(10), dp(5), dp(10), dp(5));
@@ -172,7 +188,7 @@ public class MainActivity extends Activity {
         status.setBackground(rounded(0xff173328, dp(18), 0xff27513e, dp(1)));
         outputHeader.addView(status);
 
-        output = label("Нажми «Запустить код», чтобы увидеть результат.", 13, MINT, false);
+        output = label("main.cp выбран как точка входа. Нажми запуск.", 13, MINT, false);
         output.setTypeface(Typeface.MONOSPACE);
         output.setGravity(Gravity.TOP | Gravity.START);
         output.setPadding(dp(15), dp(14), dp(15), dp(14));
@@ -191,56 +207,118 @@ public class MainActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
 
-        runButton.setOnClickListener(v -> runPreviewInBackground());
+        runButton.setOnClickListener(v -> runCplusInBackground());
+        chooseFileButton.setOnClickListener(v -> openCplusFilePicker());
         resetButton.setOnClickListener(v -> {
             editor.setText(SAMPLE);
-            output.setText("Пример восстановлен. Нажми запуск.");
+            fileName.setText("●   main.cp");
+            output.setText("main.cp готов к запуску через fn main().");
             setStatus("ГОТОВ", MINT);
         });
     }
 
-    private void runPreviewInBackground() {
+    private void runCplusInBackground() {
         final String source = editor.getText().toString();
-        runButton.setEnabled(false);
-        resetButton.setEnabled(false);
-        editor.setEnabled(false);
-        setStatus("РАБОТАЕТ", 0xffffd479);
-        output.setText("Выполняется в фоновом потоке…");
-        previewWorker.execute(() -> {
-            final String result = runPreview(source);
+        if (source.getBytes(StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES) {
+            output.setText("Ошибка: размер исходника превышает 512 КБ.");
+            setStatus("ОШИБКА", 0xffff8c8c);
+            return;
+        }
+        setRunControlsEnabled(false);
+        setStatus("КОМПИЛЯЦИЯ", 0xffffd479);
+        output.setText("C+ frontend проверяет программу и запускает fn main()…");
+        compilerWorker.execute(() -> {
+            final String result = CguiBridge.runSource(source);
             mainThread.post(() -> {
                 if (closing) return;
-                output.setText(result);
-                setStatus(result.startsWith("Ошибка:") ? "ОШИБКА" : "ГОТОВО", result.startsWith("Ошибка:") ? 0xffff8c8c : MINT);
-                runButton.setEnabled(true);
-                resetButton.setEnabled(true);
-                editor.setEnabled(true);
+                output.setText(result.isEmpty() ? "Программа завершилась без вывода." : result);
+                boolean failed = result.startsWith("Ошибка:");
+                setStatus(failed ? "ОШИБКА" : "ГОТОВ", failed ? 0xffff8c8c : MINT);
+                setRunControlsEnabled(true);
             });
         });
     }
 
-    /** Small UI demonstration; the Rust compiler handles the actual implemented language subset. */
-    private String runPreview(String source) {
-        Matcher matcher = PRINT.matcher(source);
-        StringBuilder result = new StringBuilder();
-        int matches = 0;
-        while (matcher.find()) {
-            matches++;
-            if (matcher.group(1) != null) {
-                result.append(matcher.group(1).replace("\\n", "\n")
-                        .replace("\\t", "\t").replace("\\\"", "\""));
-            } else {
-                result.append(matcher.group(2));
-            }
-            result.append('\n');
+    private void setRunControlsEnabled(boolean enabled) {
+        runButton.setEnabled(enabled);
+        resetButton.setEnabled(enabled);
+        chooseFileButton.setEnabled(enabled);
+        editor.setEnabled(enabled);
+    }
+
+    private void openCplusFilePicker() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("*/*");
+        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "application/octet-stream"});
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, OPEN_CPLUS_FILE);
+        } catch (android.content.ActivityNotFoundException error) {
+            output.setText("Не найден файловый picker на этом устройстве.");
+            setStatus("ОШИБКА", 0xffff8c8c);
         }
-        if (matches == 0) return "Нет поддерживаемых print-инструкций.\nПоддерживаются строки и целые числа.";
-        return result.toString().trim();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != OPEN_CPLUS_FILE || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            String selectedName = displayName(uri);
+            if (!selectedName.toLowerCase(java.util.Locale.ROOT).endsWith(".cp")) {
+                throw new IllegalArgumentException("Выбери исходный файл с расширением .cp.");
+            }
+            byte[] bytes = readSource(uri);
+            String source = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+            editor.setText(source);
+            fileName.setText("●   " + selectedName);
+            output.setText("Файл загружен. При запуске выполняется его fn main().");
+            setStatus("ГОТОВ", MINT);
+        } catch (Exception error) {
+            output.setText("Ошибка открытия файла: " + error.getMessage());
+            setStatus("ОШИБКА", 0xffff8c8c);
+        }
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) {
+                    String name = cursor.getString(column);
+                    if (name != null && !name.isEmpty()) return name;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Some document providers do not expose display-name metadata.
+        }
+        String path = uri.getLastPathSegment();
+        return path == null ? "main.cp" : path;
+    }
+
+    private byte[] readSource(Uri uri) throws Exception {
+        try (InputStream input = getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream outputBytes = new ByteArrayOutputStream()) {
+            if (input == null) throw new IllegalArgumentException("не удалось открыть выбранный файл.");
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > MAX_SOURCE_BYTES) throw new IllegalArgumentException("размер файла больше 512 КБ.");
+                outputBytes.write(buffer, 0, count);
+            }
+            return outputBytes.toByteArray();
+        }
     }
 
     @Override protected void onDestroy() {
         closing = true;
-        previewWorker.shutdownNow();
+        compilerWorker.shutdownNow();
         super.onDestroy();
     }
 

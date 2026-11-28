@@ -64,7 +64,7 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
 enum Ty { Int, Str }
 #[derive(Clone, Debug)]
 enum Expr { Int(i64), Str(String), Var(String), Binary(Box<Expr>, char, Box<Expr>) }
-struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, ir: String, task_count: usize, in_task: bool, saw_return: bool }
+struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize }
 
 impl Parser {
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
@@ -95,6 +95,7 @@ impl Parser {
         match keyword.as_str() {
             "spawn" => {
                 if self.in_task { return Err("вложенный spawn пока не поддерживается".into()); }
+                if self.task_count >= 64 { return Err("задач spawn не может быть больше 64".into()); }
                 let id = self.task_count;
                 self.task_count += 1;
                 self.ir.push_str(&format!("TASK_BEGIN\t{id}\n"));
@@ -139,6 +140,13 @@ impl Parser {
         Ok(())
     }
     fn expr(&mut self, min_prec: u8) -> Result<Expr, String> {
+        if self.expression_depth >= 128 { return Err("вложенность выражений превышает 128 уровней".into()); }
+        self.expression_depth += 1;
+        let result = self.expr_inner(min_prec);
+        self.expression_depth -= 1;
+        result
+    }
+    fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut left = match self.take() {
             Token::Number(value) => Expr::Int(value),
             Token::String(value) => Expr::Str(value),
@@ -200,11 +208,123 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 fn compile(src: &str) -> Result<String, String> {
+    if src.len() > 512 * 1024 { return Err("исходный файл превышает ограничение 512 КБ".into()); }
     let tokens = lex(src)?;
-    Parser { tokens, pos: 0, vars: HashMap::new(), ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false }.parse()
+    Parser { tokens, pos: 0, vars: HashMap::new(), ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0 }.parse()
 }
+
+#[derive(Clone, Debug)]
+enum RuntimeValue { Int(i64), Str(String) }
+
+fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>) -> Result<RuntimeValue, String> {
+    let mut stack = Vec::new();
+    for token in postfix.split_whitespace() {
+        if let Some(value) = token.strip_prefix('N') {
+            stack.push(RuntimeValue::Int(value.parse().map_err(|_| format!("неверное целое в IR: {value}"))?));
+        } else if let Some(value) = token.strip_prefix('S') {
+            if value.len() % 2 != 0 { return Err("неверная hex-строка в IR".into()); }
+            let mut bytes = Vec::with_capacity(value.len() / 2);
+            for pair in value.as_bytes().chunks_exact(2) {
+                let pair = std::str::from_utf8(pair).map_err(|_| "неверная hex-строка в IR")?;
+                bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "неверная hex-строка в IR")?);
+            }
+            stack.push(RuntimeValue::Str(String::from_utf8(bytes).map_err(|_| "строка IR не является UTF-8")?));
+        } else if let Some(name) = token.strip_prefix('V') {
+            stack.push(variables.get(name).cloned().ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?);
+        } else if matches!(token, "+" | "-" | "*" | "/") {
+            let right = stack.pop().ok_or_else(|| "неполное арифметическое выражение в IR".to_owned())?;
+            let left = stack.pop().ok_or_else(|| "неполное арифметическое выражение в IR".to_owned())?;
+            let (RuntimeValue::Int(left), RuntimeValue::Int(right)) = (left, right) else {
+                return Err("арифметика поддерживает только целые числа".into());
+            };
+            let value = match token {
+                "+" => left.checked_add(right),
+                "-" => left.checked_sub(right),
+                "*" => left.checked_mul(right),
+                "/" => left.checked_div(right),
+                _ => unreachable!(),
+            }.ok_or_else(|| format!("ошибка целочисленной операции: {left} {token} {right}"))?;
+            stack.push(RuntimeValue::Int(value));
+        } else {
+            return Err(format!("неизвестный токен в IR: {token}"));
+        }
+    }
+    if stack.len() != 1 { return Err("некорректное выражение в IR".into()); }
+    Ok(stack.pop().unwrap())
+}
+
+fn execute_ir_lines(lines: &[String]) -> Result<String, String> {
+    let mut variables = HashMap::new();
+    let mut output = String::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["LET_I", name, expr] => match eval_postfix(expr, &variables)? {
+                value @ RuntimeValue::Int(_) => { variables.insert((*name).to_owned(), value); }
+                _ => return Err(format!("ожидалось целое значение для {name}")),
+            },
+            ["LET_S", name, expr] => match eval_postfix(expr, &variables)? {
+                value @ RuntimeValue::Str(_) => { variables.insert((*name).to_owned(), value); }
+                _ => return Err(format!("ожидалась строка для {name}")),
+            },
+            ["PRINT_I", expr] => match eval_postfix(expr, &variables)? {
+                RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
+                _ => return Err("print ожидал целое значение".into()),
+            },
+            ["PRINT_S", expr] => match eval_postfix(expr, &variables)? {
+                RuntimeValue::Str(value) => { output.push_str(&value); output.push('\n'); }
+                _ => return Err("print ожидал строку".into()),
+            },
+            ["RETURN"] => break,
+            _ => return Err(format!("неизвестная инструкция IR: {line}")),
+        }
+    }
+    Ok(output)
+}
+
+pub fn run_source(src: &str) -> Result<String, String> {
+    enum Operation { Main(Vec<String>), Spawn(Vec<String>) }
+    let ir = compile(src)?;
+    let mut operations = Vec::new();
+    let mut main_lines = Vec::new();
+    let mut active_task: Option<Vec<String>> = None;
+    for line in ir.lines().skip(1) {
+        if line.starts_with("TASK_BEGIN\t") {
+            if active_task.is_some() { return Err("вложенные задачи в IR не поддерживаются".into()); }
+            if !main_lines.is_empty() { operations.push(Operation::Main(std::mem::take(&mut main_lines))); }
+            active_task = Some(Vec::new());
+        } else if line.starts_with("TASK_END\t") {
+            operations.push(Operation::Spawn(active_task.take().ok_or_else(|| "TASK_END без TASK_BEGIN".to_owned())?));
+        } else if let Some(task) = active_task.as_mut() {
+            task.push(line.to_owned());
+        } else {
+            main_lines.push(line.to_owned());
+        }
+    }
+    if active_task.is_some() { return Err("не завершённая задача в IR".into()); }
+    if !main_lines.is_empty() { operations.push(Operation::Main(main_lines)); }
+    let mut output = String::new();
+    let mut workers = Vec::new();
+    for operation in operations {
+        match operation {
+            Operation::Main(lines) => output.push_str(&execute_ir_lines(&lines)?),
+            Operation::Spawn(lines) => {
+                let worker = std::thread::Builder::new().name("cplus-spawn".to_owned())
+                    .spawn(move || execute_ir_lines(&lines))
+                    .map_err(|error| format!("не удалось создать spawn-задачу: {error}"))?;
+                workers.push(worker);
+            }
+        }
+    }
+    for worker in workers {
+        let task_output = worker.join().map_err(|_| "задача C+ аварийно завершилась".to_owned())??;
+        output.push_str(&task_output);
+    }
+    Ok(output)
+}
+
 fn usage() {
-    eprintln!("C+ compiler prototype\n\nUsage:\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program]");
+    eprintln!("C+ compiler prototype\n\nUsage:\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  собрать и запустить; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program]");
 }
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -242,11 +362,18 @@ fn build_assembly(assembly_path: &Path, binary_path: &Path) -> Result<(), String
         .status().map_err(|error| format!("не удалось запустить ассемблер/линкер: {error}"))?;
     if status.success() { Ok(()) } else { Err("ассемблер или линкер завершился с ошибкой".into()) }
 }
+fn run_binary(binary: &Path) -> Result<(), String> {
+    let status = Command::new(binary).status().map_err(|error| format!("не удалось запустить программу: {error}"))?;
+    if status.success() { Ok(()) }
+    else { Err(format!("программа завершилась с кодом {}", status.code().unwrap_or(-1))) }
+}
+
 fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), String> {
-    let source = fs::read_to_string(input).map_err(|error| format!("{}: {error}", input.display()))?;
+    let input = if input.is_dir() { input.join("main.cp") } else { input.to_path_buf() };
+    let source = fs::read_to_string(&input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
     if command == "check" { println!("{}: OK", input.display()); return Ok(()); }
-    if command != "emit-c" && command != "build" { return Err("неизвестная команда".into()); }
+    if command != "emit-c" && command != "build" && command != "run" { return Err("неизвестная команда".into()); }
 
     let temp = env::temp_dir();
     let suffix = std::process::id();
@@ -261,7 +388,12 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
         return Ok(());
     }
 
-    let binary = output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }));
+    let run_after_build = command == "run";
+    let binary = if run_after_build {
+        temp.join(format!("cplus-run-{suffix}{}", if cfg!(windows) { ".exe" } else { "" }))
+    } else {
+        output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }))
+    };
     let assembly = temp.join(format!("cplus-{suffix}.s"));
     let native = run_backend("--singularity", &ir_path, &assembly)
         .and_then(|()| build_assembly(&assembly, &binary));
@@ -269,6 +401,11 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
     if native.is_ok() {
         let _ = fs::remove_file(&ir_path);
         println!("Собрано собственным backend Singularity: {}", binary.display());
+        if run_after_build {
+            let result = run_binary(&binary);
+            let _ = fs::remove_file(&binary);
+            return result;
+        }
         return Ok(());
     }
 
@@ -280,12 +417,49 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
     let _ = fs::remove_file(&generated_c);
     fallback?;
     println!("Собрано резервным C backend: {}", binary.display());
+    if run_after_build {
+        let result = run_binary(&binary);
+        let _ = fs::remove_file(&binary);
+        return result;
+    }
     Ok(())
 }
+
+fn prompt_source_path() -> Result<PathBuf, String> {
+    use std::io::{self, Write};
+    eprint!("Какой файл C+ запустить? [main.cp]: ");
+    io::stderr().flush().map_err(|error| format!("ошибка вывода приглашения: {error}"))?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).map_err(|error| format!("не удалось прочитать имя файла: {error}"))?;
+    let answer = answer.trim();
+    Ok(if answer.is_empty() { PathBuf::from("main.cp") } else { PathBuf::from(answer) })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 { usage(); return ExitCode::from(2); }
+    if args.len() == 1 {
+        println!("C+ · запуск программы");
+        let input = match prompt_source_path() {
+            Ok(path) => path,
+            Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
+        };
+        return match execute("run", &input, None) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
+        };
+    }
     let command = &args[1];
+    if command == "run" && args.len() == 2 {
+        let input = match prompt_source_path() {
+            Ok(path) => path,
+            Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
+        };
+        return match execute("run", &input, None) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
+        };
+    }
+    if args.len() < 3 { usage(); return ExitCode::from(2); }
     let input = PathBuf::from(&args[2]);
     let output = args.windows(2).find(|window| window[0] == "-o").map(|window| PathBuf::from(&window[1]));
     match execute(command, &input, output) {
@@ -331,5 +505,15 @@ mod tests {
     #[test]
     fn rejects_string_arithmetic() {
         assert!(compile("fn main() { let bad = \"x\" + 1; }").unwrap_err().contains("только с числами"));
+    }
+    #[test]
+    fn interpreter_runs_main_and_arithmetic_from_compiled_ir() {
+        let output = run_source("fn main() { let answer = 40 + 2; print(\"Ответ:\"); print(answer); }").unwrap();
+        assert_eq!(output, "Ответ:\n42\n");
+    }
+    #[test]
+    fn interpreter_runs_spawn_tasks_after_main_output() {
+        let output = run_source("fn main() { spawn { print(\"worker\"); } print(\"main\"); }").unwrap();
+        assert_eq!(output, "main\nworker\n");
     }
 }

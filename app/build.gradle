@@ -4,6 +4,11 @@ plugins {
 
 android {
     namespace 'dev.cplus.playground'
+    sourceSets {
+        main {
+            jniLibs.srcDir "$buildDir/generated/rustJniLibs"
+        }
+    }
     compileSdk 35
     ndkVersion '27.2.12479018'
 
@@ -30,5 +35,49 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+def rustAndroidTargets = [
+    'arm64-v8a': 'aarch64-linux-android',
+    'x86_64': 'x86_64-linux-android'
+]
+
+tasks.register('buildRustCompilerRuntime') {
+    inputs.files(fileTree(rootProject.projectDir) {
+        include 'Cargo.toml'
+        include 'src/**'
+    })
+    outputs.dir(file("$buildDir/generated/rustJniLibs"))
+    doLast {
+        def osName = System.getProperty('os.name').toLowerCase()
+        def host = osName.contains('win') ? 'windows-x86_64' :
+                (osName.contains('mac') ? (System.getProperty('os.arch').toLowerCase().contains('aarch64') ? 'darwin-arm64' : 'darwin-x86_64') : 'linux-x86_64')
+        def suffix = osName.contains('win') ? '.cmd' : ''
+        def ndkHome = new File(android.sdkDirectory, "ndk/${android.ndkVersion}")
+        def toolchainBin = new File(ndkHome, "toolchains/llvm/prebuilt/${host}/bin")
+        rustAndroidTargets.each { abi, target ->
+            def linker = new File(toolchainBin, "${target}23-clang${suffix}")
+            if (!linker.exists()) throw new GradleException("Android NDK linker not found: ${linker}")
+            def linkerEnv = "CARGO_TARGET_${target.toUpperCase().replace('-', '_')}_LINKER"
+            exec {
+                workingDir rootProject.projectDir
+                environment linkerEnv, linker.absolutePath
+                commandLine 'cargo', 'build', '--release', '--lib', '--target', target
+            }
+            copy {
+                from file("${rootProject.projectDir}/target/${target}/release/libcplus.so")
+                into file("$buildDir/generated/rustJniLibs/${abi}")
+            }
+        }
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn tasks.named('buildRustCompilerRuntime')
+}
+tasks.configureEach { task ->
+    if (task.name.startsWith('configureCMake') || task.name.startsWith('buildCMake')) {
+        task.dependsOn tasks.named('buildRustCompilerRuntime')
     }
 }
