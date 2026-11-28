@@ -20,17 +20,23 @@ jobs:
           - os: ubuntu-latest
             label: Linux x86-64
             artifact: cph26ny-linux
-            target: x86_64-unknown-linux-gnu
+            rust_target: x86_64-unknown-linux-gnu
+            target_args: --target x86_64-unknown-linux-gnu
+            binary_path: target/x86_64-unknown-linux-gnu/release/cp
             suffix: ""
-          - os: macos-14
-            label: macOS Apple Silicon
+          - os: macos-latest
+            label: macOS
             artifact: cph26ny-macos
-            target: aarch64-apple-darwin
+            rust_target: ""
+            target_args: ""
+            binary_path: target/release/cp
             suffix: ""
           - os: windows-latest
             label: Windows x86-64
             artifact: cph26ny-windows
-            target: x86_64-pc-windows-gnu
+            rust_target: x86_64-pc-windows-gnu
+            target_args: --target x86_64-pc-windows-gnu
+            binary_path: target/x86_64-pc-windows-gnu/release/cp.exe
             suffix: .exe
     steps:
       - name: Checkout
@@ -55,7 +61,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.rust_target }}
 
       - name: Build and test cgui core
         shell: bash
@@ -70,12 +76,12 @@ jobs:
 
       - name: Test C+ frontend
         shell: bash
-        run: cargo test --target ${{ matrix.target }}
+        run: cargo test ${{ matrix.target_args }}
 
       - name: Smoke-test native and C fallback compilers
         shell: bash
         run: |
-          native_log="$(cargo run --target ${{ matrix.target }} -- build examples/hello.cp -o "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}" 2>&1)"
+          native_log="$(cargo run ${{ matrix.target_args }} -- build examples/hello.cp -o "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}" 2>&1)"
           printf '%s\n' "$native_log"
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             grep -q 'Singularity' <<< "$native_log"
@@ -83,21 +89,21 @@ jobs:
             grep -q 'C backend' <<< "$native_log"
           fi
           "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}"
-          fallback_log="$(cargo run --target ${{ matrix.target }} -- build examples/concurrency.cp -o "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}" 2>&1)"
+          fallback_log="$(cargo run ${{ matrix.target_args }} -- build examples/concurrency.cp -o "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}" 2>&1)"
           printf '%s\n' "$fallback_log"
           grep -q 'C backend' <<< "$fallback_log"
           "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}"
 
       - name: Build compiler release binary
         shell: bash
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release ${{ matrix.target_args }}
 
       - name: Upload desktop compiler and cgui library
         uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.artifact }}
           path: |
-            target/${{ matrix.target }}/release/cp${{ matrix.suffix }}
+            ${{ matrix.binary_path }}
             build/cgui/*cgui*
           if-no-files-found: error
           retention-days: 14
@@ -114,7 +120,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
       - name: Install Android SDK, NDK, and CMake
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Set up Gradle
@@ -133,7 +139,7 @@ jobs:
 
   ios-cgui:
     name: iOS cgui XCFramework
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -143,10 +149,7 @@ jobs:
           xcrun --sdk iphoneos clang -std=c11 -O2 -target arm64-apple-ios13.0 -I cgui/include -c cgui/src/cgui.c -o build/ios/device/cgui.o
           xcrun --sdk iphoneos ar rcs build/ios/device/libcgui.a build/ios/device/cgui.o
           xcrun --sdk iphonesimulator clang -std=c11 -O2 -target arm64-apple-ios13.0-simulator -I cgui/include -c cgui/src/cgui.c -o build/ios/simulator/cgui-arm64.o
-          xcrun --sdk iphonesimulator clang -std=c11 -O2 -target x86_64-apple-ios13.0-simulator -I cgui/include -c cgui/src/cgui.c -o build/ios/simulator/cgui-x86_64.o
-          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui-arm64.a build/ios/simulator/cgui-arm64.o
-          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui-x86_64.a build/ios/simulator/cgui-x86_64.o
-          xcrun lipo -create build/ios/simulator/libcgui-arm64.a build/ios/simulator/libcgui-x86_64.a -output build/ios/simulator/libcgui.a
+          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui.a build/ios/simulator/cgui-arm64.o
           xcodebuild -create-xcframework \
             -library build/ios/device/libcgui.a -headers cgui/include \
             -library build/ios/simulator/libcgui.a -headers cgui/include \

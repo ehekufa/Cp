@@ -48,7 +48,7 @@ Workflow [builds.yml](.github/workflows/builds.yml) запускает сбор�
 
 - Linux, Windows и macOS: компилятор C+ + библиотека cgui; выполняются тесты и smoke-тест Singularity/C fallback.
 - Android: CpH26NY APK с cgui JNI для arm64 и x86-64.
-- iOS: `cgui.xcframework` для устройства arm64 и симулятора arm64/x86-64. Это framework библиотеки, пока не готовое iOS-приложение.
+- iOS: `cgui.xcframework` для устройства arm64 и симулятора arm64. Это framework библиотеки, пока не готовое iOS-приложение.
 
 Сборки доступны в Actions → запуск workflow → Artifacts (`cph26ny-linux-*`, `cph26ny-windows-*`, `cph26ny-macos-*`, `cph26ny-android-apk`, `cph26ny-ios-cgui-xcframework`).
 
