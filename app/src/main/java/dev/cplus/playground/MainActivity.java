@@ -8,7 +8,17 @@ import android.graphics.BitmapFactory;
 import android.media.MediaPlayer;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.content.Context;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -29,9 +39,18 @@ public final class MainActivity extends Activity {
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable demoPulse = new Runnable() {
+        @Override public void run() {
+            if (destroyed) return;
+            if (surface != null) surface.requestRender();
+            uiHandler.postDelayed(this, 1500L);
+        }
+    };
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
+    private EditText imeField;
     private volatile String mainSource;
     private volatile boolean snakeMode;
     private MediaPlayer musicPlayer;
@@ -46,7 +65,34 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
         surface = new NativeSurface();
-        setContentView(surface);
+        FrameLayout host = new FrameLayout(this);
+        host.addView(surface, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        imeField = new EditText(this);
+        imeField.setSingleLine(true);
+        imeField.setAlpha(0.01f);
+        imeField.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        imeField.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        FrameLayout.LayoutParams imeParams = new FrameLayout.LayoutParams(1, 1, Gravity.BOTTOM | Gravity.START);
+        host.addView(imeField, imeParams);
+        imeField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                GlBridge.nativeSetDemoInput(s.toString());
+                if (surface != null) surface.requestRender();
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        imeField.setOnEditorActionListener((view, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_DONE) {
+                ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(imeField.getWindowToken(), 0);
+                surface.requestFocus();
+                return true;
+            }
+            return false;
+        });
+        setContentView(host);
+        surface.requestFocus();
         loadMenu();
     }
 
@@ -149,7 +195,7 @@ public final class MainActivity extends Activity {
         activePath = "main.cp";
         activeSource = mainSource;
         synchronized (activeButtons) { activeButtons.clear(); }
-        GlBridge.nativeSetTab(0);
+        GlBridge.nativeSetTab(1);
         GlBridge.nativeSetFilter(0);
         publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
     }
@@ -250,7 +296,7 @@ public final class MainActivity extends Activity {
             activePath = "main.cp";
             activeSource = null;
             synchronized (activeButtons) { activeButtons.clear(); }
-            GlBridge.nativeSetTab(0);
+            GlBridge.nativeSetTab(1);
             GlBridge.nativeSetFilter(0);
             publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
             return;
@@ -355,6 +401,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        uiHandler.removeCallbacks(demoPulse);
         if (surface != null) surface.onPause();
         super.onPause();
     }
@@ -362,10 +409,13 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (surface != null) surface.onResume();
+        uiHandler.removeCallbacks(demoPulse);
+        uiHandler.postDelayed(demoPulse, 1500L);
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
+        uiHandler.removeCallbacks(demoPulse);
         worker.shutdownNow();
         releasePlayer(musicPlayer);
         musicPlayer = null;
@@ -387,6 +437,8 @@ public final class MainActivity extends Activity {
 
     private final class NativeSurface extends GLSurfaceView {
         private final NativeRenderer renderer;
+        private float touchStartX;
+        private float touchStartY;
 
         NativeSurface() {
             super(MainActivity.this);
@@ -406,6 +458,10 @@ public final class MainActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                touchStartX = event.getX();
+                touchStartY = event.getY();
+            }
             if (snakeMode) {
                 int result = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
                 if (result == -2) openGameList();
@@ -413,6 +469,13 @@ public final class MainActivity extends Activity {
                 return true;
             }
             if (event.getAction() == MotionEvent.ACTION_UP) {
+                float deltaY = touchStartY - event.getY();
+                float deltaX = touchStartX - event.getX();
+                if (Math.abs(deltaY) > 28f && Math.abs(deltaY) > Math.abs(deltaX)) {
+                    GlBridge.nativeScroll(deltaY, getWidth(), getHeight());
+                    requestRender();
+                    return true;
+                }
                 int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
                 if (selected >= 100 && selected <= 102) {
                     GlBridge.nativeSetTab(selected - 100);
@@ -425,6 +488,19 @@ public final class MainActivity extends Activity {
                     requestRender();
                 } else if (selected == 200) {
                     launch(0);
+                } else if (selected == 454) {
+                    imeField.requestFocus();
+                    ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).showSoftInput(imeField, InputMethodManager.SHOW_IMPLICIT);
+                } else if (selected == 447) {
+                    String sentState = GlBridge.nativeGetDemoInput();
+                    if (!imeField.getText().toString().equals(sentState)) imeField.setText(sentState);
+                    requestRender();
+                } else if (selected == 443) {
+                    String restored = GlBridge.nativeGetDemoInput();
+                    if (!imeField.getText().toString().equals(restored)) imeField.setText(restored);
+                    requestRender();
+                } else if (selected >= 400 && selected < 500) {
+                    requestRender();
                 } else if (selected >= 0) {
                     if (controlsMode) handleUiAction(selected);
                     else launch(selected);

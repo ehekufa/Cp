@@ -45,9 +45,26 @@ static char *program_output;
 static unsigned visible_item_count;
 static int ui_controls_mode;
 static int ui_tab;
+static int demo_home = 1;
+static int selected_nav;
 static int ui_filter;
 static int dark_theme;
 static unsigned visible_entry_indices[12];
+static float demo_scroll_y;
+static int demo_category;
+static int demo_previous_category;
+static int demo_banner_visible = 1;
+static int demo_notifications = 1;
+static int demo_autosave;
+static int demo_snack_visible;
+static int demo_dialog_visible;
+static int demo_contact_count;
+static int demo_progress = 40;
+static char demo_snack_text[160] = "";
+static char demo_input_text[160] = "";
+static char demo_previous_input[160] = "";
+static unsigned demo_snack_action;
+static uint64_t demo_snack_deadline_ms;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 #define SNAKE_COLUMNS 18
@@ -388,7 +405,13 @@ void cgui_gl_set_state(const char *titles, const char *output, int controls_mode
 
 void cgui_gl_set_tab(int tab) {
     pthread_mutex_lock(&state_mutex);
-    if (tab >= 0 && tab <= 2) ui_tab = tab;
+    if (tab >= 0 && tab <= 2) {
+        selected_nav = tab;
+        demo_home = tab == 0;
+        if (tab == 1) ui_tab = 0;
+        else if (tab == 2) ui_tab = 2;
+        demo_scroll_y = 0.0f;
+    }
     pthread_mutex_unlock(&state_mutex);
 }
 
@@ -402,6 +425,47 @@ void cgui_gl_toggle_theme(void) {
     pthread_mutex_lock(&state_mutex);
     dark_theme = !dark_theme;
     pthread_mutex_unlock(&state_mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetDemoInput(JNIEnv *env, jclass type, jstring value) {
+    (void)type;
+    char *copy = copy_jstring(env, value);
+    pthread_mutex_lock(&state_mutex);
+    (void)snprintf(demo_input_text, sizeof(demo_input_text), "%s", copy != NULL ? copy : "");
+    pthread_mutex_unlock(&state_mutex);
+    free(copy);
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_cplus_playground_GlBridge_nativeGetDemoInput(JNIEnv *env, jclass type) {
+    (void)type;
+    pthread_mutex_lock(&state_mutex);
+    const jstring result = (*env)->NewStringUTF(env, demo_input_text);
+    pthread_mutex_unlock(&state_mutex);
+    return result;
+}
+
+void cgui_gl_scroll(float delta_pixels, int width, int height) {
+    if (width <= 0 || height <= 0) return;
+    const int landscape = width > height * 1.1f;
+    const float horizontal_scale = (float)width / (landscape ? 820.0f : 400.0f);
+    const float vertical_scale = (float)height / (landscape ? 400.0f : 820.0f);
+    const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+    if (scale <= 0.0f) return;
+    pthread_mutex_lock(&state_mutex);
+    if (demo_home) {
+        demo_scroll_y -= delta_pixels / scale;
+        if (demo_scroll_y < 0.0f) demo_scroll_y = 0.0f;
+        if (demo_scroll_y > 760.0f) demo_scroll_y = 760.0f;
+    }
+    pthread_mutex_unlock(&state_mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeScroll(JNIEnv *env, jclass type, jfloat delta, jint width, jint height) {
+    (void)env; (void)type;
+    cgui_gl_scroll(delta, width, height);
 }
 
 JNIEXPORT void JNICALL
@@ -965,7 +1029,7 @@ static void draw_project_rows(const char *titles, float x, float y, float width,
         rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffece6f0);
         rounded_rectangle(x + 10.0f * scale, row_y + (row_height - 40.0f * scale) * 0.5f,
                           40.0f * scale, 40.0f * scale, 14.0f * scale, 0xffeaddff);
-        draw_centered_text(description != NULL ? "C+" : "›", x + 30.0f * scale,
+        draw_centered_text(description != NULL ? "C+" : ">", x + 30.0f * scale,
                            row_y + row_height * 0.5f + 5.0f * scale, 17.0f * scale,
                            36.0f * scale, 0xff6750a4);
         text_line(line, x + 62.0f * scale, row_y + (description != NULL ? 10.0f : 18.0f) * scale,
@@ -973,7 +1037,7 @@ static void draw_project_rows(const char *titles, float x, float y, float width,
         if (description != NULL)
             text_line(description, x + 62.0f * scale, row_y + 35.0f * scale, 10.0f * scale,
                       width - 108.0f * scale, 0xff625b71);
-        text_line("›", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
+        text_line(">", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
                   20.0f * scale, 20.0f * scale, 0xff6750a4);
         if (shown < 12) visible_entry_indices[shown] = source_index;
         ++shown;
@@ -994,6 +1058,194 @@ static float draw_output_card(const char *output, float x, float y, float width,
     if (output != NULL && *output != 0)
         text_line(output, x + inset, y + inset, text_size, text_width, 0xff1d1b20);
     return height;
+}
+
+static void demo_snack(const char *message, unsigned action) {
+    (void)snprintf(demo_snack_text, sizeof(demo_snack_text), "%s", message != NULL ? message : "");
+    demo_snack_visible = 1;
+    demo_snack_action = action;
+    demo_snack_deadline_ms = monotonic_milliseconds() + 5000u;
+}
+
+static void draw_demo_switch(float x, float y, float scale, int enabled) {
+    rounded_rectangle(x, y, 52.0f * scale, 32.0f * scale, 16.0f * scale,
+                      enabled ? 0xff6750a4 : 0xffe6e0e9);
+    rounded_rectangle(x + (enabled ? 24.0f : 4.0f) * scale, y + 4.0f * scale,
+                      24.0f * scale, 24.0f * scale, 12.0f * scale,
+                      enabled ? 0xffeaddff : 0xff79747e);
+}
+
+static void draw_demo_nav(float scale, float width, float height) {
+    const float nav_height = 64.0f * scale;
+    const float top = height - nav_height;
+    rectangle(0, top, width, nav_height, 0xfff3edf7);
+    for (int i = 0; i < 3; ++i) {
+        const float cx = width * ((float)i + 0.5f) / 3.0f;
+        const uint32_t ink = selected_nav == i ? 0xff1d1b20 : 0xff49454f;
+        if (selected_nav == i) rounded_rectangle(cx - 32.0f * scale, top + 4.0f * scale,
+                                            64.0f * scale, 30.0f * scale, 15.0f * scale, 0xffe8def8);
+        draw_centered_text(i == 0 ? "H" : (i == 1 ? "S" : "P"), cx, top + 26.0f * scale,
+                           16.0f * scale, 38.0f * scale, ink);
+        draw_centered_text(i == 0 ? "Главная" : (i == 1 ? "Поиск" : "Профиль"), cx,
+                           top + 51.0f * scale, 10.0f * scale, width / 3.0f - 6.0f * scale, ink);
+    }
+}
+
+static void render_demo_home(float scale) {
+    if (demo_snack_visible && monotonic_milliseconds() >= demo_snack_deadline_ms) demo_snack_visible = 0;
+    demo_progress = 40 + (int)((monotonic_milliseconds() / 1500u) % 61u);
+    const float width = (float)screen_width;
+    const float height = (float)screen_height;
+    const float nav_top = height - 64.0f * scale;
+    const float header_h = 64.0f * scale;
+    const float panel_w = fminf(width - 32.0f * scale, 600.0f * scale);
+    const float x = (width - panel_w) * 0.5f;
+    const float inset = 16.0f * scale;
+    const float max_w = panel_w - inset * 2.0f;
+
+    rectangle(0, 0, width, height, 0xfffef7ff);
+    rectangle(0, 0, width, header_h, 0xfff3edf7);
+    rounded_rectangle(22.0f * scale, 22.0f * scale, 20.0f * scale, 2.0f * scale, scale, 0xff49454f);
+    rounded_rectangle(22.0f * scale, 30.0f * scale, 20.0f * scale, 2.0f * scale, scale, 0xff49454f);
+    rounded_rectangle(22.0f * scale, 38.0f * scale, 20.0f * scale, 2.0f * scale, scale, 0xff49454f);
+    text_line("My App", 64.0f * scale, 17.0f * scale, 22.0f * scale, width - 190.0f * scale, 0xff1d1b20);
+    draw_centered_text("◐", width - 104.0f * scale, 40.0f * scale, 21.0f * scale, 44.0f * scale, 0xff49454f);
+    rounded_rectangle(width - 50.0f * scale, 21.0f * scale, 4.0f * scale, 4.0f * scale, 2.0f * scale, 0xff49454f);
+    rounded_rectangle(width - 50.0f * scale, 30.0f * scale, 4.0f * scale, 4.0f * scale, 2.0f * scale, 0xff49454f);
+    rounded_rectangle(width - 50.0f * scale, 39.0f * scale, 4.0f * scale, 4.0f * scale, 2.0f * scale, 0xff49454f);
+
+    const float clip_top = 72.0f * scale;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, (GLint)(height - nav_top), screen_width, (GLsizei)(nav_top - clip_top));
+    const float scroll = demo_scroll_y * scale;
+    float y = 80.0f * scale - scroll;
+
+    rounded_rectangle(x, y, panel_w, 110.0f * scale, 16.0f * scale, 0xffeaddff);
+    text_line("Материальный дизайн", x + 20.0f * scale, y + 24.0f * scale, 24.0f * scale, max_w - 8.0f * scale, 0xff21005d);
+    text_line("Material You · Adaptive · Modern", x + 20.0f * scale, y + 61.0f * scale, 14.0f * scale, max_w - 8.0f * scale, 0xff49454f);
+    y += 122.0f * scale;
+
+    if (demo_banner_visible) {
+        rounded_rectangle(x, y, panel_w, 72.0f * scale, 12.0f * scale, 0xffe8def8);
+        draw_centered_text("i", x + 28.0f * scale, y + 42.0f * scale, 20.0f * scale, 28.0f * scale, 0xff6750a4);
+        text_line("Это демонстрация интерфейса в стиле Android Material Design 3.",
+                  x + 52.0f * scale, y + 17.0f * scale, 13.0f * scale, panel_w - 132.0f * scale, 0xff1d192b);
+        rounded_rectangle(x + panel_w - 74.0f * scale, y + 18.0f * scale,
+                          60.0f * scale, 36.0f * scale, 18.0f * scale, 0xffeaddff);
+        draw_centered_text("OK", x + panel_w - 44.0f * scale, y + 41.0f * scale, 12.0f * scale,
+                           50.0f * scale, 0xff6750a4);
+        y += 84.0f * scale;
+    }
+
+    rounded_rectangle(x, y, panel_w, 58.0f * scale, 5.0f * scale, 0xff79747e);
+    rounded_rectangle(x + scale, y + scale, panel_w - 2.0f * scale, 56.0f * scale, 4.0f * scale, 0xfffef7ff);
+    text_line(demo_input_text[0] != '\0' ? demo_input_text : "Введите сообщение", x + 14.0f * scale, y + 22.0f * scale, 12.0f * scale, max_w, demo_input_text[0] != '\0' ? 0xff1d1b20 : 0xff625b71);
+    y += 72.0f * scale;
+
+    text_line("Категория", x, y + 16.0f * scale, 14.0f * scale, max_w, 0xff6750a4);
+    y += 28.0f * scale;
+    const char *chips[] = {"Java", "Kotlin", "Compose", "Flutter"};
+    const float chip_width[] = {78, 86, 96, 86};
+    float cx = x;
+    float chip_row_offset = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        const float cw = chip_width[i] * scale;
+        if (cx + cw > x + panel_w - inset && cx > x) { cx = x; chip_row_offset += 44.0f * scale; }
+        rounded_rectangle(cx, y + chip_row_offset, cw, 36.0f * scale, 18.0f * scale,
+                          i == demo_category ? 0xffe8def8 : 0xfffef7ff);
+        text_line(chips[i], cx + 14.0f * scale, y + chip_row_offset + 11.0f * scale, 13.0f * scale,
+                  cw - 20.0f * scale, i == demo_category ? 0xff1d192b : 0xff49454f);
+        cx += cw + 8.0f * scale;
+    }
+    y += 52.0f * scale + chip_row_offset;
+
+    text_line("Кнопки", x, y + 14.0f * scale, 14.0f * scale, max_w, 0xff6750a4);
+    y += 26.0f * scale;
+    rounded_rectangle(x, y, 102.0f * scale, 40.0f * scale, 20.0f * scale, 0xff6750a4);
+    draw_centered_text("Filled", x + 51.0f * scale, y + 25.0f * scale, 14.0f * scale, 90.0f * scale, 0xffffffff);
+    rounded_rectangle(x + 110.0f * scale, y, 102.0f * scale, 40.0f * scale, 20.0f * scale, 0xffe8def8);
+    draw_centered_text("Tonal", x + 161.0f * scale, y + 25.0f * scale, 14.0f * scale, 90.0f * scale, 0xff1d192b);
+    rounded_rectangle(x + 220.0f * scale, y, 122.0f * scale, 40.0f * scale, 20.0f * scale, 0xff79747e);
+    rounded_rectangle(x + 221.0f * scale, y + scale, 120.0f * scale, 38.0f * scale, 19.0f * scale, 0xfffef7ff);
+    draw_centered_text("Outlined", x + 281.0f * scale, y + 25.0f * scale, 14.0f * scale, 110.0f * scale, 0xff6750a4);
+    y += 52.0f * scale;
+
+    rounded_rectangle(x, y, panel_w, 176.0f * scale, 12.0f * scale, 0xffece6f0);
+    const char *switch_labels[] = {"Тёмная тема", "Уведомления", "Автосохранение"};
+    const int switch_values[] = {dark_theme, demo_notifications, demo_autosave};
+    for (int i = 0; i < 3; ++i) {
+        const float sy = y + (13.0f + (float)i * 54.0f) * scale;
+        text_line(switch_labels[i], x + 16.0f * scale, sy + 8.0f * scale, 14.0f * scale, panel_w - 100.0f * scale, 0xff1d1b20);
+        draw_demo_switch(x + panel_w - 72.0f * scale, sy, scale, switch_values[i]);
+    }
+    y += 190.0f * scale;
+
+    rounded_rectangle(x, y, panel_w, 76.0f * scale, 12.0f * scale, 0xffece6f0);
+    text_line("Загрузка", x + 16.0f * scale, y + 13.0f * scale, 14.0f * scale, 220.0f * scale, 0xff49454f);
+    char percent[16]; (void)snprintf(percent, sizeof(percent), "%d%%", demo_progress);
+    text_line(percent, x + panel_w - 54.0f * scale, y + 13.0f * scale, 14.0f * scale, 42.0f * scale, 0xff1d1b20);
+    rounded_rectangle(x + 16.0f * scale, y + 40.0f * scale, panel_w - 32.0f * scale, 8.0f * scale, 4.0f * scale, 0xffe6e0e9);
+    rounded_rectangle(x + 16.0f * scale, y + 40.0f * scale, (panel_w - 32.0f * scale) * ((float)demo_progress / 100.0f),
+                      8.0f * scale, 4.0f * scale, 0xff6750a4);
+    y += 92.0f * scale;
+
+    text_line("Недавние", x, y + 16.0f * scale, 14.0f * scale, max_w, 0xff6750a4);
+    y += 28.0f * scale;
+    rounded_rectangle(x, y, panel_w, (180.0f + demo_contact_count * 58.0f) * scale, 12.0f * scale, 0xffece6f0);
+    const char *names[] = {"Анна Смирнова", "Максим Петров", "Команда разработки"};
+    const char *subtitles[] = {"Привет! Как дела?", "Созвон в 15:00", "Новый релиз готов"};
+    for (int i = 0; i < 3 + demo_contact_count; ++i) {
+        const float iy = y + (float)i * 58.0f * scale;
+        const char *name = i < 3 ? names[i] : "Добавлено только что";
+        const char *sub = i == 0 ? subtitles[0] : (i == 1 ? subtitles[1] : (i == 2 ? subtitles[2] : "Добавлено только что"));
+        rounded_rectangle(x + 12.0f * scale, iy + 9.0f * scale, 40.0f * scale, 40.0f * scale,
+                          20.0f * scale, i == 0 ? 0xffeaddff : 0xff6750a4);
+        draw_centered_text(i == 0 ? "A" : (i == 1 ? "М" : (i == 2 ? "К" : "+")),
+                           x + 32.0f * scale, iy + 36.0f * scale, 18.0f * scale, 34.0f * scale, 0xffffffff);
+        text_line(name, x + 64.0f * scale, iy + 12.0f * scale, 15.0f * scale, panel_w - 82.0f * scale, 0xff1d1b20);
+        text_line(sub, x + 64.0f * scale, iy + 34.0f * scale, 13.0f * scale, panel_w - 82.0f * scale, 0xff49454f);
+    }
+    y += (194.0f + demo_contact_count * 58.0f) * scale;
+    text_line("Журнал", x, y + 16.0f * scale, 14.0f * scale, max_w, 0xff6750a4);
+    y += 30.0f * scale;
+    rounded_rectangle(x, y, panel_w, 108.0f * scale, 5.0f * scale, 0xff79747e);
+    rounded_rectangle(x + scale, y + scale, panel_w - 2.0f * scale, 106.0f * scale, 4.0f * scale, 0xfffef7ff);
+    text_line("Приложение запущено (Material You)", x + 14.0f * scale, y + 20.0f * scale,
+              12.0f * scale, max_w - 24.0f * scale, 0xff49454f);
+    text_line("Android UI · Native OpenGL ES", x + 14.0f * scale, y + 44.0f * scale,
+              12.0f * scale, max_w - 24.0f * scale, 0xff49454f);
+    glDisable(GL_SCISSOR_TEST);
+
+    draw_demo_nav(scale, width, height);
+    const float fab_x = x + panel_w - 64.0f * scale;
+    const float fab_y = nav_top - 80.0f * scale;
+    rounded_rectangle(fab_x, fab_y, 56.0f * scale, 56.0f * scale, 18.0f * scale, 0xffeaddff);
+    draw_centered_text("+", fab_x + 28.0f * scale, fab_y + 38.0f * scale, 25.0f * scale, 48.0f * scale, 0xff21005d);
+    if (demo_snack_visible) {
+        const float snack_w = fminf(panel_w - 16.0f * scale, 520.0f * scale);
+        const float snack_x = (width - snack_w) * 0.5f;
+        const float snack_y = nav_top - 74.0f * scale;
+        rounded_rectangle(snack_x, snack_y, snack_w, 56.0f * scale, 8.0f * scale, 0xff322f35);
+        text_line(demo_snack_text, snack_x + 16.0f * scale, snack_y + 22.0f * scale, 13.0f * scale,
+                  snack_w - 120.0f * scale, 0xfff4eff7);
+        if (demo_snack_action != 0) draw_centered_text("ОТМЕНА", snack_x + snack_w - 56.0f * scale,
+                     snack_y + 34.0f * scale, 12.0f * scale, 100.0f * scale, 0xffd0bcff);
+    }
+    if (demo_dialog_visible) {
+        rectangle(0, 0, width, height, 0x66000000);
+        const float dw = fminf(360.0f * scale, width - 32.0f * scale);
+        const float dh = 208.0f * scale;
+        const float dx = (width - dw) * 0.5f, dy = (height - dh) * 0.5f;
+        rounded_rectangle(dx, dy, dw, dh, 28.0f * scale, 0xfff3edf7);
+        text_line("Подтверждение", dx + 24.0f * scale, dy + 38.0f * scale, 22.0f * scale, dw - 48.0f * scale, 0xff1d1b20);
+        text_line("Вы уверены, что хотите выполнить действие?", dx + 24.0f * scale, dy + 80.0f * scale,
+                  14.0f * scale, dw - 48.0f * scale, 0xff49454f);
+        draw_centered_text("ОТМЕНА", dx + dw - 150.0f * scale, dy + dh - 25.0f * scale, 12.0f * scale, 90.0f * scale, 0xff6750a4);
+        rounded_rectangle(dx + dw - 126.0f * scale, dy + dh - 48.0f * scale, 106.0f * scale, 36.0f * scale,
+                          18.0f * scale, 0xff6750a4);
+        draw_centered_text("ПРОДОЛЖИТЬ", dx + dw - 73.0f * scale, dy + dh - 24.0f * scale,
+                           11.0f * scale, 100.0f * scale, 0xffffffff);
+    }
 }
 
 static void render_landscape(const char *titles, const char *output, float scale) {
@@ -1073,7 +1325,7 @@ static void render_landscape(const char *titles, const char *output, float scale
     }
 
     if (ui_tab == 0 && !ui_controls_mode && ui_filter == 0 && visible_item_count > 0) draw_fab(scale, width, height);
-    draw_bottom_navigation(scale, width, height);
+    draw_demo_nav(scale, width, height);
     render_images(scale);
     (void)logical_height;
 }
@@ -1144,7 +1396,7 @@ static void render_portrait(const char *titles, const char *output, float scale)
                   content_y + 44.0f * scale, 11.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
     }
     if (ui_tab == 0 && !ui_controls_mode && ui_filter == 0 && visible_item_count > 0) draw_fab(scale, width, height);
-    draw_bottom_navigation(scale, width, height);
+    draw_demo_nav(scale, width, height);
     render_images(scale);
 }
 
@@ -1166,6 +1418,15 @@ void cgui_gl_render(int width, int height) {
         const float vertical_scale = (float)height / 780.0f;
         const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
         render_snake((float)width, (float)height, scale > 0.0f ? scale : 1.0f);
+        pthread_mutex_unlock(&state_mutex);
+        return;
+    }
+    if (demo_home) {
+        const int landscape = width > height * 1.1f;
+        const float horizontal_scale = (float)width / (landscape ? 820.0f : 400.0f);
+        const float vertical_scale = (float)height / (landscape ? 400.0f : 820.0f);
+        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
+        render_demo_home(scale > 0.0f ? scale : 1.0f);
         pthread_mutex_unlock(&state_mutex);
         return;
     }
@@ -1205,6 +1466,7 @@ int cgui_gl_touch(float x, float y, int width, int height) {
     const unsigned count = visible_item_count;
     unsigned entry_indices[12];
     memcpy(entry_indices, visible_entry_indices, sizeof(entry_indices));
+    const int is_demo = demo_home;
     pthread_mutex_unlock(&state_mutex);
 
     const float nav_top = (float)height - 64.0f * scale;
@@ -1213,6 +1475,87 @@ int cgui_gl_touch(float x, float y, int width, int height) {
         if (item < 0) item = 0;
         if (item > 2) item = 2;
         return 100 + item;
+    }
+    if (is_demo) {
+        pthread_mutex_lock(&state_mutex);
+#define DEMO_TOUCH_RETURN(code) do { pthread_mutex_unlock(&state_mutex); return (code); } while (0)
+        const float logical_width = (float)width / scale;
+        const float lx = x / scale;
+        const float ly = y / scale;
+        const float panel_width = fminf(logical_width - 32.0f, 600.0f);
+        const float left = (logical_width - panel_width) * 0.5f;
+        const float scroll = demo_scroll_y;
+        if (ly <= 56.0f && lx < 56.0f) { demo_dialog_visible = 1; DEMO_TOUCH_RETURN(440); }
+        if (ly <= 56.0f && lx >= logical_width - 140.0f && lx <= logical_width - 72.0f) DEMO_TOUCH_RETURN(210);
+        if (ly <= 56.0f && lx > logical_width - 72.0f) { demo_snack("Дополнительные опции", 0); DEMO_TOUCH_RETURN(441); }
+        if (demo_dialog_visible) {
+            const float dialog_w = fminf(360.0f, logical_width - 32.0f);
+            const float dialog_x = (logical_width - dialog_w) * 0.5f;
+            const float dialog_y = ((float)height / scale - 208.0f) * 0.5f;
+            const int confirmed = lx >= dialog_x + dialog_w - 130.0f && ly >= dialog_y + 148.0f && ly <= dialog_y + 208.0f;
+            demo_dialog_visible = 0;
+            demo_snack(confirmed ? "Действие выполнено" : "Отменено пользователем", 0);
+            DEMO_TOUCH_RETURN(442);
+        }
+        if (demo_snack_visible && ly * scale >= nav_top - 74.0f * scale && ly * scale < nav_top) {
+            if (demo_snack_action && lx > logical_width * 0.58f) {
+                if (demo_snack_action == 1) demo_category = demo_previous_category;
+                else if (demo_snack_action == 2 && demo_contact_count > 0) --demo_contact_count;
+                else if (demo_snack_action == 3) demo_banner_visible = 1;
+                else if (demo_snack_action == 5) (void)snprintf(demo_input_text, sizeof(demo_input_text), "%s", demo_previous_input);
+                demo_snack("Действие отменено", 0);
+            } else demo_snack_visible = 0;
+            DEMO_TOUCH_RETURN(443);
+        }
+        float content_y = 80.0f + 122.0f;
+        if (demo_banner_visible) {
+            if (ly + scroll >= content_y && ly + scroll <= content_y + 72.0f && lx > left + panel_width - 100.0f) {
+                demo_banner_visible = 0; demo_snack("Баннер скрыт", 3); DEMO_TOUCH_RETURN(444);
+            }
+            content_y += 84.0f;
+        }
+        const float field_top = content_y;
+        if (ly + scroll >= field_top && ly + scroll <= field_top + 58.0f && lx >= left && lx <= left + panel_width) DEMO_TOUCH_RETURN(454);
+        content_y += 72.0f; // text field
+        const float chip_top = content_y + 28.0f;
+        const float chip_widths[] = {78.0f, 86.0f, 96.0f, 86.0f};
+        const char *category_names[] = {"Java", "Kotlin", "Compose", "Flutter"};
+        float chip_x = left, chip_row_offset = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            if (chip_x + chip_widths[i] > left + panel_width - 16.0f && chip_x > left) { chip_x = left; chip_row_offset += 44.0f; }
+            if (lx >= chip_x && lx <= chip_x + chip_widths[i] && ly + scroll >= chip_top + chip_row_offset && ly + scroll <= chip_top + chip_row_offset + 36.0f) {
+                demo_previous_category = demo_category; demo_category = i;
+                char msg[100]; (void)snprintf(msg, sizeof(msg), "Выбрано: %s", category_names[i]);
+                demo_snack(msg, 1); DEMO_TOUCH_RETURN(445);
+            }
+            chip_x += chip_widths[i] + 8.0f;
+        }
+        const float buttons_top = chip_top + 36.0f + chip_row_offset + 52.0f + 26.0f;
+        if (ly + scroll >= buttons_top && ly + scroll <= buttons_top + 42.0f) {
+            if (lx >= left && lx <= left + 102.0f) { demo_snack("Filled button нажата", 4); DEMO_TOUCH_RETURN(446); }
+            if (lx >= left + 110.0f && lx <= left + 212.0f) {
+                if (demo_input_text[0] == '\0') demo_snack("Сначала введите сообщение", 0);
+                else { char sent[160]; (void)snprintf(sent, sizeof(sent), "Отправлено: %.130s", demo_input_text); (void)snprintf(demo_previous_input, sizeof(demo_previous_input), "%s", demo_input_text); demo_snack(sent, 5); demo_input_text[0] = '\0'; }
+                DEMO_TOUCH_RETURN(447);
+            }
+            if (lx >= left + 220.0f && lx <= left + 342.0f) { demo_dialog_visible = 1; DEMO_TOUCH_RETURN(448); }
+        }
+        const float switch_top = buttons_top + 52.0f;
+        if (ly + scroll >= switch_top && ly + scroll <= switch_top + 176.0f) {
+            const int row = (int)((ly + scroll - switch_top - 13.0f) / 54.0f);
+            if (row == 0) { dark_theme = !dark_theme; DEMO_TOUCH_RETURN(449); }
+            if (row == 1) { demo_notifications = !demo_notifications; demo_snack(demo_notifications ? "Уведомления включены" : "Уведомления выключены", 0); DEMO_TOUCH_RETURN(450); }
+            if (row == 2) { demo_autosave = !demo_autosave; demo_snack(demo_autosave ? "Автосохранение включено" : "Автосохранение выключено", 0); DEMO_TOUCH_RETURN(451); }
+        }
+        const float recent_top = buttons_top + 52.0f + 190.0f + 92.0f + 28.0f;
+        if (ly + scroll >= recent_top && lx > left + panel_width - 90.0f && ly * scale < nav_top) {
+            ++demo_contact_count; demo_snack("Добавлен контакт", 2); DEMO_TOUCH_RETURN(452);
+        }
+        if (ly >= nav_top / scale - 80.0f && lx >= left + panel_width - 80.0f) {
+            ++demo_contact_count; demo_snack("Добавлен новый элемент", 2); DEMO_TOUCH_RETURN(452);
+        }
+        DEMO_TOUCH_RETURN(453);
+#undef DEMO_TOUCH_RETURN
     }
     if (y <= 48.0f * scale && x >= (float)width - 154.0f * scale &&
         x <= (float)width - 116.0f * scale) return 210;
