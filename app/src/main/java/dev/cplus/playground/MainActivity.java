@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     private static final int PRIMARY = 0xff6750a4;
     private static final int ON_PRIMARY = Color.WHITE;
     private static final int PRIMARY_CONTAINER = 0xffeaddff;
+    private static final int ON_PRIMARY_CONTAINER = 0xff21005d;
     private static final int SECONDARY_CONTAINER = 0xffe8def8;
     private static final int ON_SECONDARY_CONTAINER = 0xff1d192b;
     private static final int SURFACE = 0xfffef7ff;
@@ -222,20 +223,47 @@ public final class MainActivity extends Activity {
         outputColumn.addView(outputLabel);
         LinearLayout welcome = card(SURFACE_HIGH, 18);
         welcome.setPadding(dp(20), dp(20), dp(20), dp(20));
-        outputColumn.addView(welcome, wide
-                ? new LinearLayout.LayoutParams(-1, 0, 1)
-                : new LinearLayout.LayoutParams(-1, -2));
+        outputColumn.addView(welcome, new LinearLayout.LayoutParams(-1, -2));
         TextView welcomeTitle = text("Добро пожаловать", 18, ON_SURFACE, STYLE_MEDIUM);
         welcome.addView(welcomeTitle);
-        TextView welcomeText = text("Здесь появится вывод выбранной C+ программы.\n\nВыбирай игру слева — интерфейс остаётся частью приложения и не требует отдельного браузера.", 15, ON_SURFACE_VARIANT, Typeface.NORMAL);
-        welcomeText.setLineSpacing(dp(5), 1.0f);
-        welcomeText.setPadding(0, dp(10), 0, 0);
+        TextView welcomeText = text("Каталог загружен из main.cp. Выбери карточку — программа откроется во встроенном C+ runtime.", 15, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        welcomeText.setLineSpacing(dp(4), 1.0f);
+        welcomeText.setPadding(0, dp(8), 0, 0);
         welcome.addView(welcomeText);
+
+        LinearLayout facts = new LinearLayout(this);
+        facts.setOrientation(LinearLayout.HORIZONTAL);
+        outputColumn.addView(facts, marginParams(-1, -2, 0, dp(10), 0, dp(10)));
+        addHomeFact(facts, "ПРОЕКТОВ", String.valueOf(snapshot.size()));
+        addHomeFact(facts, "СРЕДА", "C+ runtime");
+
+        LinearLayout localInfo = card(SURFACE_CONTAINER, 18);
+        localInfo.setPadding(dp(18), dp(16), dp(18), dp(16));
+        outputColumn.addView(localInfo, new LinearLayout.LayoutParams(-1, -2));
+        TextView localTitle = text("Всё уже внутри приложения", 15, ON_SURFACE, STYLE_MEDIUM);
+        localInfo.addView(localTitle);
+        TextView localDescription = text("Нативные Android-экраны · работает офлайн · без WebView", 13, ON_SURFACE_VARIANT, Typeface.NORMAL);
+        localDescription.setPadding(0, dp(5), 0, 0);
+        localInfo.addView(localDescription);
 
         TextView footer = text("MAIN.CP   ›   GAME(…)   ›   TEST/*.CP", 10, ON_SURFACE_VARIANT, Typeface.NORMAL);
         footer.setLetterSpacing(0.12f);
         footer.setPadding(dp(2), dp(10), 0, 0);
         contentColumn.addView(footer);
+    }
+
+    private void addHomeFact(LinearLayout parent, String title, String value) {
+        LinearLayout fact = card(PRIMARY_CONTAINER, 16);
+        fact.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (parent.getChildCount() > 0) params.leftMargin = dp(8);
+        parent.addView(fact, params);
+        TextView caption = text(title, 10, ON_PRIMARY_CONTAINER, STYLE_MEDIUM);
+        caption.setLetterSpacing(0.1f);
+        fact.addView(caption);
+        TextView detail = text(value, 15, ON_PRIMARY_CONTAINER, STYLE_MEDIUM);
+        detail.setPadding(0, dp(3), 0, 0);
+        fact.addView(detail);
     }
 
     private void addGameCard(LinearLayout parent, CguiBridge.GameEntry entry, int index) {
