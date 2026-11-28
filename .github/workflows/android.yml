@@ -1,0 +1,57 @@
+name: CpH26NY New Year APK
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compiler-tests:
+    name: Test C+ compiler
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run compiler tests
+        run: cargo test
+      - name: Smoke-test Rust → C++ → C pipeline
+        run: |
+          cargo run -- build examples/hello.cp -o "$RUNNER_TEMP/cplus-hello"
+          "$RUNNER_TEMP/cplus-hello"
+          cargo run -- build examples/concurrency.cp -o "$RUNNER_TEMP/cplus-concurrency"
+          "$RUNNER_TEMP/cplus-concurrency"
+
+  apk:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cph26ny-new-year-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

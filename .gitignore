@@ -1,0 +1,6 @@
+/target/
+/app/build/
+/.gradle/
+/examples/hello.c
+/examples/hello
+*.apk
