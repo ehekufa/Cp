@@ -484,7 +484,7 @@ pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
     Ok(modules.join("\n"))
 }
 
-fn decode_hex(value: &str) -> Result<String, String> {
+pub(crate) fn decode_hex(value: &str) -> Result<String, String> {
     if value.len() % 2 != 0 { return Err("неверная hex-строка в IR".into()); }
     let mut bytes = Vec::with_capacity(value.len() / 2);
     for pair in value.as_bytes().chunks_exact(2) {

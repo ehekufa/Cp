@@ -1,6 +1,6 @@
 #[path = "frontend.rs"]
 mod frontend;
-use frontend::{compile, game_entries, load_project_source, run_source};
+use frontend::{compile, decode_hex, game_entries, load_project_source, run_source};
 #[cfg(test)]
 use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
@@ -68,6 +68,27 @@ fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), 
     execute("run", &project_root.join(relative_path), None, &[])
 }
 
+fn format_terminal_ui(raw: &str) -> Result<String, String> {
+    let mut output = String::new();
+    for line in raw.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        if let Some(label_hex) = content.strip_prefix("\x1eLABEL\t") {
+            output.push_str(&decode_hex(label_hex)?);
+            output.push('\n');
+        } else if let Some(button_fields) = content.strip_prefix("\x1eBUTTON\t") {
+            let (id_hex, label_hex) = button_fields.split_once('\t').ok_or_else(|| "поврежденная UI-кнопка в runtime".to_owned())?;
+            output.push_str("[КНОПКА] ");
+            output.push_str(&decode_hex(label_hex)?);
+            output.push_str(" (id: ");
+            output.push_str(&decode_hex(id_hex)?);
+            output.push_str(")\n");
+        } else {
+            output.push_str(line);
+        }
+    }
+    Ok(output)
+}
+
 fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String]) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.cp") } else { input.to_path_buf() };
     let source = load_project_source(&input).map_err(|error| format!("{}: {error}", input.display()))?;
@@ -79,7 +100,8 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
         if !entries.is_empty() {
             return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")));
         }
-        print!("{}", run_source(&source).map_err(|error| format!("{}: {error}", input.display()))?);
+        let output = run_source(&source).map_err(|error| format!("{}: {error}", input.display()))?;
+        print!("{}", format_terminal_ui(&output)?);
         return Ok(());
     }
 
