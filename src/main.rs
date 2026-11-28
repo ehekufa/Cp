@@ -206,7 +206,7 @@ fn compile(src: &str) -> Result<String, String> {
 fn usage() {
     eprintln!("C+ compiler prototype\n\nUsage:\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program]");
 }
-fn run_backend(ir_path: &Path, c_path: &Path) -> Result<(), String> {
+fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let backend_source = root.join("backend").join("main.cpp");
     let backend_binary = env::temp_dir().join(format!("cplus-backend-{}", std::process::id()));
@@ -214,10 +214,10 @@ fn run_backend(ir_path: &Path, c_path: &Path) -> Result<(), String> {
     let status = Command::new(cxx).arg("-std=c++17").arg("-O2").arg(&backend_source).arg("-o").arg(&backend_binary)
         .status().map_err(|error| format!("не удалось запустить C++-компилятор: {error}"))?;
     if !status.success() { return Err("ошибка сборки C++-бэкенда".into()); }
-    let result = Command::new(&backend_binary).arg(ir_path).arg(c_path).status()
+    let result = Command::new(&backend_binary).arg(mode).arg(ir_path).arg(output_path).status()
         .map_err(|error| format!("не удалось запустить C++-бэкенд: {error}"))?;
     let _ = fs::remove_file(&backend_binary);
-    if !result.success() { return Err("C++-бэкенд не смог сгенерировать C-код".into()); }
+    if !result.success() { return Err(format!("режим {mode} завершился с кодом {}", result.code().unwrap_or(-1))); }
     Ok(())
 }
 fn build_c(c_path: &Path, binary_path: &Path) -> Result<(), String> {
@@ -229,6 +229,15 @@ fn build_c(c_path: &Path, binary_path: &Path) -> Result<(), String> {
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
     if status.success() { Ok(()) } else { Err("ошибка сборки сгенерированного C-кода".into()) }
 }
+fn build_assembly(assembly_path: &Path, binary_path: &Path) -> Result<(), String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let runtime = root.join("runtime");
+    let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(compiler).arg(assembly_path).arg(runtime.join("cplus_runtime.c"))
+        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread").arg("-o").arg(binary_path)
+        .status().map_err(|error| format!("не удалось запустить ассемблер/линкер: {error}"))?;
+    if status.success() { Ok(()) } else { Err("ассемблер или линкер завершился с ошибкой".into()) }
+}
 fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), String> {
     let source = fs::read_to_string(input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
@@ -238,21 +247,35 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>) -> Result<(), S
     let temp = env::temp_dir();
     let suffix = std::process::id();
     let ir_path = temp.join(format!("cplus-{suffix}.ir"));
-    let generated_c = if command == "emit-c" { output.clone().unwrap_or_else(|| input.with_extension("c")) }
-        else { temp.join(format!("cplus-{suffix}.c")) };
     fs::write(&ir_path, ir).map_err(|error| format!("не удалось записать IR: {error}"))?;
-    let generated = run_backend(&ir_path, &generated_c);
-    let _ = fs::remove_file(&ir_path);
-    generated?;
     if command == "emit-c" {
+        let generated_c = output.unwrap_or_else(|| input.with_extension("c"));
+        let result = run_backend("--c", &ir_path, &generated_c);
+        let _ = fs::remove_file(&ir_path);
+        result?;
         println!("C-код сохранён: {}", generated_c.display());
         return Ok(());
     }
+
     let binary = output.unwrap_or_else(|| input.with_extension(""));
-    let result = build_c(&generated_c, &binary);
+    let assembly = temp.join(format!("cplus-{suffix}.s"));
+    let native = run_backend("--singularity", &ir_path, &assembly)
+        .and_then(|()| build_assembly(&assembly, &binary));
+    let _ = fs::remove_file(&assembly);
+    if native.is_ok() {
+        let _ = fs::remove_file(&ir_path);
+        println!("Собрано собственным backend Singularity: {}", binary.display());
+        return Ok(());
+    }
+
+    eprintln!("Singularity backend не сработал ({}); переключаюсь на C backend.", native.unwrap_err());
+    let generated_c = temp.join(format!("cplus-{suffix}.c"));
+    let fallback = run_backend("--c", &ir_path, &generated_c)
+        .and_then(|()| build_c(&generated_c, &binary));
+    let _ = fs::remove_file(&ir_path);
     let _ = fs::remove_file(&generated_c);
-    result?;
-    println!("Готово: {}", binary.display());
+    fallback?;
+    println!("Собрано резервным C backend: {}", binary.display());
     Ok(())
 }
 fn main() -> ExitCode {

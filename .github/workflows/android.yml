@@ -20,11 +20,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run compiler tests
         run: cargo test
-      - name: Smoke-test Rust → C++ → C pipeline
+      - name: Smoke-test Singularity and C fallback
         run: |
-          cargo run -- build examples/hello.cp -o "$RUNNER_TEMP/cplus-hello"
+          native_log="$(cargo run -- build examples/hello.cp -o "$RUNNER_TEMP/cplus-hello" 2>&1)"
+          printf '%s\n' "$native_log"
+          grep -q 'Singularity' <<< "$native_log"
           "$RUNNER_TEMP/cplus-hello"
-          cargo run -- build examples/concurrency.cp -o "$RUNNER_TEMP/cplus-concurrency"
+          fallback_log="$(cargo run -- build examples/concurrency.cp -o "$RUNNER_TEMP/cplus-concurrency" 2>&1)"
+          printf '%s\n' "$fallback_log"
+          grep -q 'C backend' <<< "$fallback_log"
           "$RUNNER_TEMP/cplus-concurrency"
 
   apk:
