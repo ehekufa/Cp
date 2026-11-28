@@ -47,7 +47,7 @@ fn main() {
 
 Android Studio-проект находится в корне. Приложение читает корневой `main.cp`, показывает объявленные там `game("Название", "test/program.cp")` пункты и запускает выбранный `.cp` через общий Rust frontend и interpreter runtime; Java отвечает за оболочку Android, не за логику игр. Проектные `.cp` файлы упаковываются в Android assets, выполнение идёт в фоновом потоке. Лимит одного исходника — 16 МиБ. Это стартовый механизм меню, а не полноценный игровой runtime: импортов, игрового цикла, графического API и интерактивного ввода в C+ пока нет. Подробный план реализации — [`docs/roadmap.md`](docs/roadmap.md).
 
-Workflow [builds.yml](.github/workflows/builds.yml) запускает сборки при push, pull request и вручную (`workflow_dispatch`):
+Workflow [builds.yml](.github/workflows/builds.yml) запускает сборки при push, pull request и вручную (`workflow_dispatch`). Android всегда выдаёт debug APK, а persistently signed release APK — когда настроены Actions secrets, описанные в [`docs/android-signing.md`](docs/android-signing.md):
 
 - Linux, Windows и macOS: компилятор C+ + библиотека cgui; выполняются тесты и smoke-тест Singularity/C fallback.
 - Android: CpH26NY APK с cgui JNI для arm64 и x86-64.

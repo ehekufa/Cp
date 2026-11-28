@@ -130,8 +130,13 @@ jobs:
           retention-days: 14
 
   android:
-    name: Android APK + cgui JNI
+    name: Android signed release APK + cgui JNI
     runs-on: ubuntu-latest
+    env:
+      ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -168,11 +173,29 @@ jobs:
             exit "$result"
           fi
           cat "$RUNNER_TEMP/android-build.log"
-      - name: Upload Android APK
+          set -e
+          if [ -n "$ANDROID_SIGNING_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            gradle --no-daemon --stacktrace :app:assembleRelease > "$RUNNER_TEMP/android-release-build.log" 2>&1 || {
+              tail -n 60 "$RUNNER_TEMP/android-release-build.log" >&2
+              exit 1
+            }
+            cat "$RUNNER_TEMP/android-release-build.log"
+          else
+            echo "::warning::Persistent release signing secrets are not configured; only the debug-signed APK will be uploaded. Add ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to repository Actions secrets."
+          fi
+      - name: Upload debug APK (fallback)
         uses: actions/upload-artifact@v6
         with:
-          name: cph26ny-android-apk
+          name: cph26ny-android-apk-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload persistently signed release APK
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: cph26ny-android-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
 
