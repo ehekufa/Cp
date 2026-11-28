@@ -43,7 +43,8 @@ public final class MainActivity extends Activity {
             String output;
             StringBuilder titles = new StringBuilder();
             try {
-                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(readProjectSource("main.cp"));
+                String rootSource = readProjectSource("main.cp");
+                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(rootSource);
                 synchronized (entries) {
                     entries.clear();
                     entries.addAll(loaded);
@@ -52,11 +53,17 @@ public final class MainActivity extends Activity {
                     if (titles.length() > 0) titles.append('\n');
                     titles.append(entry.title);
                 }
-                output = loaded.isEmpty() ? "В main.cp пока нет пунктов game(...)." : "Выбери программу, чтобы запустить её C+ код.";
+                if (loaded.isEmpty()) {
+                    output = CguiBridge.runSource(rootSource);
+                    if (output.isEmpty()) output = "main.cp завершился без вывода.";
+                } else {
+                    output = "Автозапуск первой игры из main.cp…";
+                }
             } catch (Exception error) {
                 output = "Ошибка загрузки main.cp: " + error.getMessage();
             }
             publish(titles.toString(), output);
+            launch(0);
         });
     }
 
@@ -199,7 +206,7 @@ public final class MainActivity extends Activity {
 
         NativeSurface() {
             super(MainActivity.this);
-            setEGLContextClientVersion(2);
+            setEGLContextClientVersion(3);
             renderer = new NativeRenderer(getAssets());
             setRenderer(renderer);
             setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);

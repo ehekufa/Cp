@@ -1,5 +1,5 @@
 #include <jni.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -19,7 +19,7 @@
 #define ATLAS_WIDTH (ATLAS_COLUMNS * ATLAS_CELL_W)
 #define ATLAS_HEIGHT 960
 #define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
-#define TEXT_VERTEX_FLOATS 30
+#define TEXT_VERTEX_FLOATS (6 * 5)
 
 static GLuint program;
 static GLuint font_texture;
@@ -41,13 +41,14 @@ static unsigned visible_item_count;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *vertex_shader_source =
-    "attribute vec2 aPosition; attribute vec2 aUV; attribute float aCoverage;"
-    "varying vec2 vUV; varying float vCoverage;"
+    "#version 300 es\n"
+    "in vec2 aPosition; in vec2 aUV; in float aCoverage;"
+    "out vec2 vUV; out float vCoverage;"
     "void main(){ gl_Position=vec4(aPosition,0.0,1.0); vUV=aUV; vCoverage=aCoverage; }";
 static const char *fragment_shader_source =
-    "precision mediump float; uniform vec4 uColor; uniform sampler2D uFont;"
-    "uniform float uTextMode; varying vec2 vUV; varying float vCoverage;"
-    "void main(){ float a=mix(1.0,texture2D(uFont,vUV).a,uTextMode); gl_FragColor=vec4(uColor.rgb,uColor.a*vCoverage*a); }";
+    "#version 300 es\nprecision mediump float; uniform vec4 uColor; uniform sampler2D uFont;"
+    "uniform float uTextMode; in vec2 vUV; in float vCoverage; out vec4 fragColor;"
+    "void main(){ float a=mix(1.0,texture(uFont,vUV).a,uTextMode); fragColor=vec4(uColor.rgb,uColor.a*vCoverage*a); }";
 
 static char *copy_text(const char *value) {
     if (value == NULL) return NULL;
@@ -277,6 +278,7 @@ static int append_text_glyph(float x, float y, float width, float height, unsign
         x0,y0,u0,v0,1, x0,y1,u0,v1,1, x1,y1,u1,v1,1,
         x0,y0,u0,v0,1, x1,y1,u1,v1,1, x1,y0,u1,v0,1
     };
+    _Static_assert(sizeof(quad) == TEXT_VERTEX_FLOATS * sizeof(GLfloat), "glyph vertex stride mismatch");
     memcpy(text_vertices + text_vertices_used, quad, sizeof(quad));
     text_vertices_used += TEXT_VERTEX_FLOATS;
     return 1;
