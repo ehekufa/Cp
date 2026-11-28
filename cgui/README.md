@@ -1,19 +1,29 @@
-# cgui — portable C GUI core
+# cgui — переносимый GUI API
 
-`cgui` is the first built-in cross-platform GUI library for C+. Its public API is C11, so C+ programs and native platform bindings can use the same widget tree on desktop and mobile.
-
-The core owns a small tree of windows, rows, columns, labels, buttons, and text editors. Rendering is delegated through `CguiRenderer` callbacks: Java/Android, Swift/UIKit, desktop, or other native hosts provide the actual controls and event loop. This keeps one UI model independent of any single operating system.
+`cgui` — встроенная библиотека интерфейсов C+ с C11 ABI. Её UI описывается через собственный API — не через Swing, JavaFX или Android XML. Имена `cgui_window`, `cgui_column`, `cgui_label`, `cgui_button`, `cgui_editor` выбраны по знакомому Java-style control API, а сам layout и состояние принадлежат cgui.
 
 ```c
-CguiWidget *window = cgui_widget_create(CGUI_WINDOW, "main", "CpH26NY");
-CguiWidget *column = cgui_widget_create(CGUI_COLUMN, "body", "");
-CguiWidget *title = cgui_widget_create(CGUI_LABEL, "title", "Hello from cgui");
-cgui_widget_add(window, column);
-cgui_widget_add(column, title);
+CguiWidget *window = cgui_window("main", "CpH26NY", 480, 800);
+CguiWidget *column = cgui_column(window, "content");
+CguiWidget *title = cgui_label(column, "title", "С Новым годом!");
+CguiWidget *run = cgui_button(column, "run", "Запустить код");
+CguiWidget *source = cgui_editor(column, "source", "fn main() {}");
+cgui_widget_on_click(run, on_run, userdata);
 cgui_render(window, &renderer);
 cgui_widget_destroy(window);
 ```
 
-The repository currently builds and tests the portable core for Linux, Windows, and macOS, links it into the Android app through JNI, and packages an iOS device/simulator XCFramework. Full native renderers for each desktop and iOS toolkit are the next step; the current CpH26NY Android interface is Java and uses the core version bridge.
+В ядре есть дерево с владением виджетами, row/column layout и иерархический tree-контейнер (пока без встроенного раскрытия/сворачивания), базовые стили, показ/скрытие и enable/disable, события кнопок, редактор текста и platform renderer callbacks. UI описывается один раз; Java/Android, Swift/UIKit, Windows, macOS и Linux hosts должны реализовать тонкий renderer, который отображает этот model на нативные controls.
 
-See [`include/cgui.h`](include/cgui.h) for the API and [`tests/test_cgui.c`](tests/test_cgui.c) for a renderer example.
+## Тестовая программа
+
+В [`test/CpH26NY.c`](../test/CpH26NY.c) лежит независимый пример GUI, а [`test/CpH26NY.cp`](../test/CpH26NY.cp) проходит через C+ компилятор. Desktop workflow собирает оба файла и CMake/CTest запускает их при каждой сборке.
+
+```sh
+cmake -S test -B build/test
+cmake --build build/test
+ctest --test-dir build/test --output-on-failure
+cargo run -- build test/CpH26NY.cp -o build/cph26ny-test
+```
+
+cgui core собирается как библиотека для Linux, Windows, macOS, Android и iOS. Дерево виджетов освобождается рекурсивно через `cgui_widget_destroy`; вызывайте её для корня. Ядро пока не синхронизирует доступ между потоками: изменяйте UI из потока, которому принадлежит renderer, а межпоточные обновления передавайте через очередь host-приложения. Android Activity пока остаётся host/renderer-слоем; общая GUI-модель и API живут в cgui, не в Java UI code. iOS CI собирает XCFramework. Полные native renderers и их integration tests для каждой ОС — следующие этапы.

@@ -63,16 +63,16 @@ jobs:
         with:
           target: ${{ matrix.rust_target }}
 
-      - name: Build and test cgui core
+      - name: Build cgui and test/ demo
         shell: bash
         run: |
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cmake -S cgui -B build/cgui -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_MAKE_PROGRAM=mingw32-make -DCMAKE_BUILD_TYPE=Release
+            cmake -S test -B build/test -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_MAKE_PROGRAM=mingw32-make -DCMAKE_BUILD_TYPE=Release
           else
-            cmake -S cgui -B build/cgui -DCMAKE_BUILD_TYPE=Release
+            cmake -S test -B build/test -DCMAKE_BUILD_TYPE=Release
           fi
-          cmake --build build/cgui --parallel
-          ctest --test-dir build/cgui --output-on-failure
+          cmake --build build/test --parallel
+          ctest --test-dir build/test --output-on-failure
 
       - name: Test C+ frontend
         shell: bash
@@ -93,6 +93,9 @@ jobs:
           printf '%s\n' "$fallback_log"
           grep -q 'C backend' <<< "$fallback_log"
           "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}"
+          test_log="$(cargo run ${{ matrix.target_args }} -- build test/CpH26NY.cp -o "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$test_log"
+          "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}"
 
       - name: Build compiler release binary
         shell: bash
@@ -104,7 +107,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.binary_path }}
-            build/cgui/*cgui*
+            build/test/cgui/*cgui*
           if-no-files-found: error
           retention-days: 14
 

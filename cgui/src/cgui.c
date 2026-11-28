@@ -16,6 +16,11 @@ struct CguiWidget {
     char *text;
     float width;
     float height;
+    CguiStyle style;
+    CguiClickHandler click_handler;
+    void *click_userdata;
+    int enabled;
+    int visible;
     int activated;
     CguiChildren children;
 };
@@ -31,12 +36,20 @@ static char *copy_string(const char *value) {
 const char *cgui_version(void) { return CGUI_VERSION; }
 
 CguiWidget *cgui_widget_create(CguiWidgetKind kind, const char *id, const char *text) {
-    if (kind < CGUI_WINDOW || kind > CGUI_EDITOR) return NULL;
+    if (kind < CGUI_WINDOW || kind > CGUI_TREE) return NULL;
     CguiWidget *widget = (CguiWidget *)calloc(1, sizeof(CguiWidget));
     if (widget == NULL) return NULL;
     widget->kind = kind;
     widget->id = copy_string(id);
     widget->text = copy_string(text);
+    widget->enabled = 1;
+    widget->visible = 1;
+    widget->style.foreground = 0xffeff4fb;
+    widget->style.background = 0xff141d2b;
+    widget->style.accent = 0xff8cf2bd;
+    widget->style.font_size = 14.0f;
+    widget->style.corner_radius = 12.0f;
+    widget->style.padding = 8.0f;
     if (widget->id == NULL || widget->text == NULL) {
         cgui_widget_destroy(widget);
         return NULL;
@@ -54,7 +67,7 @@ static int contains_widget(const CguiWidget *root, const CguiWidget *target) {
 
 int cgui_widget_add(CguiWidget *parent, CguiWidget *child) {
     if (parent == NULL || child == NULL || child->parent != NULL || contains_widget(child, parent)) return -1;
-    if (parent->kind != CGUI_WINDOW && parent->kind != CGUI_COLUMN && parent->kind != CGUI_ROW) return -1;
+    if (parent->kind != CGUI_WINDOW && parent->kind != CGUI_COLUMN && parent->kind != CGUI_ROW && parent->kind != CGUI_TREE) return -1;
     if (parent->children.length == parent->children.capacity) {
         const size_t capacity = parent->children.capacity == 0 ? 4 : parent->children.capacity * 2;
         CguiWidget **items = (CguiWidget **)realloc(parent->children.items, capacity * sizeof(CguiWidget *));
@@ -67,20 +80,76 @@ int cgui_widget_add(CguiWidget *parent, CguiWidget *child) {
     return 0;
 }
 
+static CguiWidget *child(CguiWidget *parent, CguiWidgetKind kind, const char *id, const char *text) {
+    if (parent == NULL) return NULL;
+    CguiWidget *widget = cgui_widget_create(kind, id, text);
+    if (widget == NULL) return NULL;
+    if (cgui_widget_add(parent, widget) != 0) {
+        cgui_widget_destroy(widget);
+        return NULL;
+    }
+    return widget;
+}
+
+CguiWidget *cgui_window(const char *id, const char *title, float width, float height) {
+    CguiWidget *window = cgui_widget_create(CGUI_WINDOW, id, title);
+    if (window == NULL) return NULL;
+    if (cgui_widget_set_size(window, width, height) != 0) {
+        cgui_widget_destroy(window);
+        return NULL;
+    }
+    return window;
+}
+CguiWidget *cgui_column(CguiWidget *parent, const char *id) { return child(parent, CGUI_COLUMN, id, ""); }
+CguiWidget *cgui_row(CguiWidget *parent, const char *id) { return child(parent, CGUI_ROW, id, ""); }
+CguiWidget *cgui_tree(CguiWidget *parent, const char *id, const char *title) { return child(parent, CGUI_TREE, id, title); }
+CguiWidget *cgui_label(CguiWidget *parent, const char *id, const char *text) { return child(parent, CGUI_LABEL, id, text); }
+CguiWidget *cgui_button(CguiWidget *parent, const char *id, const char *title) { return child(parent, CGUI_BUTTON, id, title); }
+CguiWidget *cgui_editor(CguiWidget *parent, const char *id, const char *initial_text) { return child(parent, CGUI_EDITOR, id, initial_text); }
+
 int cgui_widget_set_size(CguiWidget *widget, float width, float height) {
     if (widget == NULL || width < 0.0f || height < 0.0f) return -1;
     widget->width = width;
     widget->height = height;
     return 0;
 }
-
-const char *cgui_widget_text(const CguiWidget *widget) {
-    return widget == NULL ? "" : widget->text;
+int cgui_widget_set_text(CguiWidget *widget, const char *text) {
+    if (widget == NULL) return -1;
+    char *copy = copy_string(text);
+    if (copy == NULL) return -1;
+    free(widget->text);
+    widget->text = copy;
+    return 0;
 }
-
-int cgui_widget_activated(const CguiWidget *widget) {
-    return widget == NULL ? 0 : widget->activated;
+int cgui_widget_set_style(CguiWidget *widget, const CguiStyle *style) {
+    if (widget == NULL || style == NULL || style->font_size < 0.0f || style->corner_radius < 0.0f || style->padding < 0.0f) return -1;
+    widget->style = *style;
+    return 0;
 }
+int cgui_widget_set_enabled(CguiWidget *widget, int enabled) {
+    if (widget == NULL) return -1;
+    widget->enabled = enabled != 0;
+    return 0;
+}
+int cgui_widget_set_visible(CguiWidget *widget, int visible) {
+    if (widget == NULL) return -1;
+    widget->visible = visible != 0;
+    return 0;
+}
+int cgui_widget_on_click(CguiWidget *widget, CguiClickHandler handler, void *userdata) {
+    if (widget == NULL || widget->kind != CGUI_BUTTON) return -1;
+    widget->click_handler = handler;
+    widget->click_userdata = userdata;
+    return 0;
+}
+const char *cgui_widget_id(const CguiWidget *widget) { return widget == NULL ? "" : widget->id; }
+const char *cgui_widget_text(const CguiWidget *widget) { return widget == NULL ? "" : widget->text; }
+CguiWidgetKind cgui_widget_kind(const CguiWidget *widget) { return widget == NULL ? CGUI_LABEL : widget->kind; }
+const CguiStyle *cgui_widget_style(const CguiWidget *widget) { return widget == NULL ? NULL : &widget->style; }
+float cgui_widget_width(const CguiWidget *widget) { return widget == NULL ? 0.0f : widget->width; }
+float cgui_widget_height(const CguiWidget *widget) { return widget == NULL ? 0.0f : widget->height; }
+int cgui_widget_enabled(const CguiWidget *widget) { return widget != NULL && widget->enabled; }
+int cgui_widget_activated(const CguiWidget *widget) { return widget != NULL && widget->activated; }
 
 void cgui_widget_destroy(CguiWidget *widget) {
     if (widget == NULL) return;
@@ -92,43 +161,48 @@ void cgui_widget_destroy(CguiWidget *widget) {
 }
 
 static int render_widget(CguiWidget *widget, const CguiRenderer *renderer) {
+    if (!widget->visible) return 0;
     if (widget->kind == CGUI_WINDOW) {
         if (renderer->begin_window == NULL || renderer->end_window == NULL) return -1;
-        renderer->begin_window(renderer->userdata, widget->text, widget->width, widget->height);
+        renderer->begin_window(renderer->userdata, widget);
         for (size_t i = 0; i < widget->children.length; ++i) {
-            if (render_widget(widget->children.items[i], renderer) != 0) return -1;
+            if (render_widget(widget->children.items[i], renderer) != 0) {
+                renderer->end_window(renderer->userdata);
+                return -1;
+            }
         }
         renderer->end_window(renderer->userdata);
         return 0;
     }
-    if (widget->kind == CGUI_COLUMN || widget->kind == CGUI_ROW) {
+    if (widget->kind == CGUI_COLUMN || widget->kind == CGUI_ROW || widget->kind == CGUI_TREE) {
         if (renderer->begin_layout == NULL || renderer->end_layout == NULL) return -1;
-        renderer->begin_layout(renderer->userdata, widget->kind);
+        renderer->begin_layout(renderer->userdata, widget);
         for (size_t i = 0; i < widget->children.length; ++i) {
-            if (render_widget(widget->children.items[i], renderer) != 0) return -1;
+            if (render_widget(widget->children.items[i], renderer) != 0) {
+                renderer->end_layout(renderer->userdata);
+                return -1;
+            }
         }
         renderer->end_layout(renderer->userdata);
         return 0;
     }
     if (widget->kind == CGUI_LABEL) {
         if (renderer->text == NULL) return -1;
-        renderer->text(renderer->userdata, widget->text);
+        renderer->text(renderer->userdata, widget);
         return 0;
     }
     if (widget->kind == CGUI_BUTTON) {
         if (renderer->button == NULL) return -1;
-        widget->activated = renderer->button(renderer->userdata, widget->id, widget->text) != 0;
+        const int clicked = renderer->button(renderer->userdata, widget);
+        widget->activated = widget->enabled && clicked;
+        if (widget->activated && widget->click_handler != NULL) widget->click_handler(widget, widget->click_userdata);
         return 0;
     }
     if (widget->kind == CGUI_EDITOR) {
         if (renderer->editor == NULL) return -1;
-        const char *edited = renderer->editor(renderer->userdata, widget->id, widget->text);
-        if (edited != NULL && strcmp(edited, widget->text) != 0) {
-            char *copy = copy_string(edited);
-            if (copy == NULL) return -1;
-            free(widget->text);
-            widget->text = copy;
-        }
+        if (!widget->enabled) return 0;
+        const char *edited = renderer->editor(renderer->userdata, widget);
+        if (edited != NULL && strcmp(edited, widget->text) != 0) return cgui_widget_set_text(widget, edited);
         return 0;
     }
     return -1;
