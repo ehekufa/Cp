@@ -141,7 +141,21 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build CpH26NY APK with cgui
-        run: gradle --no-daemon :app:assembleDebug
+        shell: bash
+        run: |
+          set +e
+          gradle --no-daemon --stacktrace :app:assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
+            details="$(tail -n 35 "$RUNNER_TEMP/android-build.log")"
+            details="${details//'%'/'%25'}"
+            details="${details//$'\\r'/'%0D'}"
+            details="${details//$'\\n'/'%0A'}"
+            echo "::error title=Android build diagnostics::${details}"
+            exit "$result"
+          fi
+          cat "$RUNNER_TEMP/android-build.log"
       - name: Upload Android APK
         uses: actions/upload-artifact@v6
         with:
