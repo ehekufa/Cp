@@ -5,7 +5,7 @@ mod lexer;
 use lexer::{lex, Token};
 #[path = "runtime.rs"]
 mod runtime;
-pub use runtime::run_source;
+pub use runtime::{run_source, run_source_with_event};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,7 +15,7 @@ pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
-enum Expr { Int(i64), Bool(bool), Str(String), Var(String), Call(String, Vec<Expr>), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
+enum Expr { Int(i64), Bool(bool), Str(String), Var(String), Call(String, Vec<Expr>), Button(String, String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
 struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize }
 
 impl Parser {
@@ -97,6 +97,14 @@ impl Parser {
     fn statement(&mut self) -> Result<(), String> {
         let keyword = self.ident("let, print, if, while, game, spawn или return")?;
         match keyword.as_str() {
+            "label" => {
+                if self.in_task { return Err("label нельзя вызывать внутри spawn".into()); }
+                self.expect(Token::LParen, "(")?;
+                let text = match self.take() { Token::String(value) => value, token => return Err(format!("label ожидает строку, получено {token:?}")) };
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                self.ir.push_str(&format!("UI_LABEL\t{}\n", hex(text.as_bytes())));
+            }
             "game" => {
                 if self.in_task { return Err("game нельзя объявлять внутри spawn".into()); }
                 self.expect(Token::LParen, "(")?;
@@ -255,7 +263,16 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen, ")")?;
-                    Expr::Call(name, args)
+                    if name == "button" {
+                        if self.in_task { return Err("button нельзя вызывать внутри spawn".into()); }
+                        if args.len() != 2 { return Err("button ожидает два строковых аргумента: id и подпись".into()); }
+                        let mut args = args.into_iter();
+                        let id = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("первый аргумент button должен быть строковым id".into()) };
+                        let label = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("второй аргумент button должен быть строкой".into()) };
+                        if id.is_empty() || id.len() > 128 || label.is_empty() || label.len() > 512 { return Err("id button: 1–128 байт, подпись: 1–512 байт".into()); }
+                        if id.starts_with("__cplus_") { return Err("префикс id __cplus_ зарезервирован host-приложением".into()); }
+                        Expr::Button(id, label)
+                    } else { Expr::Call(name, args) }
                 } else { Expr::Var(name) }
             }
             Token::Minus => Expr::Unary("UNARY_NEG", Box::new(self.expr(6)?)),
@@ -285,6 +302,7 @@ impl Parser {
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Str(_) => Ok(Ty::Str),
             Expr::Var(name) => self.vars.get(name).copied().ok_or_else(|| format!("необъявленная переменная: {name}")),
+            Expr::Button(_, _) => Ok(Ty::Bool),
             Expr::Call(name, args) => {
                 let function = self.ffi_functions.get(name).ok_or_else(|| format!("необъявленная внешняя функция: {name}"))?;
                 if args.len() != function.params.len() { return Err(format!("{name} ожидает {} аргументов, получено {}", function.params.len(), args.len())); }
@@ -305,6 +323,7 @@ impl Parser {
                 let right_type = self.ty(right)?;
                 match op.as_str() {
                     "&&" | "||" if contains_ffi_call(left) || contains_ffi_call(right) => Err(format!("FFI-вызовы в логических выражениях пока запрещены до реализации short-circuit для {op}")),
+                    "&&" | "||" if contains_button(left) || contains_button(right) => Err(format!("button нужно проверять отдельно в if для корректного события: {op}")),
                     "&&" | "||" if left_type == Ty::Bool && right_type == Ty::Bool => Ok(Ty::Bool),
                     "&&" | "||" => Err(format!("оператор {op} требует два значения bool")),
                     "==" | "!=" if left_type == right_type => Ok(Ty::Bool),
@@ -332,6 +351,7 @@ impl Parser {
                 for argument in args { Self::postfix(argument, out); }
                 out.push(format!("C{name}:{}", args.len()));
             }
+            Expr::Button(id, label) => out.push(format!("U{}:{}", hex(id.as_bytes()), hex(label.as_bytes()))),
             Expr::Unsafe(value) => Self::postfix(value, out),
             Expr::Unary(op, value) => { Self::postfix(value, out); out.push((*op).into()); }
             Expr::Binary(left, op, right) => {
@@ -351,6 +371,7 @@ fn contains_variable(expr: &Expr) -> bool {
         Expr::Var(_) => true,
         Expr::Unary(_, value) => contains_variable(value),
         Expr::Call(_, args) => args.iter().any(contains_variable),
+        Expr::Button(_, _) => false,
         Expr::Unsafe(value) => contains_variable(value),
         Expr::Binary(left, _, right) => contains_variable(left) || contains_variable(right),
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) => false,
@@ -359,8 +380,18 @@ fn contains_variable(expr: &Expr) -> bool {
 fn contains_ffi_call(expr: &Expr) -> bool {
     match expr {
         Expr::Call(_, _) => true,
+        Expr::Button(_, _) => false,
         Expr::Unary(_, value) | Expr::Unsafe(value) => contains_ffi_call(value),
         Expr::Binary(left, _, right) => contains_ffi_call(left) || contains_ffi_call(right),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
+    }
+}
+fn contains_button(expr: &Expr) -> bool {
+    match expr {
+        Expr::Button(_, _) => true,
+        Expr::Call(_, args) => args.iter().any(contains_button),
+        Expr::Unary(_, value) | Expr::Unsafe(value) => contains_button(value),
+        Expr::Binary(left, _, right) => contains_button(left) || contains_button(right),
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
     }
 }

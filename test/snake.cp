@@ -1,5 +1,5 @@
 fn main() {
-    print("ЗМЕЙКА · C+ MINI DEMO");
+    label("ЗМЕЙКА · C+ MINI DEMO");
     print("╔══════════╗");
     print("║..........║");
     print("║..●●●●>...║");
@@ -11,4 +11,7 @@ fn main() {
     print("Счёт:");
     print(score);
     print("Демо-сцена из test/snake.cp. Управление змейкой — следующий этап.");
+    if (button("restart", "Перезапустить демо")) {
+        print("Демо перезапущено.");
+    }
 }

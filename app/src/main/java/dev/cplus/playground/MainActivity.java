@@ -26,8 +26,12 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
+    private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
     private volatile boolean destroyed;
+    private volatile boolean controlsMode;
+    private volatile String activeSource;
+    private volatile String activePath;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -40,8 +44,6 @@ public final class MainActivity extends Activity {
 
     private void loadMenu() {
         worker.execute(() -> {
-            String output;
-            StringBuilder titles = new StringBuilder();
             try {
                 String rootSource = readProjectSource("main.cp");
                 List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(rootSource);
@@ -49,21 +51,17 @@ public final class MainActivity extends Activity {
                     entries.clear();
                     entries.addAll(loaded);
                 }
-                for (CguiBridge.GameEntry entry : loaded) {
-                    if (titles.length() > 0) titles.append('\n');
-                    titles.append(entry.title);
-                }
-                if (loaded.isEmpty()) {
-                    output = CguiBridge.runSource(rootSource);
-                    if (output.isEmpty()) output = "main.cp завершился без вывода.";
+                activePath = "main.cp";
+                activeSource = rootSource;
+                CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
+                if (loaded.isEmpty() && mainResult.text.isEmpty() && mainResult.labels.isEmpty() && mainResult.buttons.isEmpty()) {
+                    publish("", "main.cp завершился без вывода.", false);
                 } else {
-                    output = "Автозапуск первой игры из main.cp…";
+                    showProgramResult(mainResult);
                 }
             } catch (Exception error) {
-                output = "Ошибка загрузки main.cp: " + error.getMessage();
+                publish("", "Ошибка запуска main.cp: " + error.getMessage(), false);
             }
-            publish(titles.toString(), output);
-            launch(0);
         });
     }
 
@@ -73,17 +71,66 @@ public final class MainActivity extends Activity {
             if (index < 0 || index >= entries.size()) return;
             entry = entries.get(index);
         }
-        publish(currentTitles(), "Запуск " + entry.sourcePath + " через C+ runtime…");
+        publish(currentTitles(), "Запуск " + entry.sourcePath + "…", false);
         worker.execute(() -> {
-            String result;
             try {
-                result = CguiBridge.runSource(readProjectSource(entry.sourcePath));
+                activePath = entry.sourcePath;
+                activeSource = readProjectSource(entry.sourcePath);
+                showProgramResult(CguiBridge.runProgram(activeSource, null));
             } catch (Exception error) {
-                result = "Ошибка чтения " + entry.sourcePath + ": " + error.getMessage();
+                publish(currentTitles(), "Ошибка чтения " + entry.sourcePath + ": " + error.getMessage(), false);
             }
-            if (result.length() > 6000) result = result.substring(0, 6000) + "\n… вывод сокращён …";
-            publish(currentTitles(), result.isEmpty() ? "Программа завершилась без вывода." : result);
         });
+    }
+
+    private void showProgramResult(CguiBridge.ProgramResult result) {
+        StringBuilder display = new StringBuilder();
+        for (String label : result.labels) display.append(label).append('\n');
+        display.append(result.text);
+        if (display.length() > 6000) display.setLength(6000);
+        final List<CguiBridge.UiButton> buttons = new ArrayList<>(result.buttons);
+        if (!buttons.isEmpty() && activePath != null) {
+            if ("main.cp".equals(activePath) && !entries.isEmpty()) buttons.add(new CguiBridge.UiButton("__cplus_games", "Список игр"));
+            else if (!"main.cp".equals(activePath)) buttons.add(new CguiBridge.UiButton("__cplus_back", "← Все игры"));
+        }
+        synchronized (activeButtons) {
+            activeButtons.clear();
+            activeButtons.addAll(buttons);
+        }
+        final boolean hasControls = !buttons.isEmpty();
+        String titles = hasControls ? joinButtonLabels(buttons) : currentTitles();
+        String output = display.length() == 0 ? "Программа завершилась без вывода." : display.toString();
+        publish(titles, output, hasControls);
+    }
+
+    private static String joinButtonLabels(List<CguiBridge.UiButton> buttons) {
+        StringBuilder result = new StringBuilder();
+        for (CguiBridge.UiButton button : buttons) {
+            if (result.length() > 0) result.append('\n');
+            result.append(button.label);
+        }
+        return result.toString();
+    }
+
+    private void handleUiAction(int index) {
+        final CguiBridge.UiButton button;
+        synchronized (activeButtons) {
+            if (index < 0 || index >= activeButtons.size()) return;
+            button = activeButtons.get(index);
+        }
+        if ("__cplus_back".equals(button.id) || "__cplus_games".equals(button.id)) {
+            activePath = "main.cp";
+            activeSource = null;
+            synchronized (activeButtons) { activeButtons.clear(); }
+            publish(currentTitles(), "Выбери программу из main.cp.", false);
+            return;
+        }
+        final String source = activeSource;
+        if (source == null) return;
+        final String labels;
+        synchronized (activeButtons) { labels = joinButtonLabels(activeButtons); }
+        publish(labels, "Нажата кнопка: " + button.label, true);
+        worker.execute(() -> showProgramResult(CguiBridge.runProgram(source, button.id)));
     }
 
     private String currentTitles() {
@@ -97,11 +144,14 @@ public final class MainActivity extends Activity {
         return titles.toString();
     }
 
-    private void publish(String titles, String output) {
+    private void publish(String titles, String output) { publish(titles, output, false); }
+
+    private void publish(String titles, String output, boolean showControls) {
         if (destroyed) return;
         runOnUiThread(() -> {
             if (destroyed) return;
-            GlBridge.nativeSetState(titles, output);
+            controlsMode = showControls;
+            GlBridge.nativeSetState(titles, output, showControls ? 1 : 0);
             if (surface != null) surface.requestRender();
         });
     }
@@ -217,7 +267,10 @@ public final class MainActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (event.getAction() == MotionEvent.ACTION_UP) {
                 int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
-                if (selected >= 0) launch(selected);
+                if (selected >= 0) {
+                    if (controlsMode) handleUiAction(selected);
+                    else launch(selected);
+                }
                 return true;
             }
             return true;

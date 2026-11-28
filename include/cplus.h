@@ -16,6 +16,8 @@ extern "C" {
  * Error results are also returned as allocated strings prefixed with "Ошибка:".
  */
 char *cplus_run_source(const char *source_utf8);
+/* Re-execute a C+ UI program with a button id returned by button(id, label). */
+char *cplus_run_source_with_event(const char *source_utf8, const char *event_id_utf8);
 char *cplus_list_games(const char *main_source_utf8);
 void cplus_free_string(char *value);
 

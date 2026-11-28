@@ -12,7 +12,7 @@ Java_dev_cplus_playground_CguiBridge_nativeVersion(JNIEnv *environment, jclass t
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_dev_cplus_playground_CguiBridge_nativeRunUtf8(JNIEnv *environment, jclass type, jbyteArray source_bytes) {
+Java_dev_cplus_playground_CguiBridge_nativeRunUtf8(JNIEnv *environment, jclass type, jbyteArray source_bytes, jbyteArray event_bytes) {
     (void)type;
     if (source_bytes == NULL) return NULL;
     const jsize source_length = (*environment)->GetArrayLength(environment, source_bytes);
@@ -24,8 +24,18 @@ Java_dev_cplus_playground_CguiBridge_nativeRunUtf8(JNIEnv *environment, jclass t
         return NULL;
     }
     source[source_length] = '\0';
-    char *output = cplus_run_source(source);
+    char *event = NULL;
+    if (event_bytes != NULL) {
+        const jsize event_length = (*environment)->GetArrayLength(environment, event_bytes);
+        event = (char *)malloc((size_t)event_length + 1);
+        if (event == NULL) { free(source); return NULL; }
+        (*environment)->GetByteArrayRegion(environment, event_bytes, 0, event_length, (jbyte *)event);
+        if ((*environment)->ExceptionCheck(environment)) { free(source); free(event); return NULL; }
+        event[event_length] = '\0';
+    }
+    char *output = cplus_run_source_with_event(source, event);
     free(source);
+    free(event);
     if (output == NULL) return NULL;
     const size_t output_length = strlen(output);
     if (output_length > (size_t)INT32_MAX) {

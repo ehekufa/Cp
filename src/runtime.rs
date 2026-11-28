@@ -6,6 +6,39 @@ use super::{compile, FfiFunction, FfiParam};
 #[derive(Clone, Debug)]
 enum RuntimeValue { Int(i64), Bool(bool), Str(String) }
 
+#[derive(Default)]
+struct UiState { labels: Vec<String>, buttons: Vec<(String, String)> }
+impl UiState {
+    fn add_label(&mut self, label: String) -> Result<(), String> {
+        if self.labels.len() >= 64 { return Err("UI позволяет не больше 64 надписей за один запуск".into()); }
+        self.labels.push(label);
+        Ok(())
+    }
+    fn add_button(&mut self, id: String, label: String) -> Result<(), String> {
+        if let Some((_, existing_label)) = self.buttons.iter_mut().find(|(existing_id, _)| existing_id.as_str() == id.as_str()) {
+            *existing_label = label;
+            return Ok(());
+        }
+        if self.buttons.len() >= 64 { return Err("UI позволяет не больше 64 кнопок за один запуск".into()); }
+        self.buttons.push((id, label));
+        Ok(())
+    }
+    fn append_protocol(&self, output: &mut String) {
+        for label in &self.labels {
+            output.push_str("\u{1e}LABEL\t");
+            output.push_str(&super::hex(label.as_bytes()));
+            output.push('\n');
+        }
+        for (id, label) in &self.buttons {
+            output.push_str("\u{1e}BUTTON\t");
+            output.push_str(&super::hex(id.as_bytes()));
+            output.push('\t');
+            output.push_str(&super::hex(label.as_bytes()));
+            output.push('\n');
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[link(name = "dl")]
 extern "C" {
@@ -105,7 +138,7 @@ fn call_ffi(name: &str, args: Vec<RuntimeValue>, ffi_functions: &HashMap<String,
     Ok(RuntimeValue::Int(result))
 }
 
-fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>) -> Result<RuntimeValue, String> {
+fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<RuntimeValue, String> {
     let mut stack = Vec::new();
     for token in postfix.split_whitespace() {
         if let Some(value) = token.strip_prefix('N') {
@@ -131,6 +164,12 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let first_arg = stack.len() - count;
             let args = stack.drain(first_arg..).collect();
             stack.push(call_ffi(name, args, ffi_functions)?);
+        } else if let Some(button) = token.strip_prefix('U') {
+            let (id_hex, label_hex) = button.split_once(':').ok_or_else(|| format!("неверная кнопка в IR: {token}"))?;
+            let id = super::decode_hex(id_hex)?;
+            let label = super::decode_hex(label_hex)?;
+            ui.add_button(id.clone(), label)?;
+            stack.push(RuntimeValue::Bool(clicked_id == Some(id.as_str())));
         } else if token == "UNARY_NEG" || token == "LOGICAL_NOT" {
             let value = stack.pop().ok_or_else(|| "неполное унарное выражение в IR".to_owned())?;
             match (token, value) {
@@ -179,7 +218,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
     Ok(stack.pop().unwrap())
 }
 
-fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>) -> Result<String, String> {
+fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<String, String> {
     const STEP_LIMIT: usize = 10_000_000;
     let mut variables = HashMap::new();
     let mut scopes: Vec<std::collections::HashSet<String>> = vec![std::collections::HashSet::new()];
@@ -198,37 +237,38 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
         if steps > STEP_LIMIT { return Err("превышен лимит выполнения 10 миллионов инструкций".into()); }
         let fields: Vec<&str> = lines[pc].split('\t').collect();
         match fields.as_slice() {
-            ["LET_I", name, expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["LET_I", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 value @ RuntimeValue::Int(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
                 _ => return Err(format!("ожидалось целое значение для {name}")),
             },
-            ["LET_B", name, expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["LET_B", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 value @ RuntimeValue::Bool(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
                 _ => return Err(format!("ожидалось логическое значение для {name}")),
             },
-            ["LET_S", name, expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["LET_S", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 value @ RuntimeValue::Str(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
                 _ => return Err(format!("ожидалась строка для {name}")),
             },
             ["SET_I", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] => {
-                let value = eval_postfix(expr, &variables, ffi_functions)?;
+                let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
                 let old = variables.get(*name).ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?;
                 let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)));
                 if !same_type { return Err(format!("несовпадение типов при присваивании {name}")); }
                 variables.insert((*name).to_owned(), value);
             }
-            ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
                 _ => return Err("print ожидал целое значение".into()),
             },
-            ["PRINT_B", expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["PRINT_B", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Bool(value) => { output.push_str(if value { "true\n" } else { "false\n" }); }
                 _ => return Err("print ожидал логическое значение".into()),
             },
-            ["PRINT_S", expr] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["PRINT_S", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Str(value) => { output.push_str(&value); output.push('\n'); }
                 _ => return Err("print ожидал строку".into()),
             },
+            ["UI_LABEL", encoded] => ui.add_label(super::decode_hex(encoded)?)?,
             ["SCOPE_BEGIN"] => scopes.push(std::collections::HashSet::new()),
             ["SCOPE_END"] => {
                 if scopes.len() <= 1 { return Err("SCOPE_END без соответствующего SCOPE_BEGIN".into()); }
@@ -238,7 +278,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 pc = *labels.get(label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
                 continue;
             }
-            ["JUMP_IF_FALSE", expr, label] => match eval_postfix(expr, &variables, ffi_functions)? {
+            ["JUMP_IF_FALSE", expr, label] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Bool(false) => {
                     pc = *labels.get(label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
                     continue;
@@ -257,6 +297,10 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
 }
 
 pub fn run_source(src: &str) -> Result<String, String> {
+    run_source_with_event(src, None)
+}
+
+pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<String, String> {
     enum Operation { Main(Vec<String>), Spawn(Vec<String>) }
     let ir = compile(src)?;
     let mut ffi_functions = HashMap::new();
@@ -298,14 +342,18 @@ pub fn run_source(src: &str) -> Result<String, String> {
     if active_task.is_some() { return Err("не завершённая задача в IR".into()); }
     if !main_lines.is_empty() { operations.push(Operation::Main(main_lines)); }
     let mut output = String::new();
+    let mut ui = UiState::default();
     let mut workers = Vec::new();
     for operation in operations {
         match operation {
-            Operation::Main(lines) => output.push_str(&execute_ir_lines(&lines, &ffi_functions)?),
+            Operation::Main(lines) => output.push_str(&execute_ir_lines(&lines, &ffi_functions, &mut ui, clicked_id)?),
             Operation::Spawn(lines) => {
                 let task_ffi = ffi_functions.clone();
                 let worker = std::thread::Builder::new().name("cplus-spawn".to_owned())
-                    .spawn(move || execute_ir_lines(&lines, &task_ffi))
+                    .spawn(move || {
+                        let mut task_ui = UiState::default();
+                        execute_ir_lines(&lines, &task_ffi, &mut task_ui, None)
+                    })
                     .map_err(|error| format!("не удалось создать spawn-задачу: {error}"))?;
                 workers.push(worker);
             }
@@ -315,6 +363,7 @@ pub fn run_source(src: &str) -> Result<String, String> {
         let task_output = worker.join().map_err(|_| "задача C+ аварийно завершилась".to_owned())??;
         output.push_str(&task_output);
     }
+    ui.append_protocol(&mut output);
     Ok(output)
 }
 

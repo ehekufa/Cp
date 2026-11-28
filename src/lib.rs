@@ -12,16 +12,25 @@ fn into_c_string(value: String) -> *mut c_char {
         .into_raw()
 }
 
-/// Compile C+ source with the shared frontend and execute its IR interpreter backend.
+/// Compile C+ source and execute it without a UI event.
 #[no_mangle]
 pub unsafe extern "C" fn cplus_run_source(source: *const c_char) -> *mut c_char {
+    cplus_run_source_with_event(source, std::ptr::null())
+}
+
+/// Compile and execute C+ source, passing the id of the clicked built-in UI button.
+#[no_mangle]
+pub unsafe extern "C" fn cplus_run_source_with_event(source: *const c_char, event_id: *const c_char) -> *mut c_char {
     if source.is_null() {
         return into_c_string("Ошибка: пустой исходный код.".to_owned());
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        // The JNI bridge passes a valid, NUL-terminated UTF-8 string.
+        // JNI passes valid, NUL-terminated UTF-8 strings.
         let source = CStr::from_ptr(source).to_str().map_err(|_| "Ошибка: исходный код должен быть UTF-8.".to_owned())?;
-        compiler::run_source(source).map_err(|error| format!("Ошибка: {error}"))
+        let event = if event_id.is_null() { None } else {
+            Some(CStr::from_ptr(event_id).to_str().map_err(|_| "Ошибка: id кнопки должен быть UTF-8.".to_owned())?)
+        };
+        compiler::run_source_with_event(source, event).map_err(|error| format!("Ошибка: {error}"))
     }));
     match result {
         Ok(Ok(output)) => into_c_string(output),
@@ -100,6 +109,18 @@ mod tests {
             assert!(menu.contains("746573742f736e616b652e6370"));
             cplus_free_string(result);
         }
+    }
+
+    #[test]
+    fn c_abi_runs_builtin_ui_buttons_with_click_events() {
+        let source = r#"fn main() { label("Привет"); if (button("play", "Играть")) { print("clicked"); } }"#;
+        let initial = compiler::run_source_with_event(source, None).unwrap();
+        assert!(initial.contains("\x1eLABEL\t"));
+        assert!(initial.contains("\x1eBUTTON\t706c6179\t"));
+        assert!(!initial.contains("clicked\n"));
+        let clicked = compiler::run_source_with_event(source, Some("play")).unwrap();
+        assert!(clicked.contains("clicked\n"));
+        assert!(clicked.contains("\x1eBUTTON\t706c6179\t"));
     }
 
     #[test]

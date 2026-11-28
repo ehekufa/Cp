@@ -38,6 +38,7 @@ static int screen_height;
 static char *menu_titles;
 static char *program_output;
 static unsigned visible_item_count;
+static int ui_controls_mode;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *vertex_shader_source =
@@ -178,7 +179,7 @@ Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type
     free(path);
 }
 
-void cgui_gl_set_state(const char *titles, const char *output) {
+void cgui_gl_set_state(const char *titles, const char *output, int controls_mode) {
     char *new_titles = copy_text(titles);
     char *new_output = copy_text(output);
     pthread_mutex_lock(&state_mutex);
@@ -186,15 +187,16 @@ void cgui_gl_set_state(const char *titles, const char *output) {
     free(program_output);
     menu_titles = new_titles;
     program_output = new_output;
+    ui_controls_mode = controls_mode != 0;
     pthread_mutex_unlock(&state_mutex);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output) {
+Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output, jint controls_mode) {
     (void)type;
     char *title_text = copy_jstring(env, titles);
     char *output_text = copy_jstring(env, output);
-    cgui_gl_set_state(title_text, output_text);
+    cgui_gl_set_state(title_text, output_text, controls_mode);
     free(title_text);
     free(output_text);
 }
@@ -332,10 +334,10 @@ static void render_landscape(const char *titles, const char *output, float scale
     rectangle(pad, 16*scale, 48*scale, 48*scale, 0xff8cf2bd);
     text_line("C+", pad + 9*scale, 28*scale, 20*scale, 34*scale, 0xff0c111b);
     text_line("CpH26NY", 78*scale, 18*scale, 17*scale, 180*scale, 0xffeff4fb);
-    text_line("OPENGL ES 2.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff8cf2bd);
+    text_line("OPENGL ES 3.0  /  C+ PROJECT", 78*scale, 43*scale, 10*scale, 240*scale, 0xff8cf2bd);
     text_line("2026", (float)screen_width - 70*scale, 28*scale, 12*scale, 52*scale, 0xffffd477);
-    text_line("Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xffeff4fb);
-    text_line("Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff8d9bb0);
+    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 84*scale, 23*scale, left_width - 2*pad, 0xffeff4fb);
+    text_line(ui_controls_mode ? "Действия игры" : "Программы из main.cp", pad, 116*scale, 12*scale, left_width - 2*pad, 0xff8d9bb0);
 
     unsigned available = (unsigned)((((float)screen_height / scale) - 190.0f) / 53.0f);
     if (available < 1) available = 1;
@@ -393,11 +395,11 @@ void cgui_gl_render(int width, int height) {
     rectangle(pad, 28*s, 50*s, 50*s, 0xff8cf2bd);
     text_line("C+", pad + 9*s, 42*s, 20*s, 38*s, 0xff0c111b);
     text_line("CpH26NY", 84*s, 30*s, 17*s, 175*s, 0xffeff4fb);
-    text_line("OPENGL ES 2.0  /  C+ PROJECT", 84*s, 55*s, 10*s, 240*s, 0xff8cf2bd);
+    text_line("OPENGL ES 3.0  /  C+ PROJECT", 84*s, 55*s, 10*s, 240*s, 0xff8cf2bd);
     text_line("2026", width - 66*s, 39*s, 12*s, 48*s, 0xffffd477);
-    text_line("Что запустить?", pad, 112*s, 27*s, width - 2*pad, 0xffeff4fb);
+    text_line(ui_controls_mode ? "Игра" : "Что запустить?", pad, 112*s, 27*s, width - 2*pad, 0xffeff4fb);
     text_line("Каталог программ из корневого main.cp", pad, 154*s, 13*s, width - 2*pad, 0xff8d9bb0);
-    text_line("ПРОГРАММЫ", pad, 202*s, 11*s, width - 2*pad, 0xffffd477);
+    text_line(ui_controls_mode ? "ДЕЙСТВИЯ" : "ПРОГРАММЫ", pad, 202*s, 11*s, width - 2*pad, 0xffffd477);
 
     unsigned item_count = count_lines(titles);
     if (item_count > 12) item_count = 12;

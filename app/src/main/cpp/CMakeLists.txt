@@ -16,4 +16,4 @@ set_target_properties(cplus PROPERTIES
     IMPORTED_LOCATION "${CPLUS_COMPILER_LIBRARY}"
     IMPORTED_NO_SONAME TRUE
 )
-target_link_libraries(cgui_jni PRIVATE cgui cplus log android GLESv2)
+target_link_libraries(cgui_jni PRIVATE cgui cplus log android GLESv3)

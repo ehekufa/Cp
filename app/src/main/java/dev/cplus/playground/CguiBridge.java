@@ -6,6 +6,7 @@ import java.util.List;
 
 /** JNI bridge to the shared, platform-neutral cgui core. */
 final class CguiBridge {
+    private static final String UI_SEPARATOR = String.valueOf((char) 0x1e);
     private static volatile String nativeLoadError;
 
     static {
@@ -19,7 +20,7 @@ final class CguiBridge {
     private CguiBridge() { }
 
     private static native String nativeVersion();
-    private static native byte[] nativeRunUtf8(byte[] source);
+    private static native byte[] nativeRunUtf8(byte[] source, byte[] eventId);
     private static native byte[] nativeListGamesUtf8(byte[] source);
 
     static String version() {
@@ -43,6 +44,21 @@ final class CguiBridge {
         GameEntry(String title, String sourcePath) {
             this.title = title;
             this.sourcePath = sourcePath;
+        }
+    }
+
+    static final class UiButton {
+        final String id;
+        final String label;
+        UiButton(String id, String label) { this.id = id; this.label = label; }
+    }
+
+    static final class ProgramResult {
+        final String text;
+        final List<String> labels;
+        final List<UiButton> buttons;
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons) {
+            this.text = text; this.labels = labels; this.buttons = buttons;
         }
     }
 
@@ -80,14 +96,36 @@ final class CguiBridge {
         return new String(decoded, StandardCharsets.UTF_8);
     }
 
-    static String runSource(String source) {
+    static String runSource(String source) { return runProgram(source, null).text; }
+
+    static ProgramResult runProgram(String source, String eventId) {
         try {
             requireNativeRuntime();
-            byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8));
-            return output == null ? "Ошибка: не удалось связаться с C+ runtime." : new String(output, StandardCharsets.UTF_8);
+            byte[] event = eventId == null ? null : eventId.getBytes(StandardCharsets.UTF_8);
+            byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8), event);
+            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>());
+            return parseProgramResult(new String(output, StandardCharsets.UTF_8));
         } catch (LinkageError | IllegalStateException error) {
             nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
-            return "Ошибка загрузки C+ runtime: " + nativeLoadError;
+            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>());
         }
+    }
+
+    private static ProgramResult parseProgramResult(String raw) {
+        List<String> labels = new ArrayList<>();
+        List<UiButton> buttons = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        for (String line : raw.split("\\n", -1)) {
+            if (line.startsWith(UI_SEPARATOR + "LABEL\t")) {
+                labels.add(decodeHex(line.substring(UI_SEPARATOR.length() + 6)));
+            } else if (line.startsWith(UI_SEPARATOR + "BUTTON\t")) {
+                String[] fields = line.substring(UI_SEPARATOR.length() + 7).split("\\t", -1);
+                if (fields.length != 2) throw new IllegalArgumentException("Повреждена запись button(...) в UI IR.");
+                buttons.add(new UiButton(decodeHex(fields[0]), decodeHex(fields[1])));
+            } else if (!line.isEmpty()) {
+                text.append(line).append('\n');
+            }
+        }
+        return new ProgramResult(text.toString(), labels, buttons);
     }
 }
