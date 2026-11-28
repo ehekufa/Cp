@@ -84,7 +84,7 @@ jobs:
           printf '%s\n' "$ffi_log"
           grep -q '^6$' <<< "$ffi_log"
 
-      - name: Smoke-test native and C backend feature parity
+      - name: Smoke-test interpreter and native backend parity
         shell: bash
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
@@ -94,9 +94,15 @@ jobs:
           test "$interpreter" = "$expected"
           binary="$RUNNER_TEMP/cph26ny-backend-parity${{ matrix.suffix }}"
           cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary"
-          actual="$("$binary")"
+          actual="$("$binary" | tr -d '\r')"
           printf '%s\n' "$actual"
           test "$actual" = "$expected"
+
+      - name: Smoke-test generated C backend parity
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
+          expected="$(printf '3\nmiddle\n1\ntrue\n6')"
           generated_c="$RUNNER_TEMP/cph26ny-backend-parity.c"
           c_binary="$RUNNER_TEMP/cph26ny-backend-c${{ matrix.suffix }}"
           cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
@@ -105,20 +111,32 @@ jobs:
           else
             cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -pthread -o "$c_binary"
           fi
-          c_actual="$("$c_binary")"
+          c_actual="$("$c_binary" | tr -d '\r')"
           printf '%s\n' "$c_actual"
           test "$c_actual" = "$expected"
 
-      - name: Smoke-test linkable C ABI libraries
+      - name: Build C ABI test library
         shell: bash
         run: |
           ${CC:-cc} -std=c11 -c tests/ffi_test_library.c -o "$RUNNER_TEMP/cplus-ffi-test.o"
           ${AR:-ar} rcs "$RUNNER_TEMP/libcplus_ffi_test.a" "$RUNNER_TEMP/cplus-ffi-test.o"
+
+      - name: Build C+ program against C ABI library
+        shell: bash
+        run: |
           linked_binary="$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}"
           cargo run ${{ matrix.target_args }} -- build examples/ffi_linked.cp -o "$linked_binary" --link-search "$RUNNER_TEMP" --link-lib cplus_ffi_test
-          linked_output="$("$linked_binary")"
+
+      - name: Run C+ program against C ABI library
+        shell: bash
+        run: |
+          linked_output="$("$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}" | tr -d '\r')"
           printf '%s\n' "$linked_output"
           test "$linked_output" = "42"
+
+      - name: Emit and compile C backend against C ABI library
+        shell: bash
+        run: |
           generated_c="$RUNNER_TEMP/cph26ny-ffi-linked.c"
           c_binary="$RUNNER_TEMP/cph26ny-ffi-linked-c${{ matrix.suffix }}"
           cargo run ${{ matrix.target_args }} -- emit-c examples/ffi_linked.cp -o "$generated_c"
@@ -127,7 +145,13 @@ jobs:
           else
             cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -L "$RUNNER_TEMP" -lcplus_ffi_test -pthread -o "$c_binary"
           fi
-          test "$("$c_binary")" = "42"
+
+      - name: Run C backend against C ABI library
+        shell: bash
+        run: |
+          output="$("$RUNNER_TEMP/cph26ny-ffi-linked-c${{ matrix.suffix }}" | tr -d '\r')"
+          printf '%s\n' "$output"
+          test "$output" = "42"
 
       - name: Smoke-test native and C fallback compilers
         shell: bash
