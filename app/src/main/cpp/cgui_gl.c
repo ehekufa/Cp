@@ -664,7 +664,7 @@ static void render_snake(float width, float height, float scale) {
     const float board_x = (logical_width - board_width) * 0.5f;
     float board_y = top + (available_height - board_height) * 0.5f;
     if (board_y < 138.0f) board_y = 138.0f;
-    rounded_rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, 22.0f * scale, surface_container_high);
+    rounded_rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, 22.0f * scale, surface_high);
     for (int col = 1; col < SNAKE_COLUMNS; ++col)
         rectangle((board_x + col * cell) * scale, board_y * scale, 0.7f * scale, board_height * scale, 0xffe1dae5);
     for (int row = 1; row < SNAKE_ROWS; ++row)
