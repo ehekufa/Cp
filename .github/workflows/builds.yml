@@ -187,7 +187,13 @@ jobs:
       - name: Test C+ frontend and public C ABI header
         shell: bash
         run: |
-          cargo test ${{ matrix.target_args }}
+          if ! cargo test ${{ matrix.target_args }} > "$RUNNER_TEMP/cargo-test.log" 2>&1; then
+            cat "$RUNNER_TEMP/cargo-test.log"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/cargo-test.log")"
+            echo "::error title=C+ test output (base64)::${detail}"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/cargo-test.log"
           ${CC:-cc} -std=c11 -I include -fsyntax-only tests/cplus_abi_header.c
 
       - name: Build compiler release binary
