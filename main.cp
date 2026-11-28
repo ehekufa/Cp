@@ -1,5 +1,5 @@
+// Каталог C+ приложений. Каждый пункт ведёт к отдельной программе в test/.
 fn main() {
-    print("Привет из main.cp!");
-    let answer = 40 + 2;
-    print(answer);
+    game("Змейка · демо поля", "test/snake.cp");
+    game("Снежная задачка", "test/quiz.cp");
 }

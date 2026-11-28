@@ -137,6 +137,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         ++line_number;
         if (line.empty()) continue;
         const auto fields = split(line, '\t');
+        if (fields[0] == "GAME" && fields.size() == 3) continue;
         if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END")
             throw Unsupported("в программе есть spawn-задачи — переключаюсь на C backend");
         if (fields[0] == "RETURN" && fields.size() == 1) {
@@ -205,6 +206,7 @@ int main(int argc, char** argv) {
             ++line_number;
             if (line.empty()) continue;
             const auto fields = split(line, '\t');
+            if (fields[0] == "GAME" && fields.size() == 3) continue;
             if (fields[0] == "TASK_BEGIN" && fields.size() == 2) {
                 if (active_task != -1 || fields[1] != std::to_string(task_bodies.size())) throw std::runtime_error("неверный TASK_BEGIN в IR");
                 active_task = static_cast<int>(task_bodies.size());

@@ -74,9 +74,21 @@ jobs:
           cmake --build build/test --parallel
           ctest --test-dir build/test --output-on-failure
 
-      - name: Test C+ frontend
+      - name: Test C+ frontend and public C ABI header
         shell: bash
-        run: cargo test ${{ matrix.target_args }}
+        run: |
+          cargo test ${{ matrix.target_args }}
+          ${CC:-cc} -std=c11 -I include -fsyntax-only tests/cplus_abi_header.c
+
+      - name: Smoke-test interpreter control flow
+        shell: bash
+        run: |
+          loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"
+          printf '%s\n' "$loop_log"
+          grep -q 'Старт!' <<< "$loop_log"
+          ffi_log="$(cargo run ${{ matrix.target_args }} -- run examples/ffi_strlen.cp 2>&1)"
+          printf '%s\n' "$ffi_log"
+          grep -q '^6$' <<< "$ffi_log"
 
       - name: Smoke-test native and C fallback compilers
         shell: bash
@@ -98,10 +110,10 @@ jobs:
           "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}"
           run_log="$(cargo run ${{ matrix.target_args }} -- run test/ 2>&1)"
           printf '%s\n' "$run_log"
-          grep -q 'main.cp' <<< "$run_log"
+          grep -q 'snake.cp' <<< "$run_log"
           default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
           printf '%s\n' "$default_log"
-          grep -q 'main.cp!' <<< "$default_log"
+          grep -q 'MINI DEMO' <<< "$default_log"
 
       - name: Build compiler release binary
         shell: bash
