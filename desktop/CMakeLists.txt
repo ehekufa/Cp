@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.22)
+project(CplusRaylibHost LANGUAGES C)
+
+set(BUILD_EXAMPLES OFF CACHE BOOL "Do not build upstream Raylib examples" FORCE)
+set(BUILD_GAMES OFF CACHE BOOL "Do not build upstream Raylib games" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build Raylib statically" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../third_party/raylib" "${CMAKE_CURRENT_BINARY_DIR}/raylib")
+
+set(CPLUS_LIBRARY "" CACHE FILEPATH "Path to the C+ cdylib produced by cargo build --lib")
+if(NOT CPLUS_LIBRARY)
+    message(FATAL_ERROR "Pass -DCPLUS_LIBRARY=/path/to/libcplus.so (or platform equivalent); build it with cargo build --lib first")
+endif()
+add_executable(cplus-raylib raylib_host.c)
+target_include_directories(cplus-raylib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+target_link_libraries(cplus-raylib PRIVATE raylib "${CPLUS_LIBRARY}")
+if(UNIX AND NOT APPLE)
+    target_link_libraries(cplus-raylib PRIVATE m dl pthread)
+    set_target_properties(cplus-raylib PROPERTIES BUILD_RPATH "$ORIGIN")
+elseif(APPLE)
+    set_target_properties(cplus-raylib PROPERTIES BUILD_RPATH "@loader_path")
+endif()
+add_custom_command(TARGET cplus-raylib POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CPLUS_LIBRARY}" "$<TARGET_FILE_DIR:cplus-raylib>"
+    COMMENT "Copying the C+ runtime beside the Raylib host")
+install(TARGETS cplus-raylib RUNTIME DESTINATION bin)

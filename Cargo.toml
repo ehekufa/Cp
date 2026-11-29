@@ -1,0 +1,19 @@
+[package]
+name = "cplus"
+version = "0.1.0"
+edition = "2021"
+description = "A small open-source compiler prototype for the C+ language"
+license = "MIT"
+
+[lib]
+name = "cplus"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cp"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
