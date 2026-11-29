@@ -292,6 +292,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
         if (fields[0] == "GAME" && fields.size() == 3) continue;
+        if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn-задачи переключают сборку на C backend");
         if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) { scopes.emplace_back(); continue; }
@@ -383,6 +384,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
         if (fields[0] == "GAME" && fields.size() == 3) continue;
+        if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" && fields.size() == 2) {
             if (active_task != -1 || fields[1] != std::to_string(task_bodies.size())) throw std::runtime_error("неверный TASK_BEGIN в IR");
