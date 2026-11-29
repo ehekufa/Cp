@@ -20,3 +20,7 @@ It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI libr
 
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/Cplang/releases)
+
+## 🤖 Development Note
+This project was built using an AI-assisted workflow. I designed the language architecture, runtime integration (Raylib, Box2D/Box3D, Android OpenGL ES), and overall direction, using LLMs as a coding partner to accelerate implementation and prototyping. Feedback, bug reports, and PRs are very welcome!
+
