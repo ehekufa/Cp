@@ -1,4 +1,4 @@
-ы́<img width="100" height="100" alt="1000037472" src="https://github.com/user-attachments/assets/b74d1f1d-fbc5-48bf-acaa-ab0110084c1e" /
+<img width="100" height="100" alt="1000037472" src="https://github.com/user-attachments/assets/b74d1f1d-fbc5-48bf-acaa-ab0110084c1e" /
 
 # C+ (cplang) 1.0.0 — CpH26NY New Year Edition
 
