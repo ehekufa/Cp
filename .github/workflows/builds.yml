@@ -104,8 +104,9 @@ jobs:
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
           expected="$(printf '3\nmiddle\n1\ntrue\n6')"
-          if ! interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>&1)"; then
-            printf '%s' "$interpreter" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
+          if ! interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>"$RUNNER_TEMP/parity-interpreter.stderr")"; then
+            cat "$RUNNER_TEMP/parity-interpreter.stderr" >&2
+            printf '%s\n' "$interpreter" "$(<"$RUNNER_TEMP/parity-interpreter.stderr")" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
             echo "::error title=Interpreter parity execution failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
             exit 1
           fi
