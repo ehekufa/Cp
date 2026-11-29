@@ -555,7 +555,7 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     let mut inline_counter = 0usize;
     main_lines = expand_function_calls(&main_lines, &functions, &function_params, &mut Vec::new(), &mut inline_counter)?;
     let global_names: Vec<String> = global_lines.iter().filter_map(|line| {
-        line.split('	').nth(1).map(str::to_owned)
+        line.split('\t').nth(1).map(str::to_owned)
     }).collect();
     let mut executable_lines: Vec<String> = global_lines.into_iter().map(|line| line.replacen("GLOBAL_", "PERSIST_", 1)).collect();
     executable_lines.extend(main_lines);
