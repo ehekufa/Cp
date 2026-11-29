@@ -13,8 +13,6 @@ void cgui_gl_scroll(float delta_pixels, int width, int height);
 void cgui_gl_set_filter(int filter);
 void cgui_gl_toggle_theme(void);
 void cgui_gl_set_game_mode(int enabled);
-void cgui_gl_set_snake_settings(int grid_size, int button_roundness);
-void cgui_gl_get_snake_settings(int settings[2]);
 void cgui_gl_set_new_year(const int settings[14]);
 int cgui_gl_game_touch(int action, float x, float y, int width, int height);
 void cgui_gl_clear_images(void);

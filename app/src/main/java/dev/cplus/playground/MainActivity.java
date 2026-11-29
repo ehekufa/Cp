@@ -46,8 +46,6 @@ public final class MainActivity extends Activity {
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         surface = new NativeSurface();
         setContentView(surface);
-        android.content.SharedPreferences settings = getSharedPreferences("snake_settings", MODE_PRIVATE);
-        GlBridge.nativeSetSnakeSettings(settings.getInt("grid_size", 18), settings.getInt("button_roundness", 50));
         launchSnakeAtStartup();
     }
 
@@ -393,16 +391,7 @@ public final class MainActivity extends Activity {
                 touchStartY = event.getY();
             }
             if (snakeMode) {
-                int touchResult = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
-                if (touchResult == 2) {
-                    int[] settings = GlBridge.nativeGetSnakeSettings();
-                    if (settings != null && settings.length >= 2) {
-                        getSharedPreferences("snake_settings", MODE_PRIVATE).edit()
-                                .putInt("grid_size", settings[0])
-                                .putInt("button_roundness", settings[1])
-                                .apply();
-                    }
-                }
+                GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
                 requestRender();
                 return true;
             }
