@@ -1,4 +1,4 @@
-![1000037472](https://github.com/user-attachments/assets/0d1b7da9-ba92-4245-9bac-15d3837f0537)
+<p align="center"><img src="Icon.png" alt="Ran" width="180" /></p>
 
 # Ran (ranlang) 1.0.0 — RnH26NY New Year Edition
 
