@@ -9,6 +9,12 @@
 ## Язык
 Русский | [English](README.md)
 
+## 3D-демо
+
+<p align="center">
+  <img src="assets/demo/cube_demo.gif" alt="Ran 3D Cube Demo" width="560" />
+</p>
+
 ## Как собрать
 
 ```sh
