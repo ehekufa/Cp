@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#17121d"><title>C+ Pixel Studio</title>
+<meta name="theme-color" content="#17121d"><title>Ran Pixel Studio</title>
 <style>
 :root{color-scheme:dark;--bg:#17121d;--panel:#241d2b;--line:#413747;--ink:#f4edf7;--muted:#b9aebe;--accent:#c9a7ff;--accent2:#eadcff;--danger:#ffb4ab}
 @media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#f6f1f8;--panel:#fffaff;--line:#ddd3e2;--ink:#241d28;--muted:#625966;--accent:#7550a8;--accent2:#4a3761;--danger:#b3261e}.top{background:#f6f1f8f2}.field input,.field select{background:#fffaff;color:#241d28}.canvas-wrap{background-color:#eee8f1;background-image:linear-gradient(45deg,#e1d9e7 25%,transparent 25%),linear-gradient(-45deg,#e1d9e7 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e1d9e7 75%),linear-gradient(-45deg,transparent 75%,#e1d9e7 75%)}button{background:#eee7f2;color:#241d28}.output textarea{background:#fffaff;color:#241d28}}
@@ -11,7 +11,7 @@
 </style>
 </head>
 <body>
-<header class="top"><h1>🎨 C+ Pixel Studio <span class="badge">offline</span></h1><p>Нарисуй пиксель-арт или загрузи картинку — получи компактный код C+.</p></header>
+<header class="top"><h1>🎨 Ran Pixel Studio <span class="badge">offline</span></h1><p>Нарисуй пиксель-арт или загрузи картинку — получи компактный код Ran.</p></header>
 <main class="layout">
 <section class="panel">
   <h2 class="section-title">Холст</h2>
@@ -36,9 +36,9 @@
   <p class="hint">Касайся и веди пальцем или мышью, чтобы рисовать. При импорте исходная картинка уменьшается до размера сетки, затем цвета сводятся к выбранной палитре.</p>
 </section>
 <section class="panel">
-  <h2 class="section-title">Код C+</h2>
-  <div class="toolbar"><button class="primary" id="generate">Обновить код</button><button id="check">Проверить C+</button><button id="copy">Копировать</button><button id="download">Скачать .cp</button></div>
-  <textarea id="code" spellcheck="false" aria-label="Сгенерированный C+ код"></textarea>
+  <h2 class="section-title">Код Ran</h2>
+  <div class="toolbar"><button class="primary" id="generate">Обновить код</button><button id="check">Проверить Ran</button><button id="copy">Копировать</button><button id="download">Скачать .rn</button></div>
+  <textarea id="code" spellcheck="false" aria-label="Сгенерированный Ran код"></textarea>
   <div class="status" id="status" role="status"></div>
   <p class="hint">Код объединяет соседние одинаковые пиксели в прямоугольники и вызывает <code>pixel_rect(x, y, width, height, 0xRRGGBB)</code>. Скачанный файл — самостоятельная программа с <code>main</code>; при вставке в существующий проект перенеси функцию и вызови её из своего <code>main</code>. Координаты и размеры задаются в dp.</p>
 </section>
@@ -125,18 +125,18 @@
     const rects=rectangles(),area=Array.from(pixels).filter(Boolean).length;
     if(rects.length>8192){$('code').value='';$('status').textContent=`Слишком много деталей (${rects.length} блоков). Уменьши сетку или палитру.`;return}
     const lines=rects.map(r=>`    pixel_rect(${r.x*cell}, ${r.y*cell}, ${r.w*cell}, ${r.h*cell}, 0x${(r.color-1).toString(16).padStart(6,'0')});`);
-    $('code').value=`// Сгенерировано C+ Pixel Studio — ${width}×${height}, ${area} непрозрачных пикселей\nfn draw_pixel_art() {\n${lines.join('\n')}\n}\n\nfn main() {\n    draw_pixel_art();\n}\n`;
+    $('code').value=`// Сгенерировано Ran Pixel Studio — ${width}×${height}, ${area} непрозрачных пикселей\nfn draw_pixel_art() {\n${lines.join('\n')}\n}\n\nfn main() {\n    draw_pixel_art();\n}\n`;
     $('status').textContent=`${area} пикселей → ${rects.length} цветных прямоугольников · ${new TextEncoder().encode($('code').value).length.toLocaleString()} байт кода.`;
   }
   $('generate').onclick=generate;
   $('check').onclick=()=>{
     generate();
-    if(!window.PixelStudioBridge){$('status').textContent='Проверка C+ доступна внутри приложения; код сформирован локально.';return}
-    $('check').disabled=true;$('status').textContent='Проверяем код встроенным C+ runtime…';
+    if(!window.PixelStudioBridge){$('status').textContent='Проверка Ran доступна внутри приложения; код сформирован локально.';return}
+    $('check').disabled=true;$('status').textContent='Проверяем код встроенным Ran runtime…';
     setTimeout(()=>{try{const result=window.PixelStudioBridge.checkCode($('code').value);$('status').textContent=result;if(result.startsWith('ERROR:'))$('status').style.color='var(--danger)';else $('status').style.color='var(--accent2)'}catch(error){$('status').textContent='Ошибка проверки: '+error.message;$('status').style.color='var(--danger)'}finally{$('check').disabled=false}},20);
   };
   $('copy').onclick=async()=>{try{if(window.PixelStudioBridge){window.PixelStudioBridge.copyCode($('code').value);$('status').textContent='Код скопирован в буфер обмена.'}else{await navigator.clipboard.writeText($('code').value);$('status').textContent='Код скопирован.'}}catch(e){$('code').select();document.execCommand('copy');$('status').textContent='Код скопирован.'}};
-  $('download').onclick=()=>{if(window.PixelStudioBridge){window.PixelStudioBridge.saveCode($('code').value);return}const blob=new Blob([$('code').value],{type:'text/plain;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='pixel_art.cp';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+  $('download').onclick=()=>{if(window.PixelStudioBridge){window.PixelStudioBridge.saveCode($('code').value);return}const blob=new Blob([$('code').value],{type:'text/plain;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='pixel_art.rn';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
   draw();generate();
 })();
 </script>

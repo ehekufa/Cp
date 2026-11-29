@@ -6,13 +6,13 @@ use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
-    eprintln!("C+ compiler v{}\n\nUsage:\n  cp --version               показать версию компилятора\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  запустить interpreter; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]", env!("CARGO_PKG_VERSION"));
+    eprintln!("Ran compiler v{}\n\nUsage:\n  rn --version               показать версию компилятора\n  rn                         интерактивно запустить main.rn или указанный файл\n  rn run [file.rn|project/]  запустить interpreter; в папке ищется main.rn\n  rn check <file.rn>\n  rn emit-c <file.rn> [-o output.c]\n  rn build <file.rn> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]", env!("CARGO_PKG_VERSION"));
 }
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let backend_source = root.join("backend").join("main.cpp");
     let backend_suffix = if cfg!(windows) { ".exe" } else { "" };
-    let backend_binary = env::temp_dir().join(format!("cplus-backend-{}{backend_suffix}", std::process::id()));
+    let backend_binary = env::temp_dir().join(format!("ran-backend-{}{backend_suffix}", std::process::id()));
     let cxx = env::var("CXX").unwrap_or_else(|_| "c++".into());
     let status = Command::new(cxx).arg("-std=c++17").arg("-O2").arg(&backend_source).arg("-o").arg(&backend_binary)
         .status().map_err(|error| format!("не удалось запустить C++-компилятор: {error}"))?;
@@ -28,7 +28,7 @@ fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<()
     let runtime = root.join("runtime");
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut command = Command::new(compiler);
-    command.arg(c_path).arg(runtime.join("cplus_runtime.c"))
+    command.arg(c_path).arg(runtime.join("ran_runtime.c"))
         .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2");
     if !cfg!(windows) { command.arg("-pthread").arg("-lm"); }
     if cfg!(any(target_os = "linux", target_os = "android")) { command.arg("-ldl"); }
@@ -42,7 +42,7 @@ fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]
     let runtime = root.join("runtime");
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut command = Command::new(compiler);
-    command.arg(assembly_path).arg(runtime.join("cplus_runtime.c"))
+    command.arg(assembly_path).arg(runtime.join("ran_runtime.c"))
         .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread");
     for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
@@ -51,7 +51,7 @@ fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]
 }
 fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), String> {
     use std::io::{self, Write};
-    println!("Приложения из main.cp:");
+    println!("Приложения из main.rn:");
     for (index, (title, path)) in entries.iter().enumerate() {
         println!("  {}. {}  ({path})", index + 1, title);
     }
@@ -99,7 +99,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
         } else if let Some(scene_fields) = content.strip_prefix("\x1eSCENE3D\t") {
             let fields: Vec<&str> = scene_fields.split('\t').collect();
             if fields.len() != 3 { return Err("поврежденная команда scene3d в runtime".into()); }
-            output.push_str(&format!("[3D-СЦЕНА] объём {}×{}×{} (визуализация: cplus-raylib)\n", fields[0], fields[1], fields[2]));
+            output.push_str(&format!("[3D-СЦЕНА] объём {}×{}×{} (визуализация: ran-raylib)\n", fields[0], fields[1], fields[2]));
         } else if let Some(box_fields) = content.strip_prefix("\x1eBOX3D\t") {
             let fields: Vec<&str> = box_fields.split('\t').collect();
             if fields.len() != 7 { return Err("поврежденная команда box3d в runtime".into()); }
@@ -124,7 +124,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
 }
 
 fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String]) -> Result<(), String> {
-    let input = if input.is_dir() { input.join("main.cp") } else { input.to_path_buf() };
+    let input = if input.is_dir() { input.join("main.rn") } else { input.to_path_buf() };
     let source = load_project_source(&input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
     if command == "check" { println!("{}: OK", input.display()); return Ok(()); }
@@ -141,7 +141,7 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
 
     let temp = env::temp_dir();
     let suffix = std::process::id();
-    let ir_path = temp.join(format!("cplus-{suffix}.ir"));
+    let ir_path = temp.join(format!("ran-{suffix}.ir"));
     fs::write(&ir_path, ir).map_err(|error| format!("не удалось записать IR: {error}"))?;
     if command == "emit-c" {
         let generated_c = output.unwrap_or_else(|| input.with_extension("c"));
@@ -153,7 +153,7 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
     }
 
     let binary = output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }));
-    let assembly = temp.join(format!("cplus-{suffix}.s"));
+    let assembly = temp.join(format!("ran-{suffix}.s"));
     let native = run_backend("--singularity", &ir_path, &assembly)
         .and_then(|()| build_assembly(&assembly, &binary, link_args));
     let _ = fs::remove_file(&assembly);
@@ -164,7 +164,7 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
     }
 
     eprintln!("Singularity backend не сработал ({}); переключаюсь на C backend.", native.unwrap_err());
-    let generated_c = temp.join(format!("cplus-{suffix}.c"));
+    let generated_c = temp.join(format!("ran-{suffix}.c"));
     let fallback = run_backend("--c", &ir_path, &generated_c)
         .and_then(|()| build_c(&generated_c, &binary, link_args));
     let _ = fs::remove_file(&ir_path);
@@ -176,22 +176,22 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
 
 fn prompt_source_path() -> Result<PathBuf, String> {
     use std::io::{self, Write};
-    eprint!("Какой файл C+ запустить? [main.cp]: ");
+    eprint!("Какой файл Ran запустить? [main.rn]: ");
     io::stderr().flush().map_err(|error| format!("ошибка вывода приглашения: {error}"))?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer).map_err(|error| format!("не удалось прочитать имя файла: {error}"))?;
     let answer = answer.trim();
-    Ok(if answer.is_empty() { PathBuf::from("main.cp") } else { PathBuf::from(answer) })
+    Ok(if answer.is_empty() { PathBuf::from("main.rn") } else { PathBuf::from(answer) })
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V" | "version") {
-        println!("C+ {}", env!("CARGO_PKG_VERSION"));
+        println!("Ran {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args.len() == 1 {
-        println!("C+ · запуск программы");
+        println!("Ran · запуск программы");
         let input = match prompt_source_path() {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
@@ -269,9 +269,9 @@ mod tests {
     }
     #[test]
     fn encodes_utf8_strings_for_cpp_backend() {
-        let ir = compile("fn main() { print(\"Привет\\nC+\"); }").unwrap();
+        let ir = compile("fn main() { print(\"Привет\\nRan\"); }").unwrap();
         assert!(ir.contains("PRINT_S\tS"));
-        assert!(ir.contains("0a432b"));
+        assert!(ir.contains("0a52616e"));
     }
     #[test]
     fn rejects_unknown_variables() {
@@ -292,19 +292,19 @@ mod tests {
     #[test]
     fn interpreter_calls_c_ffi_for_integer_and_string_arguments() {
         let source = r#"unsafe extern "C" { fn strlen(value: *const u8) -> i64; fn llabs(value: i64) -> i64; }
-fn main() { let length = unsafe { strlen("C+ FFI") }; let magnitude = unsafe { llabs(-17) }; print(length + magnitude); }"#;
-        assert_eq!(run_source(source).unwrap(), "23\n");
+fn main() { let length = unsafe { strlen("Ran FFI") }; let magnitude = unsafe { llabs(-17) }; print(length + magnitude); }"#;
+        assert_eq!(run_source(source).unwrap(), "24\n");
     }
     #[test]
     fn encodes_dynamic_ffi_library_metadata_in_ir() {
-        let ir = compile(r#"unsafe extern "C" from "./libexample.so" { fn cplus_example(value: i64) -> i64; }
-fn main() { print(unsafe { cplus_example(17) }); }"#).unwrap();
-        assert!(ir.contains("FFI_DECL\tcplus_example\ti64\t2e2f6c69626578616d706c652e736f\n"));
+        let ir = compile(r#"unsafe extern "C" from "./libexample.so" { fn ran_example(value: i64) -> i64; }
+fn main() { print(unsafe { ran_example(17) }); }"#).unwrap();
+        assert!(ir.contains("FFI_DECL\tran_example\ti64\t2e2f6c69626578616d706c652e736f\n"));
     }
     #[test]
     fn reports_missing_ffi_symbols_at_runtime() {
-        let source = r#"unsafe extern "C" { fn cplus_symbol_that_does_not_exist_9f7a() -> i64; }
-fn main() { print(unsafe { cplus_symbol_that_does_not_exist_9f7a() }); }"#;
+        let source = r#"unsafe extern "C" { fn ran_symbol_that_does_not_exist_9f7a() -> i64; }
+fn main() { print(unsafe { ran_symbol_that_does_not_exist_9f7a() }); }"#;
         assert!(run_source(source).unwrap_err().contains("не удалось найти C ABI symbol"));
     }
     #[test]
@@ -320,16 +320,16 @@ fn main() { print(strlen("bad")); }"#;
         assert!(compile(source).unwrap_err().contains("требует блока unsafe"));
     }
     #[test]
-    fn compiles_game_menu_entries_for_main_cp() {
-        let source = r#"fn main() { game("Змейка", "test/snake.cp"); game("Викторина", "test/quiz.cp"); }"#;
+    fn compiles_game_menu_entries_for_main_rn() {
+        let source = r#"fn main() { game("Змейка", "test/snake.rn"); game("Викторина", "test/quiz.rn"); }"#;
         let entries = game_entries(&compile(source).unwrap()).unwrap();
-        assert_eq!(entries, vec![("Змейка".into(), "test/snake.cp".into()), ("Викторина".into(), "test/quiz.cp".into())]);
-        assert!(list_games(source).unwrap().contains("746573742f736e616b652e6370"));
+        assert_eq!(entries, vec![("Змейка".into(), "test/snake.rn".into()), ("Викторина".into(), "test/quiz.rn".into())]);
+        assert!(list_games(source).unwrap().contains("746573742f736e616b652e726e"));
     }
     #[test]
     fn rejects_game_paths_outside_the_project() {
-        let error = compile(r#"fn main() { game("bad", "../outside.cp"); }"#).unwrap_err();
-        assert!(error.contains("относительным .cp файлом"));
+        let error = compile(r#"fn main() { game("bad", "../outside.rn"); }"#).unwrap_err();
+        assert!(error.contains("относительным .rn файлом"));
     }
     #[test]
     fn interpreter_runs_mutable_state_and_while_loops() {

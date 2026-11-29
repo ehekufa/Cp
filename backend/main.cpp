@@ -119,7 +119,7 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
         } else if (token.size() == 17 && token[0] == 'D') {
             for (std::size_t i = 1; i < token.size(); ++i)
                 if (!std::isxdigit(static_cast<unsigned char>(token[i]))) throw std::runtime_error("неверный f64 в IR: " + token);
-            values.push_back({"cplus_f64_from_bits(UINT64_C(0x" + token.substr(1) + "))", Type::F64});
+            values.push_back({"ran_f64_from_bits(UINT64_C(0x" + token.substr(1) + "))", Type::F64});
         } else if (token.size() > 1 && token[0] == 'A' && std::all_of(token.begin() + 1, token.end(), [](unsigned char ch) { return std::isdigit(ch); })) {
             std::size_t used = 0;
             const auto count = std::stoull(token.substr(1), &used);
@@ -127,10 +127,10 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
             std::vector<Value> items(count);
             for (std::size_t i = static_cast<std::size_t>(count); i > 0; --i) {
                 items[i - 1] = pop_value(values, "литерал массива");
-                if (items[i - 1].type != Type::Integer) throw std::runtime_error("массивы C+ содержат только целые числа");
+                if (items[i - 1].type != Type::Integer) throw std::runtime_error("массивы Ran содержат только целые числа");
             }
             std::ostringstream literal;
-            literal << "cp_array_literal(" << count << ", ";
+            literal << "rn_array_literal(" << count << ", ";
             if (count == 0) literal << "NULL";
             else {
                 literal << "(const int64_t[]){";
@@ -142,18 +142,18 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
         } else if (token == "ALLOC_ARRAY") {
             Value length = pop_value(values, "alloc_array");
             if (length.type != Type::Integer) throw std::runtime_error("alloc_array ожидает целую длину");
-            values.push_back({"cp_array_alloc(" + length.code + ")", Type::IntArray, true});
+            values.push_back({"rn_array_alloc(" + length.code + ")", Type::IntArray, true});
         } else if (token == "ARRAY_LEN") {
             Value array = pop_value(values, "array_len");
             if (array.type != Type::IntArray) throw std::runtime_error("array_len ожидает массив [i64]");
-            values.push_back({"cp_array_len(" + array.code + ")", Type::Integer});
+            values.push_back({"rn_array_len(" + array.code + ")", Type::Integer});
         } else if (token.size() > 2 && token.compare(0, 2, "IX") == 0) {
             Value index = pop_value(values, "индекс массива");
             const std::string name = token.substr(2);
             auto found = variables.find(name);
             if (index.type != Type::Integer || !identifier(name) || found == variables.end() || found->second != Type::IntArray)
                 throw std::runtime_error("неверное обращение к массиву в IR: " + token);
-            values.push_back({"cp_array_get(" + name + ", " + index.code + ")", Type::Integer});
+            values.push_back({"rn_array_get(" + name + ", " + index.code + ")", Type::Integer});
         } else if (token == "Btrue" || token == "Bfalse") {
             values.push_back({token == "Btrue" ? "true" : "false", Type::Boolean});
         } else if (!token.empty() && token[0] == 'S') {
@@ -183,10 +183,10 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
                 if (name == "sin" || name == "cos" || name == "sqrt") function_name = name;
                 else if (name == "abs_f64") function_name = "fabs";
                 else if (name == "atan2") function_name = "atan2";
-                else if (name == "rand") function_name = "cp_random_f64";
-                else if (name == "now_ms") function_name = "cp_now_ms";
-                else if (name == "elapsed_ms") function_name = "cp_elapsed_ms";
-                else function_name = "cp_delta_seconds";
+                else if (name == "rand") function_name = "rn_random_f64";
+                else if (name == "now_ms") function_name = "rn_now_ms";
+                else if (name == "elapsed_ms") function_name = "rn_elapsed_ms";
+                else function_name = "rn_delta_seconds";
                 std::ostringstream call;
                 call << function_name << '(';
                 for (std::size_t i = 0; i < count; ++i) { if (i) call << ", "; call << args[i].code; }
@@ -272,7 +272,7 @@ static Type assembly_expression(const std::string& postfix, const std::map<std::
             const std::string value = decode_hex(token.substr(1));
             const std::size_t index = strings.size();
             strings.push_back(value);
-            code << "    leaq .LCplus_" << index << "(%rip), %rax\n    pushq %rax\n";
+            code << "    leaq .LRan_" << index << "(%rip), %rax\n    pushq %rax\n";
             stack.push_back(Type::String);
         } else if (token.size() > 1 && token[0] == 'V') {
             auto found = variables.find(token.substr(1));
@@ -346,7 +346,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
     std::ifstream input(ir_path);
     if (!input) throw std::runtime_error("не удалось открыть IR-файл");
     std::string line;
-    if (!std::getline(input, line) || line != "CPLUS_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
+    if (!std::getline(input, line) || line != "RAN_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
     std::vector<std::string> lines;
     while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
     const FfiMap ffi = read_ffi_declarations(lines);
@@ -406,7 +406,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         } else if ((fields[0] == "PRINT_I" || fields[0] == "PRINT_S" || fields[0] == "PRINT_B") && fields.size() == 2) {
             const Type expected = fields[0] == "PRINT_I" ? Type::Integer : fields[0] == "PRINT_S" ? Type::String : Type::Boolean;
             if (assembly_expression(fields[1], variables, ffi, code, strings) != expected) throw std::runtime_error("тип print не соответствует значению");
-            code << "    popq %rdi\n    call " << (expected == Type::Integer ? "cp_print_i64" : expected == Type::String ? "cp_print_str" : "cp_print_bool") << "@PLT\n";
+            code << "    popq %rdi\n    call " << (expected == Type::Integer ? "rn_print_i64" : expected == Type::String ? "rn_print_str" : "rn_print_bool") << "@PLT\n";
         } else {
             throw std::runtime_error("неизвестная инструкция IR в строке " + std::to_string(line_number) + ": " + current);
         }
@@ -417,7 +417,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
     if (!output) throw std::runtime_error("не удалось создать assembly-файл");
     output << ".section .rodata\n";
     for (std::size_t i = 0; i < strings.size(); ++i) {
-        output << ".LCplus_" << i << ":\n    .byte ";
+        output << ".LRan_" << i << ":\n    .byte ";
         for (unsigned char byte : strings[i]) output << static_cast<unsigned int>(byte) << ',';
         output << "0\n";
     }
@@ -471,7 +471,7 @@ static std::vector<std::string> inline_c_function_calls(const std::vector<std::s
             return_set_opcode = return_opcode == "I" ? "SET_I" : return_opcode == "F" ? "SET_F" : return_opcode == "B" ? "SET_B" : return_opcode == "S" ? "SET_S" : "";
             if (let_opcode.empty()) throw std::runtime_error("неподдерживаемый тип результата функции " + function_name);
             std::string initial = return_opcode == "I" ? "N0" : return_opcode == "F" ? "D0000000000000000" : return_opcode == "B" ? "Bfalse" : "S";
-            do { return_slot = "__cplus_backend_ret_" + std::to_string(next_temp++); }
+            do { return_slot = "__ran_backend_ret_" + std::to_string(next_temp++); }
             while (reserved_names.count(return_slot));
             reserved_names.insert(return_slot);
             output.push_back(let_opcode + "\t" + return_slot + "\t" + initial);
@@ -498,7 +498,7 @@ static std::vector<std::string> inline_c_function_calls(const std::vector<std::s
                 param_type == "bool" ? "LET_B" : param_type == "str" ? "LET_S" : param_type == "i64[]" ? "LET_A" : "";
             if (let_opcode.empty()) throw Unsupported("неподдерживаемый тип параметра функции " + param_type);
             std::string arg_temp;
-            do { arg_temp = "__cplus_backend_arg_" + std::to_string(next_temp++); }
+            do { arg_temp = "__ran_backend_arg_" + std::to_string(next_temp++); }
             while (reserved_names.count(arg_temp));
             reserved_names.insert(arg_temp);
             output.push_back(let_opcode + "\t" + arg_temp + "\t" + args[i]);
@@ -606,7 +606,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
     std::ifstream input(ir_path);
     if (!input) throw std::runtime_error("не удалось открыть IR-файл");
     std::string line;
-    if (!std::getline(input, line) || line != "CPLUS_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
+    if (!std::getline(input, line) || line != "RAN_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
     std::vector<std::string> lines;
     while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
     const FfiMap ffi = read_ffi_declarations(lines);
@@ -615,7 +615,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
     std::size_t ffi_index = 0;
     for (const auto& [name, function] : ffi) {
         (void)function;
-        ffi_c_names.emplace(name, "cplus_ffi_" + std::to_string(ffi_index++));
+        ffi_c_names.emplace(name, "ran_ffi_" + std::to_string(ffi_index++));
     }
 
     std::map<std::string, Type> variables;
@@ -638,7 +638,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             if (active_task != -1 || fields[1] != std::to_string(task_bodies.size())) throw std::runtime_error("неверный TASK_BEGIN в IR");
             active_task = static_cast<int>(task_bodies.size());
             task_bodies.emplace_back();
-            main_body << "    if (cp_spawn(&cplus_task_" << active_task << ", cplus_worker_" << active_task << ") != 0) { cplus_exit_code = 1; goto cplus_join; }\n";
+            main_body << "    if (rn_spawn(&ran_task_" << active_task << ", ran_worker_" << active_task << ") != 0) { ran_exit_code = 1; goto ran_join; }\n";
             task_body.str(""); task_body.clear();
         } else if (fields[0] == "TASK_END" && fields.size() == 2) {
             if (active_task < 0 || fields[1] != std::to_string(active_task)) throw std::runtime_error("неверный TASK_END в IR");
@@ -657,7 +657,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             for (std::size_t scope = scopes.size(); scope-- > frame_depth + 1;)
                 for (const auto& name : scopes[scope].names)
                     if (hidden_names.insert(name).second && scopes[scope].declared_types.at(name) == Type::IntArray)
-                        main_body << "        cp_array_release(" << name << ");\n";
+                        main_body << "        rn_array_release(" << name << ");\n";
             main_body << "        goto " << fields[1] << ";\n";
         } else if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) {
             (active_task >= 0 ? task_body : main_body) << "    {\n";
@@ -666,7 +666,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             if (scopes.size() <= 1) throw std::runtime_error("SCOPE_END без SCOPE_BEGIN");
             std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(main_body);
             for (const auto& name : scopes.back().names)
-                if (scopes.back().declared_types.at(name) == Type::IntArray) destination << "        cp_array_release(" << name << ");\n";
+                if (scopes.back().declared_types.at(name) == Type::IntArray) destination << "        rn_array_release(" << name << ");\n";
             destination << "    }\n";
             for (const auto& name : scopes.back().names) {
                 const auto previous = scopes.back().previous.at(name);
@@ -690,7 +690,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             if (active_task >= 0) throw std::runtime_error("return внутри фоновой задачи запрещён");
             saw_return = true;
             if (task_bodies.empty()) main_body << "    return 0;\n";
-            else main_body << "    goto cplus_join;\n";
+            else main_body << "    goto ran_join;\n";
         } else if (fields[0] == "PARAM_A" && fields.size() == 3) {
             const std::string& name = fields[1];
             const auto& names_in_scope = scopes.back().names;
@@ -703,7 +703,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
             scopes.back().names.push_back(name);
             scopes.back().declared_types[name] = Type::IntArray;
             variables[name] = Type::IntArray;
-            main_body << "    cp_i64_array *" << name << " = NULL;\n    cp_array_assign(&" << name << ", " << value.code << ");\n";
+            main_body << "    rn_i64_array *" << name << " = NULL;\n    rn_array_assign(&" << name << ", " << value.code << ");\n";
         } else if ((fields[0] == "LET_I" || fields[0] == "LET_F" || fields[0] == "LET_S" || fields[0] == "LET_B" || fields[0] == "LET_A" ||
                     fields[0] == "GLOBAL_I" || fields[0] == "GLOBAL_F" || fields[0] == "GLOBAL_S" || fields[0] == "GLOBAL_B" || fields[0] == "GLOBAL_A") && fields.size() == 3) {
             if (active_task >= 0) throw std::runtime_error("локальные переменные в spawn пока запрещены");
@@ -721,9 +721,9 @@ static int compile_c(const char* ir_path, const char* output_path) {
             scopes.back().declared_types[name] = expected;
             variables[name] = expected;
             if (expected == Type::IntArray && !value.owns_array)
-                main_body << "    cp_i64_array *" << name << " = NULL;\n    cp_array_assign(&" << name << ", " << value.code << ");\n";
+                main_body << "    rn_i64_array *" << name << " = NULL;\n    rn_array_assign(&" << name << ", " << value.code << ");\n";
             else {
-                const char* c_type = expected == Type::Integer ? "int64_t " : expected == Type::F64 ? "double " : expected == Type::String ? "const char *" : expected == Type::IntArray ? "cp_i64_array *" : "bool ";
+                const char* c_type = expected == Type::Integer ? "int64_t " : expected == Type::F64 ? "double " : expected == Type::String ? "const char *" : expected == Type::IntArray ? "rn_i64_array *" : "bool ";
                 main_body << "    " << c_type << name << " = " << value.code << ";\n";
             }
         } else if ((fields[0] == "SET_I" || fields[0] == "SET_F" || fields[0] == "SET_S" || fields[0] == "SET_B" || fields[0] == "SET_A") && fields.size() == 3) {
@@ -734,10 +734,10 @@ static int compile_c(const char* ir_path, const char* output_path) {
             Value value = expression(fields[2], variables, ffi, ffi_c_names);
             if (found->second != expected || value.type != expected) throw std::runtime_error("тип присваивания не соответствует " + fields[1]);
             if (expected == Type::IntArray)
-                main_body << "    " << (value.owns_array ? "cp_array_take_assign(" : "cp_array_assign(") << "&" << fields[1] << ", " << value.code << ");\n";
+                main_body << "    " << (value.owns_array ? "rn_array_take_assign(" : "rn_array_assign(") << "&" << fields[1] << ", " << value.code << ");\n";
             else main_body << "    " << fields[1] << " = " << value.code << ";\n";
         } else if (fields[0] == "CALL_MISSING_RETURN" && fields.size() == 2) {
-            main_body << "    cp_missing_return(" << c_string(fields[1]) << ");\n";
+            main_body << "    rn_missing_return(" << c_string(fields[1]) << ");\n";
         } else if (fields[0] == "ARRAY_SET" && fields.size() == 4) {
             if (active_task >= 0) throw std::runtime_error("изменение массива в spawn пока запрещено");
             auto found = variables.find(fields[1]);
@@ -746,19 +746,19 @@ static int compile_c(const char* ir_path, const char* output_path) {
             Value index = expression(fields[2], variables, ffi, ffi_c_names);
             Value value = expression(fields[3], variables, ffi, ffi_c_names);
             if (index.type != Type::Integer || value.type != Type::Integer) throw std::runtime_error("ARRAY_SET требует целые индекс и значение");
-            main_body << "    cp_array_set(" << fields[1] << ", " << index.code << ", " << value.code << ");\n";
+            main_body << "    rn_array_set(" << fields[1] << ", " << index.code << ", " << value.code << ");\n";
         } else if (fields[0] == "FREE_ARRAY" && fields.size() == 2) {
             if (active_task >= 0) throw std::runtime_error("free в spawn пока запрещён");
             Value array = expression(fields[1], variables, ffi, ffi_c_names);
             if (array.type != Type::IntArray) throw std::runtime_error("FREE_ARRAY ожидает [i64]");
-            main_body << "    " << (array.owns_array ? "cp_array_free_owned(" : "cp_array_free(") << array.code << ");\n";
+            main_body << "    " << (array.owns_array ? "rn_array_free_owned(" : "rn_array_free(") << array.code << ");\n";
         } else if ((fields[0] == "PRINT_I" || fields[0] == "PRINT_F" || fields[0] == "PRINT_S" || fields[0] == "PRINT_B") && fields.size() == 2) {
             const Type expected = fields[0] == "PRINT_I" ? Type::Integer : fields[0] == "PRINT_F" ? Type::F64 : fields[0] == "PRINT_S" ? Type::String : Type::Boolean;
             const std::map<std::string, Type> no_captures;
             Value value = expression(fields[1], active_task >= 0 ? no_captures : variables, ffi, ffi_c_names);
             if (value.type != expected) throw std::runtime_error("тип print не соответствует значению");
             std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(main_body);
-            const char* print_fn = expected == Type::Integer ? "cp_print_i64(" : expected == Type::F64 ? "cp_print_f64(" : expected == Type::String ? "cp_print_str(" : "cp_print_bool(";
+            const char* print_fn = expected == Type::Integer ? "rn_print_i64(" : expected == Type::F64 ? "rn_print_f64(" : expected == Type::String ? "rn_print_str(" : "rn_print_bool(";
             destination << "    " << print_fn << value.code << ");\n";
         } else {
             throw std::runtime_error("неизвестная инструкция IR в строке " + std::to_string(line_number) + ": " + current);
@@ -771,8 +771,8 @@ static int compile_c(const char* ir_path, const char* output_path) {
 
     std::ofstream output(output_path);
     if (!output) throw std::runtime_error("не удалось создать C-файл");
-    output << "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <math.h>\n#include \"cplus_runtime.h\"\n\n"
-           << "static inline double cplus_f64_from_bits(uint64_t bits) { double value; memcpy(&value, &bits, sizeof(value)); return value; }\n\n";
+    output << "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <math.h>\n#include \"ran_runtime.h\"\n\n"
+           << "static inline double ran_f64_from_bits(uint64_t bits) { double value; memcpy(&value, &bits, sizeof(value)); return value; }\n\n";
     for (const auto& [name, function] : ffi) {
         const std::string& alias = ffi_c_names.at(name);
         if (function.library.empty()) {
@@ -789,37 +789,37 @@ static int compile_c(const char* ir_path, const char* output_path) {
         if (function.params.empty()) output << "void";
         for (std::size_t i = 0; i < function.params.size(); ++i) {
             if (i) output << ", ";
-            output << (function.params[i] == Type::Integer ? "int64_t" : "const char *") << " cplus_arg" << i;
+            output << (function.params[i] == Type::Integer ? "int64_t" : "const char *") << " ran_arg" << i;
         }
-        output << ") {\n    void *cplus_symbol = cp_ffi_resolve(" << c_string(function.library) << ", " << c_string(name) << ");\n"
-               << "    if (cplus_symbol == NULL) cp_ffi_abort();\n    typedef int64_t (*cplus_fn_type)(";
+        output << ") {\n    void *ran_symbol = rn_ffi_resolve(" << c_string(function.library) << ", " << c_string(name) << ");\n"
+               << "    if (ran_symbol == NULL) rn_ffi_abort();\n    typedef int64_t (*ran_fn_type)(";
         if (function.params.empty()) output << "void";
         for (std::size_t i = 0; i < function.params.size(); ++i) {
             if (i) output << ", ";
             output << (function.params[i] == Type::Integer ? "int64_t" : "const char *");
         }
-        output << ");\n    _Static_assert(sizeof(cplus_fn_type) == sizeof(cplus_symbol), \"C function/data pointer size mismatch\");\n"
-               << "    cplus_fn_type cplus_fn;\n    memcpy(&cplus_fn, &cplus_symbol, sizeof(cplus_fn));\n    return cplus_fn(";
+        output << ");\n    _Static_assert(sizeof(ran_fn_type) == sizeof(ran_symbol), \"C function/data pointer size mismatch\");\n"
+               << "    ran_fn_type ran_fn;\n    memcpy(&ran_fn, &ran_symbol, sizeof(ran_fn));\n    return ran_fn(";
         for (std::size_t i = 0; i < function.params.size(); ++i) {
             if (i) output << ", ";
-            output << "cplus_arg" << i;
+            output << "ran_arg" << i;
         }
         output << ");\n}\n";
     }
     if (!ffi.empty()) output << '\n';
     for (std::size_t i = 0; i < task_bodies.size(); ++i) {
-        output << "static void *cplus_worker_" << i << "(void *arg) {\n    (void)arg;\n";
+        output << "static void *ran_worker_" << i << "(void *arg) {\n    (void)arg;\n";
         output << task_bodies[i] << "    return NULL;\n}\n\n";
     }
     output << "int main(void) {\n";
-    for (std::size_t i = 0; i < task_bodies.size(); ++i) output << "    cp_task cplus_task_" << i << " = {0};\n";
-    if (!task_bodies.empty()) output << "    int cplus_exit_code = 0;\n";
+    for (std::size_t i = 0; i < task_bodies.size(); ++i) output << "    rn_task ran_task_" << i << " = {0};\n";
+    if (!task_bodies.empty()) output << "    int ran_exit_code = 0;\n";
     output << main_body.str();
     if (!task_bodies.empty()) {
-        output << "cplus_join: ;\n";
+        output << "ran_join: ;\n";
         for (std::size_t i = 0; i < task_bodies.size(); ++i)
-            output << "    if (cp_await(&cplus_task_" << i << ") != 0) cplus_exit_code = 1;\n";
-        output << "    return cplus_exit_code;\n";
+            output << "    if (rn_await(&ran_task_" << i << ") != 0) ran_exit_code = 1;\n";
+        output << "    return ran_exit_code;\n";
     } else if (!saw_return) {
         output << "    return 0;\n";
     }
@@ -830,7 +830,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
 
 int main(int argc, char** argv) {
     if (argc != 4) {
-        std::cerr << "Использование: cplus-backend --singularity <input.ir> <output.s> | --c <input.ir> <output.c>\n";
+        std::cerr << "Использование: ran-backend --singularity <input.ir> <output.s> | --c <input.ir> <output.c>\n";
         return 2;
     }
     const std::string mode = argv[1];

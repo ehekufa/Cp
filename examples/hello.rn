@@ -1,0 +1,5 @@
+fn main() {
+    let answer = 40 + 2;
+    print("Привет, Ran!");
+    print(answer);
+}

@@ -1,5 +1,5 @@
-#ifndef CPLUS_CGUI_GL_H
-#define CPLUS_CGUI_GL_H
+#ifndef RAN_CGUI_GL_H
+#define RAN_CGUI_GL_H
 
 #include <android/asset_manager.h>
 #include <stdint.h>
