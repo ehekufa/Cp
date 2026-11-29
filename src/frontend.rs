@@ -1423,11 +1423,13 @@ mod project_import_tests {
     }
 
     #[test]
-    fn capsule_shooter_example_compiles_and_emits_two_joysticks() {
+    fn mini_fps_example_compiles_with_camera_and_controls() {
         let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
-        assert!(output.contains("\u{1e}SCENE3D\t18\t2\t12\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t160\t600\t112\t6d6f7665\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t840\t600\t112\t61696d\n"));
+        assert!(output.contains("\u{1e}SCENE3D\t16\t5\t16\n"));
+        assert!(output.contains("\u{1e}CAMERA3D\t3\t2\t3\t0\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t150\t790\t112\t6d6f7665\n"));
+        assert!(output.contains("\u{1e}BUTTON\t6a756d70\t4a554d50\n"));
+        assert!(output.contains("\u{1e}BUTTON\t66697265\t46495245\n"));
     }
 
     #[test]
@@ -1448,16 +1450,6 @@ mod project_import_tests {
         assert!(output.contains("\x1eCAMERA3D\t3\t2\t5\t90\n"));
         let outside = run_source("fn main() { scene3d(4, 4, 4); camera3d(5, 2, 2, 0); }").unwrap_err();
         assert!(outside.contains("позиция должна находиться внутри сцены"));
-    }
-
-    #[test]
-    fn mini_fps_example_runs_with_scene_camera_and_controls() {
-        let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
-        assert!(output.contains("\x1eSCENE3D\t16\t5\t16\n"));
-        assert!(output.contains("\x1eCAMERA3D\t3\t2\t3\t0\n"));
-        assert!(output.contains("\x1eJOYSTICK\t150\t790\t112\t6d6f7665\n"));
-        assert!(output.contains("\x1eBUTTON\t6a756d70\t4a554d50\n"));
-        assert!(output.contains("\x1eBUTTON\t66697265\t46495245\n"));
     }
 
     #[test]
