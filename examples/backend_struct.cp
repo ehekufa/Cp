@@ -7,15 +7,14 @@ struct Point {
     visits: i64,
 };
 
-let mut point = Point {
-    x: 1.5,
-    y: -2.0,
-    label: "home",
-    active: true,
-    visits: 0,
-};
-
 fn main() {
+    let mut point = Point {
+        x: 1.5,
+        y: -2.0,
+        label: "home",
+        active: true,
+        visits: 0,
+    };
     point.x = point.x + 2.25;
     point.visits = point.visits + 1;
     print(point.x);
