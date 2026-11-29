@@ -12,15 +12,15 @@ fn into_c_string(value: String) -> *mut c_char {
         .into_raw()
 }
 
-/// Compile C+ source and execute it without a UI event.
+/// Compile Ran source and execute it without a UI event.
 #[no_mangle]
-pub unsafe extern "C" fn cplus_run_source(source: *const c_char) -> *mut c_char {
-    cplus_run_source_with_event(source, std::ptr::null())
+pub unsafe extern "C" fn ran_run_source(source: *const c_char) -> *mut c_char {
+    ran_run_source_with_event(source, std::ptr::null())
 }
 
-/// Compile and execute C+ source, passing the id of the clicked built-in UI button.
+/// Compile and execute Ran source, passing the id of the clicked built-in UI button.
 #[no_mangle]
-pub unsafe extern "C" fn cplus_run_source_with_event(source: *const c_char, event_id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn ran_run_source_with_event(source: *const c_char, event_id: *const c_char) -> *mut c_char {
     if source.is_null() {
         return into_c_string("Ошибка: пустой исходный код.".to_owned());
     }
@@ -39,14 +39,14 @@ pub unsafe extern "C" fn cplus_run_source_with_event(source: *const c_char, even
     }
 }
 
-/// Return main.cp's game menu as tab-separated hexadecimal UTF-8 fields.
+/// Return main.rn's game menu as tab-separated hexadecimal UTF-8 fields.
 #[no_mangle]
-pub unsafe extern "C" fn cplus_list_games(source: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn ran_list_games(source: *const c_char) -> *mut c_char {
     if source.is_null() {
-        return into_c_string("Ошибка: пустой main.cp.".to_owned());
+        return into_c_string("Ошибка: пустой main.rn.".to_owned());
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let source = CStr::from_ptr(source).to_str().map_err(|_| "Ошибка: main.cp должен быть UTF-8.".to_owned())?;
+        let source = CStr::from_ptr(source).to_str().map_err(|_| "Ошибка: main.rn должен быть UTF-8.".to_owned())?;
         compiler::list_games(source).map_err(|error| format!("Ошибка: {error}"))
     }));
     match result {
@@ -56,9 +56,9 @@ pub unsafe extern "C" fn cplus_list_games(source: *const c_char) -> *mut c_char 
     }
 }
 
-/// Release a string returned by `cplus_run_source` or `cplus_list_games`.
+/// Release a string returned by `ran_run_source` or `ran_list_games`.
 #[no_mangle]
-pub unsafe extern "C" fn cplus_free_string(value: *mut c_char) {
+pub unsafe extern "C" fn ran_free_string(value: *mut c_char) {
     if !value.is_null() {
         // The pointer is allocated by `into_c_string` in this same library.
         drop(CString::from_raw(value));
@@ -70,13 +70,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn c_abi_compiles_and_runs_cplus_source() {
+    fn c_abi_compiles_and_runs_ran_source() {
         let source = CString::new("fn main() { print(42); }").unwrap();
         unsafe {
-            let result = cplus_run_source(source.as_ptr());
+            let result = ran_run_source(source.as_ptr());
             assert!(!result.is_null());
             assert_eq!(CStr::from_ptr(result).to_str().unwrap(), "42\n");
-            cplus_free_string(result);
+            ran_free_string(result);
         }
     }
 
@@ -84,9 +84,9 @@ mod tests {
     fn c_abi_executes_mutable_loops_in_shared_runtime() {
         let source = CString::new("fn main() { let mut count = 2; while (count > 0) { print(count); count = count - 1; } }").unwrap();
         unsafe {
-            let result = cplus_run_source(source.as_ptr());
+            let result = ran_run_source(source.as_ptr());
             assert_eq!(CStr::from_ptr(result).to_str().unwrap(), "2\n1\n");
-            cplus_free_string(result);
+            ran_free_string(result);
         }
     }
 
@@ -94,20 +94,20 @@ mod tests {
     fn c_abi_executes_unsafe_system_ffi() {
         let source = CString::new(r#"unsafe extern "C" { fn strlen(value: *const u8) -> i64; } fn main() { print(unsafe { strlen("ffi") }); }"#).unwrap();
         unsafe {
-            let result = cplus_run_source(source.as_ptr());
+            let result = ran_run_source(source.as_ptr());
             assert_eq!(CStr::from_ptr(result).to_str().unwrap(), "3\n");
-            cplus_free_string(result);
+            ran_free_string(result);
         }
     }
 
     #[test]
-    fn c_abi_returns_menu_declared_by_main_cp() {
-        let source = CString::new(r#"fn main() { game("Змейка", "test/snake.cp"); }"#).unwrap();
+    fn c_abi_returns_menu_declared_by_main_rn() {
+        let source = CString::new(r#"fn main() { game("Змейка", "test/snake.rn"); }"#).unwrap();
         unsafe {
-            let result = cplus_list_games(source.as_ptr());
+            let result = ran_list_games(source.as_ptr());
             let menu = CStr::from_ptr(result).to_str().unwrap();
-            assert!(menu.contains("746573742f736e616b652e6370"));
-            cplus_free_string(result);
+            assert!(menu.contains("746573742f736e616b652e726e"));
+            ran_free_string(result);
         }
     }
 
@@ -116,11 +116,11 @@ mod tests {
         let source = r#"fn main() { Joystick(120, 240, 96, "move"); print(joystick_x("move")); print(joystick_y("move")); print(joystick_active("move")); }"#;
         let initial = compiler::run_source_with_event(source, None).unwrap();
         assert!(initial.contains("0\n0\nfalse\n"));
-        let moved = compiler::run_source_with_event(source, Some("__cplus_joy__:6d6f7665:75:-25:1")).unwrap();
+        let moved = compiler::run_source_with_event(source, Some("__ran_joy__:6d6f7665:75:-25:1")).unwrap();
         assert!(moved.contains("75\n-25\ntrue\n"));
-        let tick = compiler::run_source_with_event(source, Some("__cplus_tick")).unwrap();
+        let tick = compiler::run_source_with_event(source, Some("__ran_tick")).unwrap();
         assert!(tick.contains("75\n-25\ntrue\n"));
-        let released = compiler::run_source_with_event(source, Some("__cplus_joy__:6d6f7665:0:0:0")).unwrap();
+        let released = compiler::run_source_with_event(source, Some("__ran_joy__:6d6f7665:0:0:0")).unwrap();
         assert!(released.contains("0\n0\nfalse\n"));
     }
 
@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn mutable_cplus_game_state_survives_button_events_and_string_rows_render() {
+    fn mutable_ran_game_state_survives_button_events_and_string_rows_render() {
         let source = r#"let mut count = 0; fn main() { if (button("next", "Следующий ход")) { count = count + 1; } let row = "Шаг: " + "счётчик"; print(row); print(count); }"#;
         let first = compiler::run_source_with_event(source, None).unwrap();
         assert!(first.contains("Шаг: счётчик\n0\n"));
@@ -150,8 +150,8 @@ mod tests {
     }
 
     #[test]
-    fn snake_cp_runs_source_written_gameplay_and_persists_moves() {
-        let source = include_str!("../test/snake.cp");
+    fn snake_rn_runs_source_written_gameplay_and_persists_moves() {
+        let source = include_str!("../test/snake.rn");
         assert!(source.lines().filter(|line| !line.trim().is_empty() && !line.trim().starts_with("//")).count() >= 30);
         let first = compiler::run_source_with_event(source, None).unwrap();
         assert!(first.contains("Очки:\n0\n"));
@@ -175,13 +175,13 @@ mod tests {
 
     #[test]
     fn three_dimensional_snake_example_exposes_six_axis_controls_and_tick() {
-        let source = include_str!("../examples/snake_3d.cp");
+        let source = include_str!("../examples/snake_3d.rn");
         let first = compiler::run_source_with_event(source, None).unwrap();
         assert!(first.contains("\x1eSCENE3D\t8\t6\t8\n"));
         assert!(first.contains("\x1eBUTTON\t785f6d696e7573\t"));
         assert!(first.contains("\x1eBUTTON\t7a5f706c7573\t"));
         assert_eq!(first.matches("\x1eBOX3D\t").count(), 4);
-        let moved = compiler::run_source_with_event(source, Some("__cplus_tick")).unwrap();
+        let moved = compiler::run_source_with_event(source, Some("__ran_tick")).unwrap();
         assert_eq!(moved.matches("\x1eBOX3D\t").count(), 4);
         let turned = compiler::run_source_with_event(source, Some("y_plus")).unwrap();
         assert!(turned.contains("\x1eBOX3D\t4\t2\t3\t1\t1\t1\t8df5bb\n"));
@@ -211,9 +211,9 @@ mod tests {
     fn c_abi_returns_compiler_errors_as_text() {
         let source = CString::new("fn main() { print(missing); }").unwrap();
         unsafe {
-            let result = cplus_run_source(source.as_ptr());
+            let result = ran_run_source(source.as_ptr());
             assert!(CStr::from_ptr(result).to_str().unwrap().starts_with("Ошибка:"));
-            cplus_free_string(result);
+            ran_free_string(result);
         }
     }
 }

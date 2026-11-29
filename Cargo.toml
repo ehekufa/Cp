@@ -1,16 +1,16 @@
 [package]
-name = "cplus"
+name = "ran"
 version = "1.0.0"
 edition = "2021"
-description = "C+ 1.0 compiler and interpreter with deterministic hybrid array memory"
+description = "Ran 1.0 compiler and interpreter with deterministic hybrid array memory"
 license = "MIT"
 
 [lib]
-name = "cplus"
+name = "ran"
 crate-type = ["rlib", "cdylib"]
 
 [[bin]]
-name = "cp"
+name = "rn"
 path = "src/main.rs"
 
 [profile.release]

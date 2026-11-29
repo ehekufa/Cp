@@ -1,4 +1,4 @@
-//! Small, dependency-free JSON helpers used by the C+ interpreter standard library.
+//! Small, dependency-free JSON helpers used by the Ran interpreter standard library.
 
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {

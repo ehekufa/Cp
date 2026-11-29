@@ -320,7 +320,7 @@ int cgui_gl_surface_created(AAssetManager *assets) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jobject java_assets) {
+Java_dev_ran_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jobject java_assets) {
     (void)type;
     AAssetManager *assets = AAssetManager_fromJava(env, java_assets);
     if (cgui_gl_surface_created(assets) != 0)
@@ -424,7 +424,7 @@ void cgui_gl_set_new_year(const int settings[14]) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetScene3d(JNIEnv *env, jclass type, jint width, jint height, jint depth, jintArray boxes) {
+Java_dev_ran_playground_GlBridge_nativeSetScene3d(JNIEnv *env, jclass type, jint width, jint height, jint depth, jintArray boxes) {
     (void)type;
     if (width < 0 || height < 0 || depth < 0 || width > 32 || height > 32 || depth > 32) return;
     jsize length = boxes == NULL ? 0 : (*env)->GetArrayLength(env, boxes);
@@ -445,7 +445,7 @@ Java_dev_cplus_playground_GlBridge_nativeSetScene3d(JNIEnv *env, jclass type, ji
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetCamera3d(JNIEnv *env, jclass type, jint enabled, jint x, jint y, jint z, jint yaw) {
+Java_dev_ran_playground_GlBridge_nativeSetCamera3d(JNIEnv *env, jclass type, jint enabled, jint x, jint y, jint z, jint yaw) {
     (void)env; (void)type;
     pthread_mutex_lock(&state_mutex);
     const int next_enabled = enabled != 0 && scene3d_enabled;
@@ -457,7 +457,7 @@ Java_dev_cplus_playground_GlBridge_nativeSetCamera3d(JNIEnv *env, jclass type, j
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetNewYear(JNIEnv *env, jclass type, jintArray settings) {
+Java_dev_ran_playground_GlBridge_nativeSetNewYear(JNIEnv *env, jclass type, jintArray settings) {
     (void)type;
     if (settings == NULL || (*env)->GetArrayLength(env, settings) < 14) return;
     jint values[14];
@@ -530,13 +530,13 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetGameMode(JNIEnv *env, jclass type, jboolean enabled) {
+Java_dev_ran_playground_GlBridge_nativeSetGameMode(JNIEnv *env, jclass type, jboolean enabled) {
     (void)env; (void)type;
     cgui_gl_set_game_mode(enabled ? 1 : 0);
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_cplus_playground_GlBridge_nativeGameTouch(JNIEnv *env, jclass type, jint action, jfloat x, jfloat y, jint width, jint height) {
+Java_dev_ran_playground_GlBridge_nativeGameTouch(JNIEnv *env, jclass type, jint action, jfloat x, jfloat y, jint width, jint height) {
     (void)env; (void)type;
     return (jint)cgui_gl_game_touch(action, x, y, width, height);
 }
@@ -571,7 +571,7 @@ void cgui_gl_scroll(float delta_pixels, int width, int height) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeScroll(JNIEnv *env, jclass type, jfloat delta, jint width, jint height) {
+Java_dev_ran_playground_GlBridge_nativeScroll(JNIEnv *env, jclass type, jfloat delta, jint width, jint height) {
     (void)env; (void)type;
     cgui_gl_scroll(delta, width, height);
 }
@@ -597,31 +597,31 @@ void cgui_gl_set_safe_insets(int top_px, int bottom_px) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetFilter(JNIEnv *env, jclass type, jint filter) {
+Java_dev_ran_playground_GlBridge_nativeSetFilter(JNIEnv *env, jclass type, jint filter) {
     (void)env; (void)type;
     cgui_gl_set_filter((int)filter);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetSystemDarkTheme(JNIEnv *env, jclass type, jboolean dark) {
+Java_dev_ran_playground_GlBridge_nativeSetSystemDarkTheme(JNIEnv *env, jclass type, jboolean dark) {
     (void)env; (void)type;
     cgui_gl_set_system_dark_theme(dark ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetSafeInsets(JNIEnv *env, jclass type, jint top_px, jint bottom_px) {
+Java_dev_ran_playground_GlBridge_nativeSetSafeInsets(JNIEnv *env, jclass type, jint top_px, jint bottom_px) {
     (void)env; (void)type;
     cgui_gl_set_safe_insets((int)top_px, (int)bottom_px);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetTab(JNIEnv *env, jclass type, jint tab) {
+Java_dev_ran_playground_GlBridge_nativeSetTab(JNIEnv *env, jclass type, jint tab) {
     (void)env; (void)type;
     cgui_gl_set_tab((int)tab);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output, jint controls_mode) {
+Java_dev_ran_playground_GlBridge_nativeSetState(JNIEnv *env, jclass type, jstring titles, jstring output, jint controls_mode) {
     (void)type;
     char *title_text = copy_jstring(env, titles);
     char *output_text = copy_jstring(env, output);
@@ -821,7 +821,7 @@ static void render_scene3d_fps(float width, float height, float scale) {
     submit_scene3d_line(crosshair_x+2.0f*scale,crosshair_y,crosshair_x+7.0f*scale,crosshair_y,2.0f*scale,0xffe8f3ffu);
     submit_scene3d_line(crosshair_x,crosshair_y-7.0f*scale,crosshair_x,crosshair_y-2.0f*scale,2.0f*scale,0xffe8f3ffu);
     submit_scene3d_line(crosshair_x,crosshair_y+2.0f*scale,crosshair_x,crosshair_y+7.0f*scale,2.0f*scale,0xffe8f3ffu);
-    text_line("C+ MINI FPS", 14.0f*scale, 14.0f*scale, 13.0f*scale, width-28.0f*scale, 0xffdcecffu);
+    text_line("RAN MINI FPS", 14.0f*scale, 14.0f*scale, 13.0f*scale, width-28.0f*scale, 0xffdcecffu);
 }
 
 static void render_scene3d(float width, float height, float scale) {
@@ -908,13 +908,13 @@ int cgui_gl_set_image(int x, int y, int width, int height, int bitmap_width, int
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeClearImages(JNIEnv *env, jclass type) {
+Java_dev_ran_playground_GlBridge_nativeClearImages(JNIEnv *env, jclass type) {
     (void)env; (void)type;
     cgui_gl_clear_images();
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetImage(JNIEnv *env, jclass type, jint x, jint y, jint width, jint height,
+Java_dev_ran_playground_GlBridge_nativeSetImage(JNIEnv *env, jclass type, jint x, jint y, jint width, jint height,
                                                     jint bitmap_width, jint bitmap_height, jintArray pixels, jboolean nearest_filter) {
     (void)type;
     if (pixels == NULL || bitmap_width <= 0 || bitmap_height <= 0) return -1;
@@ -1652,7 +1652,7 @@ static void draw_mod_action(const char *label, float x, float y, float width, fl
     }
 }
 
-static void render_cplus_portrait(const char *titles, const char *output, float scale) {
+static void render_ran_portrait(const char *titles, const char *output, float scale) {
     const float width = (float)screen_width;
     const float height = (float)screen_height;
     const float pad = 16.0f * scale;
@@ -1677,7 +1677,7 @@ static void render_cplus_portrait(const char *titles, const char *output, float 
         if (visible_item_count > 0) {
             text_line("ВЫВОД ПРОГРАММЫ", pad, content_y, 10.0f * scale,
                       width - pad * 2.0f, 0xff625b71u);
-            const char *visible_output = output != NULL && *output != 0 ? output : "Каталог main.cp. Выбери программу.";
+            const char *visible_output = output != NULL && *output != 0 ? output : "Каталог main.rn. Выбери программу.";
             content_y += 18.0f * scale;
             const float output_height = draw_output_card(visible_output, pad, content_y,
                                                           width - pad * 2.0f, scale,
@@ -1740,7 +1740,7 @@ static void render_landscape(const char *titles, const char *output, float scale
         if (ui_tab == 2) {
             text_line("Проекты запускаются через общий runtime.", pad, row_y + 105.0f * scale,
                       12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
-            text_line("Каталог управляется файлом main.cp.", pad, row_y + 132.0f * scale,
+            text_line("Каталог управляется файлом main.rn.", pad, row_y + 132.0f * scale,
                       12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
         }
     }
@@ -1764,7 +1764,7 @@ static void render_landscape(const char *titles, const char *output, float scale
         text_line(ui_tab == 0 ? "ВЫВОД ПРОГРАММЫ" : "ЖУРНАЛ ВЫПОЛНЕНИЯ",
                   right_x, output_y, 10.0f * scale, right_width, 0xff625b71);
         output_y += 18.0f * scale;
-        const char *visible_output = output != NULL && *output != 0 ? output : "Каталог main.cp. Выбери программу.";
+        const char *visible_output = output != NULL && *output != 0 ? output : "Каталог main.rn. Выбери программу.";
         float remaining = nav_top - output_y - 12.0f * scale;
         if (remaining > 0.0f) (void)draw_output_card(visible_output, right_x, output_y, right_width, scale, remaining);
     } else {
@@ -1787,7 +1787,7 @@ static void render_portrait(const char *titles, const char *output, float scale)
     text_line(ui_tab == 0 ? (ui_controls_mode ? "Действия программы" : "Каталог проектов") :
               (ui_tab == 1 ? "Журнал" : "О проекте"), pad, 78.0f * scale, 23.0f * scale,
               width - pad * 2.0f, 0xff1d1b20);
-    text_line(ui_tab == 0 ? "Проекты из корневого main.cp" :
+    text_line(ui_tab == 0 ? "Проекты из корневого main.rn" :
               (ui_tab == 1 ? "Последний запуск и вывод" : "Android · Playground"),
               pad, 110.0f * scale, 12.0f * scale, width - pad * 2.0f, 0xff49454f);
 
@@ -1838,7 +1838,7 @@ static void render_portrait(const char *titles, const char *output, float scale)
         if (remaining > 0.0f) (void)draw_output_card(visible_output, pad, content_y, width - 2.0f * pad, scale, remaining);
     } else {
         rounded_rectangle(pad, content_y, width - 2.0f * pad, 76.0f * scale, 16.0f * scale, 0xfff3edf7);
-        text_line("Проекты загружаются из main.cp.", pad + 16.0f * scale,
+        text_line("Проекты загружаются из main.rn.", pad + 16.0f * scale,
                   content_y + 19.0f * scale, 12.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
         text_line("Все экраны нарисованы в C / GLES.", pad + 16.0f * scale,
                   content_y + 44.0f * scale, 11.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
@@ -1882,7 +1882,7 @@ void cgui_gl_render(int width, int height) {
     if (width > height * 1.1f) {
         render_landscape(titles, output, scale);
     } else if (ui_tab >= 0 && ui_tab <= 2) {
-        render_cplus_portrait(titles, output, scale);
+        render_ran_portrait(titles, output, scale);
     } else {
         render_portrait(titles, output, scale);
     }
@@ -1890,7 +1890,7 @@ void cgui_gl_render(int width, int height) {
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint width, jint height) {
+Java_dev_ran_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint width, jint height) {
     (void)env; (void)type;
     cgui_gl_render(width, height);
 }
@@ -1981,7 +1981,7 @@ int cgui_gl_touch(float x, float y, int width, int height) {
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_cplus_playground_GlBridge_nativeTouch(JNIEnv *env, jclass type, jfloat x, jfloat y, jint width, jint height) {
+Java_dev_ran_playground_GlBridge_nativeTouch(JNIEnv *env, jclass type, jfloat x, jfloat y, jint width, jint height) {
     (void)env; (void)type;
     return (jint)cgui_gl_touch(x, y, width, height);
 }

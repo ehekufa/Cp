@@ -1,25 +1,27 @@
 ![1000037472](https://github.com/user-attachments/assets/0d1b7da9-ba92-4245-9bac-15d3837f0537)
-# C+ (cplang) 1.0.0 — CpH26NY New Year Edition
 
-**C+ (cplang)** — мой опенсорс язык с компилятором на Rust и бэкендом на C++/C11. Поддерживает базовый синтаксис (`fn main()`, `let`, циклы, структуры), работу с памятью (`Arc`, ручное выделение), базовую многопоточность, FFI и стандартные модули (`json`, `fs`, `math`, `time`).
+# Ran (ranlang) 1.0.0 — RnH26NY New Year Edition
 
-## Язык 
+**Ran (ranlang)** — мой опенсорс язык программирования с файлами `.rn`, заголовками `.rh`, CLI `rn`, компилятором на Rust и бэкендом на C++/C11. Поддерживает базовый синтаксис (`fn main()`, `let`, циклы, структуры), работу с памятью (`Arc`, ручное выделение), базовую многопоточность, FFI и стандартные модули (`json`, `fs`, `math`, `time`).
+
+> **Почему Ran?** Язык назван в честь **Ран (Rán)** — скандинавской богини воды и моря.
+
+## Язык
 Русский | [English](README.md)
 
 ## Как собрать
 
 ```sh
 cargo test
-cargo run -- check examples/hello.cp
-cargo run -- build examples/hello.cp -o hello
+cargo run -- check examples/hello.rn
+cargo run -- build examples/hello.rn -o hello
 ./hello
 ```
 
 В комплекте есть базовый 3D-рендер через Raylib, физика Box2D/Box3D, GUI-библиотека на C11 и поддержка Android (JNI + OpenGL ES 3.0). Проект в активной разработке, поэтому пока нет рекурсии, вложенных структур, `enum`/`match` и `defer`.
 
-## где скачать? 
-Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/Cplang/releases)
+## Где скачать?
+Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/ranlang/releases).
 
 ## 🤖 О разработке
 Проект создан в формате AI-assisted разработки: я отвечал за архитектуру языка, связку модулей (Raylib, физика, сборка под Android) и общую концепцию, а нейросети использовал как инструмент для ускорения написания кода и прототипирования. Буду рад конструктивной критике, баг-репортам и пул-реквестам!
-

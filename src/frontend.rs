@@ -96,7 +96,7 @@ impl Parser {
         self.expect(Token::LBrace, "{")?;
         let mut fields = Vec::new();
         while *self.peek() != Token::RBrace {
-            if fields.len() >= 64 { return Err("struct C+ не может содержать больше 64 полей".into()); }
+            if fields.len() >= 64 { return Err("struct Ran не может содержать больше 64 полей".into()); }
             let field = self.ident("имя поля struct")?;
             if fields.iter().any(|(existing, _)| existing == &field) { return Err(format!("поле {field} повторно объявлено в struct {name}")); }
             self.expect(Token::Colon, ":")?;
@@ -124,7 +124,7 @@ impl Parser {
             let value = values.iter().find(|(field_name, _)| field_name == &field).map(|(_, value)| value)
                 .ok_or_else(|| format!("не задано поле {struct_name}.{field}"))?;
             let field_var = format!("{name}__{field}");
-            if self.vars.contains_key(&field_var) { return Err(format!("внутреннее поле {field_var} конфликтует с переменной C+")); }
+            if self.vars.contains_key(&field_var) { return Err(format!("внутреннее поле {field_var} конфликтует с переменной Ran")); }
             self.vars.insert(field_var.clone(), ty);
             if mutable { self.mutable_vars.insert(field_var.clone()); }
             let opcode = match (global, ty) {
@@ -139,7 +139,7 @@ impl Parser {
     }
 
     fn parse_ffi_block(&mut self) -> Result<(), String> {
-        if usize::BITS != 64 { return Err("текущий C+ FFI поддерживает только 64-битную C ABI".into()); }
+        if usize::BITS != 64 { return Err("текущий Ran FFI поддерживает только 64-битную C ABI".into()); }
         if self.ident("unsafe")? != "unsafe" { return Err("объявление внешних функций должно быть помечено unsafe".into()); }
         if self.ident("extern")? != "extern" { return Err("ожидалось extern \"C\"".into()); }
         match self.take() { Token::String(abi) if abi == "C" => {}, token => return Err(format!("пока поддерживается только ABI C, получено {token:?}")) }
@@ -268,7 +268,7 @@ impl Parser {
             self.expect(Token::LParen, "(")?;
             let mut params: Vec<(String, Ty)> = Vec::new();
             while *self.peek() != Token::RParen {
-                if params.len() >= 64 { return Err("функция C+ не может иметь больше 64 параметров".into()); }
+                if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
                 let param = self.ident("имя параметра")?;
                 self.expect(Token::Colon, ":")?;
                 let ty = if self.eat(Token::LBracket) {
@@ -375,7 +375,7 @@ impl Parser {
             "tree_set_pos" | "tree_set_size" | "tree_set_tiers" | "tree_set_style"
             | "tree_set_lights" | "tree_draw" | "snow_config" | "snow_draw" => {
                 if self.in_task { return Err(format!("{keyword} нельзя вызывать внутри spawn")); }
-                if !self.vars.contains_key("__new_year_library") { return Err(format!("{keyword} требует import \"include/new_year.hp\"")); }
+                if !self.vars.contains_key("__new_year_library") { return Err(format!("{keyword} требует import \"include/new_year.rh\"")); }
                 self.expect(Token::LParen, "(")?;
                 let mut args = Vec::new();
                 if *self.peek() != Token::RParen {
@@ -518,12 +518,12 @@ impl Parser {
                 self.expect(Token::LParen, "(")?;
                 let title = match self.take() { Token::String(value) => value, token => return Err(format!("ожидалось название игры, получено {token:?}")) };
                 self.expect(Token::Comma, ",")?;
-                let path = match self.take() { Token::String(value) => value, token => return Err(format!("ожидался путь к .cp файлу, получено {token:?}")) };
+                let path = match self.take() { Token::String(value) => value, token => return Err(format!("ожидался путь к .rn файлу, получено {token:?}")) };
                 self.expect(Token::RParen, ")")?;
                 self.expect(Token::Semicolon, ";")?;
                 if title.trim().is_empty() { return Err("название игры не может быть пустым".into()); }
-                if !valid_game_path(&path) { return Err(format!("путь игры должен быть относительным .cp файлом без ..: {path}")); }
-                if self.game_count >= 32 { return Err("в main.cp допускается не больше 32 пунктов game".into()); }
+                if !valid_game_path(&path) { return Err(format!("путь игры должен быть относительным .rn файлом без ..: {path}")); }
+                if self.game_count >= 32 { return Err("в main.rn допускается не больше 32 пунктов game".into()); }
                 self.game_count += 1;
                 self.ir.push_str(&format!("GAME\t{}\t{}\n", hex(title.as_bytes()), hex(path.as_bytes())));
             }
@@ -689,7 +689,7 @@ impl Parser {
                 if self.in_task && contains_variable(&expr) {
                     return Err("spawn-блоки пока не захватывают переменные из внешнего кода".into());
                 }
-                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::F64 => "PRINT_F", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) => return Err("печать этого типа C+ пока не поддерживается".into()) };
+                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::F64 => "PRINT_F", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) => return Err("печать этого типа Ran пока не поддерживается".into()) };
                 let encoded = self.lower_expr(&expr)?;
                 self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
             }
@@ -747,7 +747,7 @@ impl Parser {
                     self.expect(Token::Equal, "=")?;
                     let value = self.expr(0)?;
                     self.expect(Token::Semicolon, ";")?;
-                    if self.ty(&value)? != Ty::Int { return Err("массивы C+ содержат только целые числа".into()); }
+                    if self.ty(&value)? != Ty::Int { return Err("массивы Ran содержат только целые числа".into()); }
                     let index_ir = self.lower_expr(&index)?;
                     let value_ir = self.lower_expr(&value)?;
                     self.ir.push_str(&format!("ARRAY_SET\t{keyword}\t{index_ir}\t{value_ir}\n"));
@@ -833,7 +833,7 @@ impl Parser {
                     } else if name == "tick" {
                         if self.in_task { return Err("tick нельзя вызывать внутри spawn".into()); }
                         if !args.is_empty() { return Err("tick не принимает аргументы".into()); }
-                        Expr::Button("__cplus_tick".into(), String::new())
+                        Expr::Button("__ran_tick".into(), String::new())
                     } else if name == "button" {
                         if self.in_task { return Err("button нельзя вызывать внутри spawn".into()); }
                         if args.len() != 2 { return Err("button ожидает два строковых аргумента: id и подпись".into()); }
@@ -841,7 +841,7 @@ impl Parser {
                         let id = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("первый аргумент button должен быть строковым id".into()) };
                         let label = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("второй аргумент button должен быть строкой".into()) };
                         if id.is_empty() || id.len() > 128 || label.is_empty() || label.len() > 512 { return Err("id button: 1–128 байт, подпись: 1–512 байт".into()); }
-                        if id.starts_with("__cplus_") { return Err("префикс id __cplus_ зарезервирован host-приложением".into()); }
+                        if id.starts_with("__ran_") { return Err("префикс id __ran_ зарезервирован host-приложением".into()); }
                         Expr::Button(id, label)
                     } else { Expr::Call(name, args) }
                 } else if self.eat(Token::LBracket) {
@@ -892,7 +892,7 @@ impl Parser {
             Expr::Int(_) => Ok(Ty::Int),
             Expr::Float(_) => Ok(Ty::F64),
             Expr::Array(values) => {
-                for value in values { if self.ty(value)? != Ty::Int { return Err("массивы C+ пока содержат только целые числа".into()); } }
+                for value in values { if self.ty(value)? != Ty::Int { return Err("массивы Ran пока содержат только целые числа".into()); } }
                 Ok(Ty::IntArray)
             }
             Expr::StructInit(name, values) => {
@@ -988,7 +988,7 @@ impl Parser {
                     .ok_or_else(|| format!("void-функцию {name} нельзя использовать как выражение"))?;
                 let mut encoded_args = Vec::with_capacity(args.len());
                 for arg in args { encoded_args.push(self.lower_expr(arg)?); }
-                let temp = format!("__cplus_call_{}", self.temp_count);
+                let temp = format!("__ran_call_{}", self.temp_count);
                 self.temp_count += 1;
                 if self.vars.contains_key(&temp) { return Err("конфликт временной переменной компилятора".into()); }
                 self.vars.insert(temp.clone(), return_type);
@@ -1059,7 +1059,7 @@ impl Parser {
 }
 
 fn valid_game_path(value: &str) -> bool {
-    value.ends_with(".cp") && !value.starts_with('/') && !value.contains('\\') && !value.contains(':')
+    value.ends_with(".rn") && !value.starts_with('/') && !value.contains('\\') && !value.contains(':')
         && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
@@ -1128,7 +1128,7 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
         }
     }
     let tokens = lex(&source)?;
-    Parser { tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
+    Parser { tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "RAN_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
 }
 
 const MAX_PROJECT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1168,8 +1168,8 @@ fn expand_project_file(
     if visiting.contains(&canonical) {
         return Err(format!("цикл импортов обнаружен в {}", canonical.display()));
     }
-    if !is_root && !matches!(canonical.extension().and_then(|ext| ext.to_str()), Some("cp" | "hp")) {
-        return Err(format!("поддерживаются только импорты .cp и .hp: {}", canonical.display()));
+    if !is_root && !matches!(canonical.extension().and_then(|ext| ext.to_str()), Some("rn" | "rh")) {
+        return Err(format!("поддерживаются только импорты .rn и .rh: {}", canonical.display()));
     }
     if !is_root && visited.contains(&canonical) { return Ok(String::new()); }
     if visited.len() >= MAX_PROJECT_MODULES { return Err("проект превышает лимит 64 файлов".into()); }
@@ -1194,9 +1194,9 @@ fn expand_project_file(
                     return Err(format!("путь import должен оставаться внутри проекта: {import}"));
                 }
                 let imported_path = match import {
-                    "aabb" => project_root.join("include/aabb.hp"),
-                    "box2d" => project_root.join("include/box2d.hp"),
-                    "box3d" => project_root.join("include/box3d.hp"),
+                    "aabb" => project_root.join("include/aabb.rh"),
+                    "box2d" => project_root.join("include/box2d.rh"),
+                    "box3d" => project_root.join("include/box3d.rh"),
                     _ if import.starts_with("include/") => project_root.join(relative),
                     _ => canonical.parent().unwrap_or(project_root).join(relative),
                 };
@@ -1215,7 +1215,7 @@ pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
     let root_file = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
     let mut project_root = root_file.parent().ok_or_else(|| "не удалось определить корень проекта".to_owned())?.to_path_buf();
     for ancestor in root_file.ancestors().skip(1) {
-        if ancestor.join("main.cp").is_file() && ancestor.join("include").is_dir() { project_root = ancestor.to_path_buf(); break; }
+        if ancestor.join("main.rn").is_file() && ancestor.join("include").is_dir() { project_root = ancestor.to_path_buf(); break; }
     }
     let mut visiting = Vec::new();
     let mut visited = HashSet::new();
@@ -1292,14 +1292,14 @@ mod project_import_tests {
 
     #[test]
     fn manual_memory_example_runs() {
-        assert_eq!(run_source(include_str!("../examples/manual_memory.cp")).unwrap(), "43\n7\n3\n");
+        assert_eq!(run_source(include_str!("../examples/manual_memory.rn")).unwrap(), "43\n7\n3\n");
     }
 
     #[test]
     fn json_and_filesystem_standard_modules_work() {
-        let path = std::env::temp_dir().join(format!("cplus-json-fs-{}-{}.json", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = std::env::temp_dir().join(format!("ran-json-fs-{}-{}.json", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let path = path.to_string_lossy().replace('\\', "/");
-        let source = include_str!("../examples/json_fs.cp").replace("player-save.json", &path);
+        let source = include_str!("../examples/json_fs.rn").replace("player-save.json", &path);
         assert_eq!(run_source(&source).unwrap(), "Ada\n42\ntrue\ntrue\n");
         fs::remove_file(path).unwrap();
     }
@@ -1328,7 +1328,7 @@ mod project_import_tests {
 
     #[test]
     fn f64_math_and_time_modules_work_in_the_interpreter() {
-        let output = run_source(include_str!("../examples/float_math.cp")).unwrap();
+        let output = run_source(include_str!("../examples/float_math.rn")).unwrap();
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(&lines[..3], &["3", "0", "1"]);
         assert!((lines[3].parse::<f64>().unwrap() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
@@ -1337,12 +1337,12 @@ mod project_import_tests {
 
     #[test]
     fn aabb_examples_import_helpers_and_stop_at_walls() {
-        let source_2d = load_project_source(Path::new("examples/aabb_2d.cp")).unwrap();
+        let source_2d = load_project_source(Path::new("examples/aabb_2d.rn")).unwrap();
         let output_2d = run_source(&source_2d).unwrap();
         assert!(output_2d.starts_with("2\n4\nclear\n"));
         assert!(output_2d.contains("PIXEL_RECT\t2\t4\t2\t2\t00ff00"), "{output_2d:?}");
 
-        let source_3d = load_project_source(Path::new("examples/aabb_3d.cp")).unwrap();
+        let source_3d = load_project_source(Path::new("examples/aabb_3d.rn")).unwrap();
         let output_3d = run_source(&source_3d).unwrap();
         assert!(output_3d.starts_with("3\n6\n5\nfalse\n"));
         assert!(output_3d.contains("SCENE3D\t16\t16\t16"));
@@ -1351,14 +1351,14 @@ mod project_import_tests {
 
     #[test]
     fn physics_imports_expose_the_native_box_engines() {
-        let box2d_source = load_project_source(Path::new("examples/box2d_physics.cp")).unwrap();
+        let box2d_source = load_project_source(Path::new("examples/box2d_physics.rn")).unwrap();
         let box2d_ir = compile(&box2d_source).unwrap();
-        assert!(box2d_ir.contains("FFI_DECL\tcp_box2d_world_create\ti64,i64\t63706c75735f70687973696373\n"));
+        assert!(box2d_ir.contains("FFI_DECL\trn_box2d_world_create\ti64,i64\t72616e5f70687973696373\n"));
         assert!(box2d_ir.contains("CALL_RET_I\tbox2d_world_create"));
 
-        let box3d_source = load_project_source(Path::new("examples/box3d_physics.cp")).unwrap();
+        let box3d_source = load_project_source(Path::new("examples/box3d_physics.rn")).unwrap();
         let box3d_ir = compile(&box3d_source).unwrap();
-        assert!(box3d_ir.contains("FFI_DECL\tcp_box3d_world_create\ti64,i64,i64\t63706c75735f70687973696373\n"));
+        assert!(box3d_ir.contains("FFI_DECL\trn_box3d_world_create\ti64,i64,i64\t72616e5f70687973696373\n"));
     }
 
     #[test]
@@ -1424,14 +1424,14 @@ mod project_import_tests {
 
     #[test]
     fn mini_fps_example_compiles_with_camera_and_controls() {
-        assert_eq!(include_str!("../test/capsule_shooter.cp"), include_str!("../examples/capsule_shooter.cp"));
-        let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
+        assert_eq!(include_str!("../test/capsule_shooter.rn"), include_str!("../examples/capsule_shooter.rn"));
+        let output = run_source(include_str!("../examples/capsule_shooter.rn")).unwrap();
         assert!(output.contains("\u{1e}SCENE3D\t16\t5\t16\n"));
         assert!(output.contains("\u{1e}CAMERA3D\t3\t2\t3\t0\n"));
         assert!(output.contains("\u{1e}JOYSTICK\t150\t700\t112\t6d6f7665\n"));
         assert!(output.contains("\u{1e}BUTTON\t6a756d70\t4a554d50\n"));
         assert!(output.contains("\u{1e}BUTTON\t66697265\t46495245\n"));
-        let turned = super::runtime::run_source_with_event(include_str!("../examples/capsule_shooter.cp"), Some("__cplus_joy__:6c6f6f6b:100:0:1")).unwrap();
+        let turned = super::runtime::run_source_with_event(include_str!("../examples/capsule_shooter.rn"), Some("__ran_joy__:6c6f6f6b:100:0:1")).unwrap();
         assert!(turned.contains("\u{1e}CAMERA3D\t3\t2\t3\t100\n"));
     }
 
@@ -1459,9 +1459,9 @@ mod project_import_tests {
     fn tick_is_a_hidden_host_event_and_snake_3d_emits_a_scene() {
         let source = "fn main() { if (tick()) { print(1); } scene3d(3, 4, 5); box3d(0, 0, 0, 1, 1, 1, 0xff00ff); }";
         let initial = run_source_with_event(source, None).unwrap();
-        assert!(!initial.contains("__cplus_tick"));
+        assert!(!initial.contains("__ran_tick"));
         assert!(initial.contains("\x1eSCENE3D\t3\t4\t5\n"));
-        let stepped = run_source_with_event(source, Some("__cplus_tick")).unwrap();
+        let stepped = run_source_with_event(source, Some("__ran_tick")).unwrap();
         assert!(stepped.contains("1\n"));
     }
 
@@ -1496,12 +1496,12 @@ mod project_import_tests {
     #[test]
     fn new_year_intrinsics_require_the_library_import() {
         let source = "fn main() { tree_draw(); }";
-        assert!(compile(source).unwrap_err().contains("требует import \"include/new_year.hp\""));
+        assert!(compile(source).unwrap_err().contains("требует import \"include/new_year.rh\""));
     }
 
     #[test]
     fn new_year_demo_emits_native_tree_and_snow_protocol_commands() {
-        let source = load_project_source(Path::new("test/new_year_demo.cp")).unwrap();
+        let source = load_project_source(Path::new("test/new_year_demo.rn")).unwrap();
         let output = run_source(&source).unwrap();
         assert!(output.contains("\u{1e}TREE_POS\t90\t100\n"));
         assert!(output.contains("\u{1e}TREE_SIZE\t220\t360\n"));
@@ -1558,16 +1558,16 @@ mod project_import_tests {
     #[test]
     fn expands_nested_project_imports_and_rejects_cycles() {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("cplus-import-test-{}-{unique}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ran-import-test-{}-{unique}", std::process::id()));
         fs::create_dir_all(root.join("include")).unwrap();
-        fs::write(root.join("main.cp"), "imp \"include/api.hp\";\nfn main() { print(42); }\n").unwrap();
-        fs::write(root.join("include/api.hp"), "unsafe extern \"C\" { fn strlen(value: *const u8) -> i64; }\n").unwrap();
-        let expanded = load_project_source(&root.join("main.cp")).unwrap();
+        fs::write(root.join("main.rn"), "imp \"include/api.rh\";\nfn main() { print(42); }\n").unwrap();
+        fs::write(root.join("include/api.rh"), "unsafe extern \"C\" { fn strlen(value: *const u8) -> i64; }\n").unwrap();
+        let expanded = load_project_source(&root.join("main.rn")).unwrap();
         let ir = compile(&expanded).unwrap();
         assert!(ir.contains("FFI_DECL\tstrlen\t"));
-        fs::write(root.join("include/api.hp"), "import \"loop.hp\";\n").unwrap();
-        fs::write(root.join("include/loop.hp"), "import \"api.hp\";\n").unwrap();
-        assert!(load_project_source(&root.join("main.cp")).unwrap_err().contains("цикл импортов"));
+        fs::write(root.join("include/api.rh"), "import \"loop.rh\";\n").unwrap();
+        fs::write(root.join("include/loop.rh"), "import \"api.rh\";\n").unwrap();
+        assert!(load_project_source(&root.join("main.rn")).unwrap_err().contains("цикл импортов"));
         fs::remove_dir_all(root).unwrap();
     }
 }

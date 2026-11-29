@@ -149,13 +149,13 @@ fn load_ffi_library(path: &str) -> Result<*mut c_void, String> {
     let libraries = FFI_LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut libraries = libraries.lock().map_err(|_| "блокировка FFI-библиотек повреждена".to_owned())?;
     if let Some(handle) = libraries.get(path) { return Ok(*handle as *mut c_void); }
-    let candidates: Vec<&str> = if path == "cplus_physics" {
+    let candidates: Vec<&str> = if path == "ran_physics" {
         #[cfg(target_os = "windows")]
-        { vec!["cplus_physics.dll", "libcplus_physics.dll"] }
+        { vec!["ran_physics.dll", "libran_physics.dll"] }
         #[cfg(target_os = "macos")]
-        { vec!["libcplus_physics.dylib"] }
+        { vec!["libran_physics.dylib"] }
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        { vec!["libcplus_physics.so"] }
+        { vec!["libran_physics.so"] }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android")))]
         { vec![path] }
     } else { vec![path] };
@@ -377,7 +377,7 @@ fn clear_joystick_values() {
 fn joystick_event(event: Option<&str>, id: &str) -> (i64, i64, bool) {
     JOYSTICK_VALUES.with(|state| {
         let mut values = state.borrow_mut();
-        if let Some(rest) = event.and_then(|event| event.strip_prefix("__cplus_joy__:")) {
+        if let Some(rest) = event.and_then(|event| event.strip_prefix("__ran_joy__:")) {
             let expected_id = super::hex(id.as_bytes());
             let mut fields = rest.split(':');
             if fields.next() == Some(expected_id.as_str()) {
@@ -403,7 +403,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let count: usize = value.parse().map_err(|_| format!("неверный размер массива в IR: {value}"))?;
             if count > 4096 || stack.len() < count { return Err("недопустимый размер массива в IR".into()); }
             let start = stack.len() - count;
-            let values = stack.drain(start..).map(|item| match item { RuntimeValue::Int(value) => Ok(value), _ => Err("массив C+ содержит только целые числа".to_owned()) }).collect::<Result<Vec<_>, _>>()?;
+            let values = stack.drain(start..).map(|item| match item { RuntimeValue::Int(value) => Ok(value), _ => Err("массив Ran содержит только целые числа".to_owned()) }).collect::<Result<Vec<_>, _>>()?;
             stack.push(RuntimeValue::IntArray(Arc::new(Mutex::new(ArrayStorage { values, manual: false, freed: false }))));
         } else if let Some(name) = token.strip_prefix("IX") {
             let index = match stack.pop() { Some(RuntimeValue::Int(value)) if value >= 0 => value as usize, _ => return Err("индекс массива должен быть неотрицательным целым".into()) };
@@ -451,7 +451,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let (id_hex, label_hex) = button.split_once(':').ok_or_else(|| format!("неверная кнопка в IR: {token}"))?;
             let id = super::decode_hex(id_hex)?;
             let label = super::decode_hex(label_hex)?;
-            if id != "__cplus_tick" { ui.add_button(id.clone(), label)?; }
+            if id != "__ran_tick" { ui.add_button(id.clone(), label)?; }
             stack.push(RuntimeValue::Bool(clicked_id == Some(id.as_str())));
         } else if token.starts_with("JX") || token.starts_with("JY") || token.starts_with("JA") {
             let kind = &token[..2];
@@ -618,7 +618,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 };
                 let value = match eval_postfix(value_expr, &variables, ffi_functions, ui, clicked_id)? {
                     RuntimeValue::Int(value) => value,
-                    _ => return Err("массив C+ содержит только целые числа".into()),
+                    _ => return Err("массив Ran содержит только целые числа".into()),
                 };
                 match variables.get_mut(*name) {
                     Some(RuntimeValue::IntArray(values)) => {
@@ -962,7 +962,7 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
             }
             Operation::Spawn(lines) => {
                 let task_ffi = ffi_functions.clone();
-                let worker = std::thread::Builder::new().name("cplus-spawn".to_owned())
+                let worker = std::thread::Builder::new().name("ran-spawn".to_owned())
                     .spawn(move || {
                         let mut task_ui = UiState::default();
                         execute_ir_lines(&lines, &task_ffi, &mut task_ui, None, &HashMap::new()).map(|(text, _)| text)
@@ -973,7 +973,7 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
         }
     }
     for worker in workers {
-        let task_output = worker.join().map_err(|_| "задача C+ аварийно завершилась".to_owned())??;
+        let task_output = worker.join().map_err(|_| "задача Ran аварийно завершилась".to_owned())??;
         output.push_str(&task_output);
     }
     {

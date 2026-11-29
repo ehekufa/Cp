@@ -11,6 +11,6 @@ Configure these repository Actions secrets:
 - `ANDROID_KEY_ALIAS`: key alias inside the keystore.
 - `ANDROID_KEY_PASSWORD`: private-key password.
 
-When all four secrets are present, `builds.yml` produces `app-release.apk` and uploads it as `cph26ny-android-release-apk`. Without them, CI uploads only the debug fallback and emits a warning. Keep a secure backup of the original keystore: losing it means future APKs cannot update installations signed with that certificate.
+When all four secrets are present, `builds.yml` produces `app-release.apk` and uploads it as `rnh26ny-android-release-apk`. Without them, CI uploads only the debug fallback and emits a warning. Keep a secure backup of the original keystore: losing it means future APKs cannot update installations signed with that certificate.
 
-APK byte size is not a source-code line-count measure. Release builds should contain working functionality, not padded or generated dead code. Keep `.cp` examples and libraries meaningful and testable.
+APK byte size is not a source-code line-count measure. Release builds should contain working functionality, not padded or generated dead code. Keep `.rn` examples and libraries meaningful and testable.

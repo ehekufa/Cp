@@ -7,14 +7,14 @@ def releaseStorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')
 def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')
 def hasPersistentReleaseSigning = [releaseKeystoreBase64, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it != null && !it.trim().isEmpty() }
-def releaseKeystoreFile = file("$buildDir/secure/cplus-release.p12")
+def releaseKeystoreFile = file("$buildDir/secure/ran-release.p12")
 
 android {
-    namespace 'dev.cplus.playground'
+    namespace 'dev.ran.playground'
     sourceSets {
         main {
             jniLibs.srcDir "$buildDir/generated/rustJniLibs"
-            assets.srcDir "$buildDir/generated/cplusAssets"
+            assets.srcDir "$buildDir/generated/ranAssets"
             assets.srcDir rootProject.file('tools')
         }
     }
@@ -26,7 +26,7 @@ android {
     }
 
     defaultConfig {
-        applicationId 'dev.cplus.cph26ny'
+        applicationId 'dev.ran.rnh26ny'
         minSdk 23
         targetSdk 35
         versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
@@ -110,35 +110,35 @@ tasks.register('buildRustCompilerRuntime') {
                 commandLine 'cargo', 'build', '--release', '--lib', '--target', target
             }
             copy {
-                from file("${rootProject.projectDir}/target/${target}/release/libcplus.so")
+                from file("${rootProject.projectDir}/target/${target}/release/libran.so")
                 into file("$buildDir/generated/rustJniLibs/${abi}")
             }
         }
     }
 }
 
-tasks.register('prepareCplusProjectAssets', Sync) {
-    def projectAssets = ['**/*.cp', '**/*.hp', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf', '**/*.wav', '**/*.ogg', '**/*.mp3', '**/*.m4a', '**/*.aac']
-    inputs.files(rootProject.file('main.cp'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.hp' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
-    from rootProject.file('main.cp')
+tasks.register('prepareRanProjectAssets', Sync) {
+    def projectAssets = ['**/*.rn', '**/*.rh', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf', '**/*.wav', '**/*.ogg', '**/*.mp3', '**/*.m4a', '**/*.aac']
+    inputs.files(rootProject.file('main.rn'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.rh' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
+    from rootProject.file('main.rn')
     from(rootProject.file('test')) {
         includes = projectAssets
         into 'test'
     }
     from(rootProject.file('include')) {
-        include '**/*.hp'
+        include '**/*.rh'
         into 'include'
     }
     from(rootProject.file('assets')) {
         includes = projectAssets
         into 'assets'
     }
-    into file("$buildDir/generated/cplusAssets")
+    into file("$buildDir/generated/ranAssets")
 }
 
 tasks.named('preBuild').configure {
     dependsOn tasks.named('buildRustCompilerRuntime')
-    dependsOn tasks.named('prepareCplusProjectAssets')
+    dependsOn tasks.named('prepareRanProjectAssets')
 }
 tasks.configureEach { task ->
     if (task.name.startsWith('configureCMake') || task.name.startsWith('buildCMake')) {

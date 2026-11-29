@@ -1,0 +1,349 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "ran_runtime.h"
+
+#include <errno.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct rn_i64_array {
+    int64_t *values;
+    size_t length;
+    size_t references;
+    int manual;
+    int freed;
+};
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
+
+typedef struct rn_ffi_library { struct rn_ffi_library *next; char *path; void *handle; } rn_ffi_library;
+static rn_ffi_library *rn_ffi_libraries;
+#ifdef _WIN32
+static SRWLOCK rn_ffi_lock = SRWLOCK_INIT;
+#define RN_FFI_LOCK() AcquireSRWLockExclusive(&rn_ffi_lock)
+#define RN_FFI_UNLOCK() ReleaseSRWLockExclusive(&rn_ffi_lock)
+#else
+static pthread_mutex_t rn_ffi_lock = PTHREAD_MUTEX_INITIALIZER;
+#define RN_FFI_LOCK() pthread_mutex_lock(&rn_ffi_lock)
+#define RN_FFI_UNLOCK() pthread_mutex_unlock(&rn_ffi_lock)
+#endif
+
+void rn_ffi_abort(void) {
+    fputs("Ran FFI: unable to resolve symbol\n", stderr);
+    abort();
+}
+
+void rn_missing_return(const char *function_name) {
+    fprintf(stderr, "Ran function `%s` ended without returning a value\n", function_name ? function_name : "?");
+    exit(1);
+}
+
+void *rn_ffi_resolve(const char *library, const char *symbol) {
+    if (library == NULL || symbol == NULL) return NULL;
+    RN_FFI_LOCK();
+    void *handle = NULL;
+    for (rn_ffi_library *item = rn_ffi_libraries; item != NULL; item = item->next) {
+        if (strcmp(item->path, library) == 0) {
+            handle = item->handle;
+            break;
+        }
+    }
+    if (handle == NULL) {
+#ifdef _WIN32
+        handle = (void *)LoadLibraryA(library);
+#else
+        handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (handle != NULL) {
+            rn_ffi_library *item = (rn_ffi_library *)malloc(sizeof(*item));
+            const size_t length = strlen(library) + 1;
+            char *path_copy = (char *)malloc(length);
+            if (item == NULL || path_copy == NULL) {
+                free(item);
+                free(path_copy);
+#ifdef _WIN32
+                FreeLibrary((HMODULE)handle);
+#else
+                dlclose(handle);
+#endif
+                handle = NULL;
+            } else {
+                memcpy(path_copy, library, length);
+                item->path = path_copy;
+                item->handle = handle;
+                item->next = rn_ffi_libraries;
+                rn_ffi_libraries = item;
+            }
+        }
+    }
+    void *address = NULL;
+    if (handle != NULL) {
+#ifdef _WIN32
+        address = (void *)GetProcAddress((HMODULE)handle, symbol);
+#else
+        address = dlsym(handle, symbol);
+#endif
+    }
+    RN_FFI_UNLOCK();
+    return address;
+}
+
+void rn_print_i64(int64_t value) {
+    printf("%" PRId64 "\n", value);
+}
+
+void rn_print_f64(double value) {
+    char text[64];
+    uint64_t original_bits;
+    memcpy(&original_bits, &value, sizeof(original_bits));
+    for (int precision = 1; precision <= 17; ++precision) {
+        if (snprintf(text, sizeof(text), "%.*g", precision, value) < 0) break;
+        char *end = NULL;
+        double parsed = strtod(text, &end);
+        uint64_t parsed_bits;
+        memcpy(&parsed_bits, &parsed, sizeof(parsed_bits));
+        if (end != text && *end == '\0' && parsed_bits == original_bits) {
+            puts(text);
+            return;
+        }
+    }
+    printf("%.17g\n", value);
+}
+
+void rn_print_bool(int value) {
+    puts(value ? "true" : "false");
+}
+
+static int64_t rn_clock_raw_ms(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&counter) || frequency.QuadPart <= 0) return 0;
+    return (int64_t)((counter.QuadPart / frequency.QuadPart) * 1000 +
+                     ((counter.QuadPart % frequency.QuadPart) * 1000) / frequency.QuadPart);
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (int64_t)now.tv_sec * 1000 + (int64_t)now.tv_nsec / 1000000;
+#endif
+}
+
+int64_t rn_now_ms(void) {
+    static atomic_int_fast64_t start_ms = ATOMIC_VAR_INIT(-1);
+    const int64_t now = rn_clock_raw_ms();
+    int_fast64_t expected = -1;
+    atomic_compare_exchange_strong(&start_ms, &expected, now);
+    const int64_t start = atomic_load(&start_ms);
+    return now >= start ? now - start : 0;
+}
+
+int64_t rn_elapsed_ms(int64_t start_ms) {
+    const int64_t now = rn_now_ms();
+    if (start_ms >= now) return 0;
+    if (start_ms < 0 && now > INT64_MAX + start_ms) return INT64_MAX;
+    return now - start_ms;
+}
+
+double rn_delta_seconds(int64_t start_ms) {
+    return (double)rn_elapsed_ms(start_ms) / 1000.0;
+}
+
+double rn_random_f64(void) {
+    static atomic_uint_fast64_t state = ATOMIC_VAR_INIT(0);
+    uint_fast64_t current = atomic_load(&state);
+    for (;;) {
+        if (current == 0) {
+            uint_fast64_t seed = (uint_fast64_t)rn_clock_raw_ms() ^ (uint_fast64_t)(uintptr_t)&state;
+            if (seed == 0) seed = UINT64_C(0x9e3779b97f4a7c15);
+            if (atomic_compare_exchange_weak(&state, &current, seed)) current = seed;
+            continue;
+        }
+        uint_fast64_t next = current;
+        next ^= next << 13;
+        next ^= next >> 7;
+        next ^= next << 17;
+        if (atomic_compare_exchange_weak(&state, &current, next))
+            return (double)(next >> 11) / 9007199254740992.0;
+    }
+}
+
+static void rn_array_abort(const char *message) {
+    fprintf(stderr, "Ran array: %s\n", message);
+    exit(1);
+}
+
+static rn_i64_array *rn_array_create(size_t length, const int64_t *values, int manual) {
+    rn_i64_array *array = (rn_i64_array *)calloc(1, sizeof(*array));
+    if (!array) rn_array_abort("не удалось выделить заголовок массива");
+    if (length > 0) {
+        array->values = (int64_t *)calloc(length, sizeof(*array->values));
+        if (!array->values) { free(array); rn_array_abort("не удалось выделить память массива"); }
+        if (values) memcpy(array->values, values, length * sizeof(*values));
+    }
+    array->length = length;
+    array->references = 1;
+    array->manual = manual;
+    return array;
+}
+
+rn_i64_array *rn_array_literal(size_t length, const int64_t *values) {
+    if (length > 4096) rn_array_abort("литерал массива превышает 4096 элементов");
+    return rn_array_create(length, values, 0);
+}
+
+rn_i64_array *rn_array_alloc(int64_t length) {
+    if (length < 0 || length > 1000000) rn_array_abort("длина должна быть в диапазоне 0..1000000");
+    return rn_array_create((size_t)length, NULL, 1);
+}
+
+static rn_i64_array *rn_array_checked(rn_i64_array *array) {
+    if (!array) rn_array_abort("нулевой указатель на массив");
+    if (array->freed) rn_array_abort("обращение к освобождённому массиву");
+    return array;
+}
+
+int64_t rn_array_len(rn_i64_array *array) {
+    return (int64_t)rn_array_checked(array)->length;
+}
+
+int64_t rn_array_get(rn_i64_array *array, int64_t index) {
+    array = rn_array_checked(array);
+    if (index < 0 || (uint64_t)index >= array->length) rn_array_abort("индекс вне границ массива");
+    return array->values[index];
+}
+
+void rn_array_set(rn_i64_array *array, int64_t index, int64_t value) {
+    array = rn_array_checked(array);
+    if (index < 0 || (uint64_t)index >= array->length) rn_array_abort("индекс вне границ массива");
+    array->values[index] = value;
+}
+
+void rn_array_release(rn_i64_array *array) {
+    if (!array) return;
+    if (array->references == 0) rn_array_abort("повторное освобождение массива");
+    if (--array->references == 0) {
+        free(array->values);
+        free(array);
+    }
+}
+
+void rn_array_assign(rn_i64_array **destination, rn_i64_array *source) {
+    if (!destination) rn_array_abort("нулевой адрес переменной массива");
+    source = rn_array_checked(source);
+    if (source->references == SIZE_MAX) rn_array_abort("переполнение счётчика ссылок массива");
+    ++source->references;
+    rn_array_release(*destination);
+    *destination = source;
+}
+
+void rn_array_take_assign(rn_i64_array **destination, rn_i64_array *source) {
+    if (!destination) rn_array_abort("нулевой адрес переменной массива");
+    source = rn_array_checked(source);
+    rn_array_release(*destination);
+    *destination = source;
+}
+
+void rn_array_free(rn_i64_array *array) {
+    array = rn_array_checked(array);
+    if (!array->manual) rn_array_abort("free принимает только alloc_array");
+    free(array->values);
+    array->values = NULL;
+    array->length = 0;
+    array->freed = 1;
+}
+
+void rn_array_free_owned(rn_i64_array *array) {
+    rn_array_free(array);
+    rn_array_release(array);
+}
+
+void rn_print_str(const char *value) {
+    puts(value != NULL ? value : "null");
+}
+
+#ifdef _WIN32
+
+typedef struct { rn_task_fn function; } rn_start_data;
+
+static DWORD WINAPI rn_thread_entry(LPVOID context) {
+    rn_start_data *start = (rn_start_data *)context;
+    rn_task_fn function = start->function;
+    free(start);
+    function(NULL);
+    return 0;
+}
+
+int rn_spawn(rn_task *task, rn_task_fn function) {
+    if (task == NULL || function == NULL) {
+        errno = EINVAL;
+        perror("Ran spawn");
+        return -1;
+    }
+    rn_start_data *start = (rn_start_data *)malloc(sizeof(rn_start_data));
+    if (start == NULL) return -1;
+    start->function = function;
+    task->thread = CreateThread(NULL, 0, rn_thread_entry, start, 0, NULL);
+    if (task->thread == NULL) {
+        free(start);
+        errno = EAGAIN;
+        perror("Ran spawn");
+        return -1;
+    }
+    task->started = 1;
+    return 0;
+}
+
+int rn_await(rn_task *task) {
+    if (task == NULL || !task->started) return 0;
+    const DWORD result = WaitForSingleObject(task->thread, INFINITE);
+    const BOOL closed = CloseHandle(task->thread);
+    task->started = 0;
+    if (result != WAIT_OBJECT_0 || !closed) {
+        errno = EIO;
+        perror("Ran await");
+        return -1;
+    }
+    return 0;
+}
+
+#else
+
+int rn_spawn(rn_task *task, rn_task_fn function) {
+    if (task == NULL || function == NULL) {
+        errno = EINVAL;
+        perror("Ran spawn");
+        return -1;
+    }
+    const int error = pthread_create(&task->thread, NULL, function, NULL);
+    if (error != 0) {
+        errno = error;
+        perror("Ran spawn");
+        return -1;
+    }
+    task->started = 1;
+    return 0;
+}
+
+int rn_await(rn_task *task) {
+    if (task == NULL || !task->started) return 0;
+    const int error = pthread_join(task->thread, NULL);
+    if (error != 0) {
+        errno = error;
+        perror("Ran await");
+        return -1;
+    }
+    task->started = 0;
+    return 0;
+}
+
+#endif

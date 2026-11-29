@@ -6,6 +6,6 @@ examples/** linguist-documentation=false
 test/** linguist-documentation=false
 tests/** linguist-documentation=false
 
-# Задаём зелёный язык-маркер для файлов C+ (.cp и .hp)
-*.cp linguist-language=Shell
-*.hp linguist-language=Shell
+# Задаём зелёный язык-маркер для файлов Ran (.rn и .rh)
+*.rn linguist-language=Shell
+*.rh linguist-language=Shell

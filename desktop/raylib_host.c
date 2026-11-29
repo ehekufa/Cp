@@ -1,6 +1,6 @@
 #include "raylib.h"
 #include "raymath.h"
-#include "cplus.h"
+#include "ran.h"
 #include "cgui.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +37,8 @@ static char *hex_decode(const char *text, char *out, size_t cap) {
     out[n/2]=0; return out;
 }
 static int execute(const char *source, const char *event) {
-    char *result = cplus_run_source_with_event(source, event);
-    if (!result) { snprintf(status_text,sizeof(status_text),"C+ runtime returned no result"); return 0; }
+    char *result = ran_run_source_with_event(source, event);
+    if (!result) { snprintf(status_text,sizeof(status_text),"Ran runtime returned no result"); return 0; }
     box_count=button_count=joystick_count=0; grid_w=grid_h=grid_d=0; camera_enabled=0; status_text[0]=0;
     char *lines = result;
     for (char *line=next_field(&lines,'\n'); line; line=next_field(&lines,'\n')) {
@@ -63,7 +63,7 @@ static int execute(const char *source, const char *event) {
             strcat(status_text,line);
         }
     }
-    cplus_free_string(result);
+    ran_free_string(result);
     overlay_rebuild();
     return grid_w>0 && grid_h>0 && grid_d>0;
 }
@@ -77,7 +77,7 @@ static void overlay_rebuild(void) {
     CguiStyle panel = {0xffeff4fb, 0xff0c0f17, 0xff8cf2bd, 17.0f, 10.0f, 8.0f};
     cgui_widget_set_style(overlay_root, &panel);
     CguiWidget *column = cgui_column(overlay_root, "overlay-content");
-    const char *title = camera_enabled ? "C+ / Raylib  ·  First-person camera" : "C+ / Raylib  ·  Right-drag: orbit  ·  Wheel: zoom";
+    const char *title = camera_enabled ? "Ran / Raylib  ·  First-person camera" : "Ran / Raylib  ·  Right-drag: orbit  ·  Wheel: zoom";
     if (!column || !cgui_label(column, "overlay-title", title)) return;
     if (!cgui_label(column, "overlay-status", status_text)) return;
     CguiWidget *row = cgui_row(column, "game-actions");
@@ -177,13 +177,13 @@ static int joystick_event_for(const Joystick *j, Vector2 pointer, int active, ch
     int x=active?(int)lroundf(dx/radius*100.0f):0;
     int y=active?(int)lroundf(-dy/radius*100.0f):0;
     char encoded[192]; encode_hex(j->id,encoded,sizeof(encoded));
-    return snprintf(event,capacity,"__cplus_joy__:%s:%d:%d:%d",encoded,x,y,active?1:0)>0;
+    return snprintf(event,capacity,"__ran_joy__:%s:%d:%d:%d",encoded,x,y,active?1:0)>0;
 }
 int main(int argc, char **argv) {
-    if (argc!=2) { fprintf(stderr,"Usage: cplus-raylib game.cp\n"); return 2; }
+    if (argc!=2) { fprintf(stderr,"Usage: ran-raylib game.rn\n"); return 2; }
     char *source=NULL; if (!load_source(argv[1],&source)) { fprintf(stderr,"Cannot read source file (maximum 16 MiB).\n"); return 1; }
     execute(source,NULL);
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE|FLAG_MSAA_4X_HINT); InitWindow(1000,760,"C+ 3D · Raylib"); SetTargetFPS(60);
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE|FLAG_MSAA_4X_HINT); InitWindow(1000,760,"Ran 3D · Raylib"); SetTargetFPS(60);
     Camera3D camera={0}; camera.position=(Vector3){14,13,17}; camera.target=(Vector3){0,0,0}; camera.up=(Vector3){0,1,0}; camera.fovy=45; camera.projection=CAMERA_PERSPECTIVE;
     float yaw=0; double last_tick=GetTime(); Vector2 previous=GetMousePosition();
     while (!WindowShouldClose()) {
@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
         if (IsKeyPressed(KEY_Q)) execute(source,"y_plus");
         if (IsKeyPressed(KEY_E)) execute(source,"y_minus");
         const double tick_period = camera_enabled ? 0.18 : 0.8;
-        if (grid_w>0 && GetTime()-last_tick>=tick_period) { execute(source,"__cplus_tick"); last_tick=GetTime(); }
+        if (grid_w>0 && GetTime()-last_tick>=tick_period) { execute(source,"__ran_tick"); last_tick=GetTime(); }
         static char previous_joy[256]={0}; static int active_joy=-1;
         if (joystick_count>0) {
             Vector2 pointer=GetMousePosition(); int found=-1;
