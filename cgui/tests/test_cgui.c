@@ -113,7 +113,8 @@ int main(void) {
     assert(theme_probe != NULL);
     assert(cgui_widget_style(theme_probe)->background == 0xff141d2b);
     cgui_widget_destroy(theme_probe);
-    cgui_set_system_theme_override(CGUI_SYSTEM_THEME_UNKNOWN);
+    /* Keep the remainder of the existing renderer assertions deterministic across CI hosts. */
+    cgui_set_system_theme_override(CGUI_SYSTEM_THEME_DARK);
     TestState state = {0};
     CguiRenderer renderer = {
         &state, begin_window, begin_layout, end_layout, text, button, editor, end_window,

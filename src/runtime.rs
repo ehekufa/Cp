@@ -439,7 +439,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
         if output.len() > 4 * 1024 * 1024 { return Err("вывод программы превысил лимит 4 МиБ".into()); }
         pc += 1;
     }
-    Ok(output)
+    Ok((output, variables))
 }
 
 fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<String>>, function_params: &HashMap<String, Vec<String>>, stack: &mut Vec<String>, next_inline_id: &mut usize) -> Result<Vec<String>, String> {
