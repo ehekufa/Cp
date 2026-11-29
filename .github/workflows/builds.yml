@@ -246,19 +246,46 @@ jobs:
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_struct.cp"
           expected="$(printf '3.75\n-2\nhome\ntrue\n1')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
-          test "$interpreted" = "$expected"
+          if ! interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>"$RUNNER_TEMP/struct-interpreter.stderr")"; then
+            cat "$RUNNER_TEMP/struct-interpreter.stderr" >&2
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/struct-interpreter.stderr")"
+            echo "::error title=Struct interpreter failed (base64)::$detail"
+            exit 1
+          fi
+          printf 'interpreter output: [%s]\n' "$interpreted"
+          if [ "$interpreted" != "$expected" ]; then
+            actual_b64="$(printf '%s' "$interpreted" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Struct interpreter output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
+            exit 1
+          fi
           generated_c="$RUNNER_TEMP/cph26ny-struct-backend.c"
           c_binary="$RUNNER_TEMP/cph26ny-struct-backend${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
+          if ! emit_log="$(cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c" 2>&1)"; then
+            printf '%s\n' "$emit_log"
+            detail="$(printf '%s' "$emit_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Struct C emission failed (base64)::$detail"
+            exit 1
+          fi
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -o "$c_binary"
+            compile_log="$(gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -o "$c_binary" 2>&1)" || compile_status=$?
           else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -pthread -o "$c_binary"
+            compile_log="$(cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -pthread -o "$c_binary" 2>&1)" || compile_status=$?
+          fi
+          if [ "${compile_status:-0}" -ne 0 ]; then
+            printf '%s\n' "$compile_log"
+            detail="$(printf '%s' "$compile_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Struct C compile failed (base64)::$detail"
+            exit 1
           fi
           actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
+          printf 'C output: [%s]\n' "$actual"
+          if [ "$actual" != "$expected" ]; then
+            actual_b64="$(printf '%s' "$actual" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Struct C output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
+            exit 1
+          fi
 
       - name: Smoke-test [i64] array parity in the generated C backend
         shell: bash
