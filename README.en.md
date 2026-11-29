@@ -4,7 +4,7 @@
 
 **C+ (cplang)** — my open-source programming language with a Rust frontend and C++/C11 backend. It supports basic syntax (`fn main()`, `let`, loops, structs), hybrid memory management (`Arc` and manual allocation), basic multithreading, FFI and standard modules (`json`, `fs`, `math`, `time`) 
 ## Language 
-English|[Русский](README.md) 
+English | [Русский](README.md) 
     
 ## How to build
 
