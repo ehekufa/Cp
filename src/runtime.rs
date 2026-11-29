@@ -391,7 +391,22 @@ fn joystick_event(event: Option<&str>, id: &str) -> (i64, i64, bool) {
     })
 }
 
-fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<RuntimeValue, String> {
+fn lookup_variable<'a>(
+    name: &str,
+    locals: &'a HashMap<String, RuntimeValue>,
+    globals: &'a HashMap<String, RuntimeValue>,
+) -> Option<&'a RuntimeValue> {
+    locals.get(name).or_else(|| globals.get(name))
+}
+
+fn eval_postfix(
+    postfix: &str,
+    locals: &HashMap<String, RuntimeValue>,
+    globals: &HashMap<String, RuntimeValue>,
+    ffi_functions: &HashMap<String, FfiFunction>,
+    ui: &mut UiState,
+    clicked_id: Option<&str>,
+) -> Result<RuntimeValue, String> {
     let mut stack = Vec::new();
     for token in postfix.split_whitespace() {
         if let Some(value) = token.strip_prefix('N') {
@@ -407,7 +422,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             stack.push(RuntimeValue::IntArray(Arc::new(Mutex::new(ArrayStorage { values, manual: false, freed: false }))));
         } else if let Some(name) = token.strip_prefix("IX") {
             let index = match stack.pop() { Some(RuntimeValue::Int(value)) if value >= 0 => value as usize, _ => return Err("индекс массива должен быть неотрицательным целым".into()) };
-            let array = match variables.get(name) { Some(RuntimeValue::IntArray(values)) => values, _ => return Err(format!("{name} не является массивом чисел")) };
+            let array = match lookup_variable(name, locals, globals) { Some(RuntimeValue::IntArray(values)) => values, _ => return Err(format!("{name} не является массивом чисел")) };
             let array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if array.freed { return Err(format!("обращение к освобождённому массиву {name}")); }
             stack.push(RuntimeValue::Int(*array.values.get(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?));
@@ -435,7 +450,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             }
             stack.push(RuntimeValue::Str(String::from_utf8(bytes).map_err(|_| "строка IR не является UTF-8")?));
         } else if let Some(name) = token.strip_prefix('V') {
-            stack.push(variables.get(name).cloned().ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?);
+            stack.push(lookup_variable(name, locals, globals).cloned().ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?);
         } else if let Some(call) = token.strip_prefix('C') {
             let (name, count) = call.rsplit_once(':').ok_or_else(|| format!("неверный CALL в IR: {token}"))?;
             let count: usize = count.parse().map_err(|_| format!("неверное число аргументов в CALL: {token}"))?;
@@ -540,38 +555,101 @@ fn leave_scope(variables: &mut HashMap<String, RuntimeValue>, scopes: &mut Vec<H
     Ok(())
 }
 
-fn eval_integer_expr(expr: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<i64, String> {
-    match eval_postfix(expr, variables, ffi_functions, ui, clicked_id)? {
+struct FunctionDef {
+    params: Vec<(String, String)>,
+    body: Vec<String>,
+    labels: HashMap<String, usize>,
+}
+
+struct CallFrame<'a> {
+    lines: &'a [String],
+    labels: &'a HashMap<String, usize>,
+    pc: usize,
+    locals: HashMap<String, RuntimeValue>,
+    scopes: Vec<HashMap<String, Option<RuntimeValue>>>,
+    return_target: Option<(String, &'static str)>,
+    is_main: bool,
+}
+
+fn index_labels(lines: &[String]) -> Result<HashMap<String, usize>, String> {
+    let mut labels = HashMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() == 2 && fields[0] == "LABEL" {
+            if labels.insert(fields[1].to_owned(), index).is_some() {
+                return Err(format!("повторная метка в IR: {}", fields[1]));
+            }
+        }
+    }
+    Ok(labels)
+}
+
+fn value_matches_type(value: &RuntimeValue, expected: &str) -> bool {
+    match expected {
+        "i64" => matches!(value, RuntimeValue::Int(_)),
+        "f64" => matches!(value, RuntimeValue::F64(_)),
+        "bool" => matches!(value, RuntimeValue::Bool(_)),
+        "str" => matches!(value, RuntimeValue::Str(_)),
+        "i64[]" => matches!(value, RuntimeValue::IntArray(_)),
+        _ => false,
+    }
+}
+
+fn eval_integer_expr(
+    expr: &str,
+    locals: &HashMap<String, RuntimeValue>,
+    globals: &HashMap<String, RuntimeValue>,
+    ffi_functions: &HashMap<String, FfiFunction>,
+    ui: &mut UiState,
+    clicked_id: Option<&str>,
+) -> Result<i64, String> {
+    match eval_postfix(expr, locals, globals, ffi_functions, ui, clicked_id)? {
         RuntimeValue::Int(value) => Ok(value),
         _ => Err("ожидалось целое значение в API новогодней библиотеки".into()),
     }
 }
 
-fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState,
-                    clicked_id: Option<&str>, initial_variables: &HashMap<String, RuntimeValue>)
-                    -> Result<(String, HashMap<String, RuntimeValue>), String> {
+fn execute_ir_lines(
+    lines: &[String],
+    functions: &HashMap<String, FunctionDef>,
+    ffi_functions: &HashMap<String, FfiFunction>,
+    ui: &mut UiState,
+    clicked_id: Option<&str>,
+    initial_globals: &HashMap<String, RuntimeValue>,
+) -> Result<(String, HashMap<String, RuntimeValue>), String> {
     const STEP_LIMIT: usize = 10_000_000;
-    let mut variables = initial_variables.clone();
-    let mut scopes: Vec<HashMap<String, Option<RuntimeValue>>> = vec![HashMap::new()];
-    let mut labels = HashMap::new();
-    for (index, line) in lines.iter().enumerate() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() == 2 && fields[0] == "LABEL" {
-            if labels.insert(fields[1], index).is_some() { return Err(format!("повторная метка в IR: {}", fields[1])); }
-        }
-    }
+    const MAX_CALL_DEPTH: usize = 256;
+    let mut globals = initial_globals.clone();
+    let main_labels = index_labels(lines)?;
+    let mut frames = vec![CallFrame {
+        lines,
+        labels: &main_labels,
+        pc: 0,
+        locals: HashMap::new(),
+        scopes: vec![HashMap::new()],
+        return_target: None,
+        is_main: true,
+    }];
     let mut output = String::new();
-    let mut pc = 0usize;
     let mut steps = 0usize;
-    let mut call_frames: Vec<(usize, String)> = Vec::new();
-    while pc < lines.len() {
+    while let Some(top) = frames.len().checked_sub(1) {
+        let pc = frames[top].pc;
+        let frame_lines = frames[top].lines;
+        let frame_labels = frames[top].labels;
+        if pc >= frame_lines.len() {
+            let popped = frames.pop().unwrap();
+            if popped.is_main || frames.is_empty() { break; }
+            if popped.return_target.is_some() { return Err("функция завершилась без return со значением".into()); }
+            continue;
+        }
         steps += 1;
         if steps > STEP_LIMIT { return Err("превышен лимит выполнения 10 миллионов инструкций".into()); }
-        let fields: Vec<&str> = lines[pc].split('\t').collect();
+        let line = frame_lines[pc].as_str();
+        let fields: Vec<&str> = line.split('\t').collect();
         match fields.as_slice() {
             [opcode @ ("PERSIST_I" | "PERSIST_F" | "PERSIST_B" | "PERSIST_S" | "PERSIST_A"), name, expr] => {
-                if !variables.contains_key(*name) {
-                    let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !globals.contains_key(*name) {
+                    let value = eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                     let matches_opcode = match *opcode {
                         "PERSIST_I" => matches!(&value, RuntimeValue::Int(_)),
                         "PERSIST_F" => matches!(&value, RuntimeValue::F64(_)),
@@ -581,46 +659,53 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                         _ => false,
                     };
                     if !matches_opcode { return Err(format!("неверный тип начального значения {name}")); }
-                    bind_variable(name, value, &mut variables, &mut scopes);
+                    globals.insert((*name).to_owned(), value);
                 }
             }
-            ["LET_I", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Int(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+            ["LET_I", name, expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::Int(_) => { let frame = &mut frames[top]; bind_variable(name, value, &mut frame.locals, &mut frame.scopes); }
                 _ => return Err(format!("ожидалось целое значение для {name}")),
             },
-            ["LET_F", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::F64(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+            ["LET_F", name, expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::F64(_) => { let frame = &mut frames[top]; bind_variable(name, value, &mut frame.locals, &mut frame.scopes); }
                 _ => return Err(format!("ожидалось значение f64 для {name}")),
             },
-            ["LET_B", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Bool(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+            ["LET_B", name, expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::Bool(_) => { let frame = &mut frames[top]; bind_variable(name, value, &mut frame.locals, &mut frame.scopes); }
                 _ => return Err(format!("ожидалось логическое значение для {name}")),
             },
-            ["LET_S", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Str(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+            ["LET_S", name, expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::Str(_) => { let frame = &mut frames[top]; bind_variable(name, value, &mut frame.locals, &mut frame.scopes); }
                 _ => return Err(format!("ожидалась строка для {name}")),
             },
-            ["LET_A", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::IntArray(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+            ["LET_A", name, expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::IntArray(_) => { let frame = &mut frames[top]; bind_variable(name, value, &mut frame.locals, &mut frame.scopes); }
                 _ => return Err(format!("ожидался целочисленный массив для {name}")),
             },
             ["SET_I", name, expr] | ["SET_F", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] | ["SET_A", name, expr] => {
-                let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
-                let old = variables.get(*name).ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?;
+                let value = eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let target_map = if frames[top].locals.contains_key(*name) {
+                    &mut frames[top].locals
+                } else if globals.contains_key(*name) {
+                    &mut globals
+                } else {
+                    return Err(format!("неизвестная переменная в IR: {name}"));
+                };
+                let old = target_map.get(*name).unwrap();
                 let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::F64(_), RuntimeValue::F64(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)) | (RuntimeValue::IntArray(_), RuntimeValue::IntArray(_)));
                 if !same_type { return Err(format!("несовпадение типов при присваивании {name}")); }
-                variables.insert((*name).to_owned(), value);
+                target_map.insert((*name).to_owned(), value);
             }
             ["ARRAY_SET", name, index_expr, value_expr] => {
-                let index = match eval_postfix(index_expr, &variables, ffi_functions, ui, clicked_id)? {
+                let index = match eval_postfix(index_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                     RuntimeValue::Int(value) if value >= 0 => value as usize,
                     _ => return Err("индекс массива должен быть неотрицательным целым".into()),
                 };
-                let value = match eval_postfix(value_expr, &variables, ffi_functions, ui, clicked_id)? {
+                let value = match eval_postfix(value_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                     RuntimeValue::Int(value) => value,
                     _ => return Err("массив Ran содержит только целые числа".into()),
                 };
-                match variables.get_mut(*name) {
+                match lookup_variable(name, &frames[top].locals, &globals) {
                     Some(RuntimeValue::IntArray(values)) => {
                         let mut values = values.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                         if values.freed { return Err(format!("запись в освобождённый массив {name}")); }
@@ -631,26 +716,106 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 }
             }
             ["FREE_ARRAY", expr] => {
-                let array = match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::IntArray(values) => values, _ => return Err("free ожидает массив [i64]".into()) };
+                let array = match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? { RuntimeValue::IntArray(values) => values, _ => return Err("free ожидает массив [i64]".into()) };
                 let mut array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if !array.manual { return Err("free принимает только массив, созданный через alloc_array".into()); }
                 if array.freed { return Err("двойное освобождение массива".into()); }
                 array.values = Vec::new();
                 array.freed = true;
             }
-            ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+            ["CALL", name, rest @ ..] => {
+                let callee = functions.get(*name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
+                if frames.len() >= MAX_CALL_DEPTH { return Err("превышена максимальная глубина рекурсии (256)".into()); }
+                if rest.len() != callee.params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
+                let mut callee_locals = HashMap::with_capacity(callee.params.len());
+                for ((param_name, param_type), arg_expr) in callee.params.iter().zip(rest) {
+                    let arg_val = eval_postfix(arg_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                    if !value_matches_type(&arg_val, param_type) {
+                        return Err(format!("неверный тип аргумента {param_name} при вызове {name}"));
+                    }
+                    callee_locals.insert(param_name.clone(), arg_val);
+                }
+                frames[top].pc += 1;
+                frames.push(CallFrame {
+                    lines: &callee.body,
+                    labels: &callee.labels,
+                    pc: 0,
+                    locals: callee_locals,
+                    scopes: vec![HashMap::new()],
+                    return_target: None,
+                    is_main: false,
+                });
+                continue;
+            }
+            [opcode @ ("CALL_RET_I" | "CALL_RET_F" | "CALL_RET_B" | "CALL_RET_S"), name, target, rest @ ..] => {
+                let args = if rest.last() == Some(&"") { &rest[..rest.len() - 1] } else { rest };
+                let callee = functions.get(*name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
+                if frames.len() >= MAX_CALL_DEPTH { return Err("превышена максимальная глубина рекурсии (256)".into()); }
+                if args.len() != callee.params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
+                let mut callee_locals = HashMap::with_capacity(callee.params.len());
+                for ((param_name, param_type), arg_expr) in callee.params.iter().zip(args) {
+                    let arg_val = eval_postfix(arg_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                    if !value_matches_type(&arg_val, param_type) {
+                        return Err(format!("неверный тип аргумента {param_name} при вызове {name}"));
+                    }
+                    callee_locals.insert(param_name.clone(), arg_val);
+                }
+                let expected_kind = match *opcode {
+                    "CALL_RET_I" => "I",
+                    "CALL_RET_F" => "F",
+                    "CALL_RET_B" => "B",
+                    "CALL_RET_S" => "S",
+                    _ => unreachable!(),
+                };
+                frames[top].pc += 1;
+                frames.push(CallFrame {
+                    lines: &callee.body,
+                    labels: &callee.labels,
+                    pc: 0,
+                    locals: callee_locals,
+                    scopes: vec![HashMap::new()],
+                    return_target: Some(((*target).to_owned(), expected_kind)),
+                    is_main: false,
+                });
+                continue;
+            }
+            [opcode @ ("RETURN_I" | "RETURN_F" | "RETURN_B" | "RETURN_S"), expr] => {
+                let value = eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let kind = match (*opcode, &value) {
+                    ("RETURN_I", RuntimeValue::Int(_)) => "I",
+                    ("RETURN_F", RuntimeValue::F64(_)) => "F",
+                    ("RETURN_B", RuntimeValue::Bool(_)) => "B",
+                    ("RETURN_S", RuntimeValue::Str(_)) => "S",
+                    _ => return Err(format!("неверный тип возвращаемого значения для {opcode}")),
+                };
+                let popped = frames.pop().unwrap();
+                if popped.is_main || frames.is_empty() { break; }
+                if let Some((target_name, expected_kind)) = popped.return_target {
+                    if expected_kind != kind { return Err("несовпадение типа возвращаемого значения функции".into()); }
+                    let caller = frames.last_mut().unwrap();
+                    if caller.locals.contains_key(&target_name) {
+                        caller.locals.insert(target_name, value);
+                    } else if globals.contains_key(&target_name) {
+                        globals.insert(target_name, value);
+                    } else {
+                        return Err(format!("неизвестная переменная для результата вызова: {target_name}"));
+                    }
+                }
+                continue;
+            }
+            ["PRINT_I", expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
                 _ => return Err("print ожидал целое значение".into()),
             },
-            ["PRINT_F", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+            ["PRINT_F", expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::F64(value) => { output.push_str(&value.to_string()); output.push('\n'); }
                 _ => return Err("print ожидал значение f64".into()),
             },
-            ["PRINT_B", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+            ["PRINT_B", expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Bool(value) => { output.push_str(if value { "true\n" } else { "false\n" }); }
                 _ => return Err("print ожидал логическое значение".into()),
             },
-            ["PRINT_S", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+            ["PRINT_S", expr] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Str(value) => { output.push_str(&value); output.push('\n'); }
                 _ => return Err("print ожидал строку".into()),
             },
@@ -659,7 +824,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 super::decode_hex(encoded)?;
                 let mut bounds = Vec::with_capacity(4);
                 for expression in [x_expr, y_expr, width_expr, height_expr] {
-                    match eval_postfix(expression, &variables, ffi_functions, ui, clicked_id)? {
+                    match eval_postfix(expression, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                         RuntimeValue::Int(value) if (-100000..=100000).contains(&value) => bounds.push(value),
                         RuntimeValue::Int(_) => return Err("координаты image ограничены ±100000 dp".into()),
                         _ => return Err("координаты и размеры image должны быть целыми числами".into()),
@@ -669,43 +834,43 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 ui.add_media(format!("IMAGE\t{encoded}\t{}\t{}\t{}\t{}", bounds[0], bounds[1], bounds[2], bounds[3]))?;
             }
             ["UI_JOYSTICK", x_expr, y_expr, size_expr, encoded_id] => {
-                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let size = eval_integer_expr(size_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let x = eval_integer_expr(x_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let size = eval_integer_expr(size_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 let id = super::decode_hex(encoded_id)?;
                 if id.is_empty() || id.len() > 64 { return Err("purpose/id Joystick должен содержать 1–64 байта".into()); }
                 ui.add_joystick(id, x, y, size)?;
             }
             ["UI_SCENE3D", width_expr, height_expr, depth_expr] => {
-                let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let depth = eval_integer_expr(depth_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let width = eval_integer_expr(width_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let height = eval_integer_expr(height_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let depth = eval_integer_expr(depth_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 ui.set_scene3d(width, height, depth)?;
             }
             ["UI_CAMERA3D", x_expr, y_expr, z_expr, yaw_expr] => {
-                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let z = eval_integer_expr(z_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let yaw = eval_integer_expr(yaw_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let x = eval_integer_expr(x_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let z = eval_integer_expr(z_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let yaw = eval_integer_expr(yaw_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 ui.set_camera3d(x, y, z, yaw)?;
             }
             ["UI_BOX3D", x_expr, y_expr, z_expr, width_expr, height_expr, depth_expr, color_expr] => {
-                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let z = eval_integer_expr(z_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let depth = eval_integer_expr(depth_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let color = eval_integer_expr(color_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let x = eval_integer_expr(x_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let z = eval_integer_expr(z_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let width = eval_integer_expr(width_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let height = eval_integer_expr(height_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let depth = eval_integer_expr(depth_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let color = eval_integer_expr(color_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(0..=0x00ff_ffff).contains(&color) { return Err("цвет box3d должен быть RGB 0x000000..0xffffff".into()); }
                 ui.add_box3d(x, y, z, width, height, depth, color as u32)?;
             }
             ["UI_PIXEL_RECT", x_expr, y_expr, width_expr, height_expr, color_expr] => {
-                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let color = eval_integer_expr(color_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let x = eval_integer_expr(x_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let width = eval_integer_expr(width_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let height = eval_integer_expr(height_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let color = eval_integer_expr(color_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(-100000..=100000).contains(&x) || !(-100000..=100000).contains(&y) { return Err("координаты pixel_rect ограничены ±100000 dp".into()); }
                 if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) { return Err("размер pixel_rect должен быть в диапазоне 1..4096 dp".into()); }
                 if !(0..=0x00ff_ffff).contains(&color) { return Err("цвет pixel_rect должен быть RGB 0x000000..0xffffff".into()); }
@@ -719,130 +884,79 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
             ["UI_STOP_MUSIC"] => ui.add_media("STOP_MUSIC".to_owned())?,
             ["UI_SNAKE"] => ui.add_media("SNAKE".to_owned())?,
             ["NEW_YEAR_POS", x_expr, y_expr] => {
-                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let x = eval_integer_expr(x_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(-100000..=100000).contains(&x) || !(-100000..=100000).contains(&y) { return Err("координаты ёлки ограничены ±100000 dp".into()); }
                 ui.add_media(format!("TREE_POS\t{x}\t{y}"))?;
             }
             ["NEW_YEAR_SIZE", width_expr, height_expr] => {
-                let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let width = eval_integer_expr(width_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let height = eval_integer_expr(height_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(1..=100000).contains(&width) || !(1..=100000).contains(&height) { return Err("размер ёлки должен быть в диапазоне 1..100000 dp".into()); }
                 ui.add_media(format!("TREE_SIZE\t{width}\t{height}"))?;
             }
             ["NEW_YEAR_TIERS", count_expr] => {
-                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let count = eval_integer_expr(count_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(1..=12).contains(&count) { return Err("число ярусов ёлки должно быть в диапазоне 1..12".into()); }
                 ui.add_media(format!("TREE_TIERS\t{count}"))?;
             }
             ["NEW_YEAR_STYLE", snow_expr, star_expr] => {
-                let snow = match eval_postfix(snow_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: snow должен быть bool".into()) };
-                let star = match eval_postfix(star_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: has_star должен быть bool".into()) };
+                let snow = match eval_postfix(snow_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: snow должен быть bool".into()) };
+                let star = match eval_postfix(star_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: has_star должен быть bool".into()) };
                 ui.add_media(format!("TREE_STYLE\t{}\t{}", snow, star))?;
             }
             ["NEW_YEAR_LIGHTS", count_expr, mode_expr] => {
-                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let count = eval_integer_expr(count_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(0..=512).contains(&count) { return Err("количество огоньков должно быть в диапазоне 0..512".into()); }
-                let mode = match eval_postfix(mode_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Str(value) if value == "static" || value == "blink" => value, _ => return Err("режим огоньков должен быть static или blink".into()) };
+                let mode = match eval_postfix(mode_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? { RuntimeValue::Str(value) if value == "static" || value == "blink" => value, _ => return Err("режим огоньков должен быть static или blink".into()) };
                 ui.add_media(format!("TREE_LIGHTS\t{count}\t{mode}"))?;
             }
             ["NEW_YEAR_TREE_DRAW"] => ui.add_media("TREE_DRAW".to_owned())?,
             ["NEW_YEAR_SNOW_CONFIG", count_expr, speed_expr] => {
-                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
-                let speed = eval_integer_expr(speed_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let count = eval_integer_expr(count_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
+                let speed = eval_integer_expr(speed_expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)?;
                 if !(0..=5000).contains(&count) || !(1..=1000).contains(&speed) { return Err("snow_config: count должен быть 0..5000, speed — 1..1000".into()); }
                 ui.add_media(format!("SNOW_CONFIG\t{count}\t{speed}"))?;
             }
             ["NEW_YEAR_SNOW_DRAW"] => ui.add_media("SNOW_DRAW".to_owned())?,
-            ["SCOPE_BEGIN"] => scopes.push(HashMap::new()),
-            ["SCOPE_END"] => leave_scope(&mut variables, &mut scopes)?,
-            ["CALL_FRAME_BEGIN", return_label] => call_frames.push((scopes.len(), (*return_label).to_owned())),
-            ["FUNCTION_RETURN", return_label] => {
-                let (scope_depth, expected_label) = call_frames.last().ok_or_else(|| "FUNCTION_RETURN вне вызова функции".to_owned())?;
-                if expected_label.as_str() != *return_label { return Err("метка возврата функции не совпадает".into()); }
-                while scopes.len() > *scope_depth { leave_scope(&mut variables, &mut scopes)?; }
-                pc = *labels.get(*return_label).ok_or_else(|| format!("неизвестная метка возврата функции: {return_label}"))?;
-                continue;
+            ["SCOPE_BEGIN"] => frames[top].scopes.push(HashMap::new()),
+            ["SCOPE_END"] => {
+                let frame = &mut frames[top];
+                leave_scope(&mut frame.locals, &mut frame.scopes)?;
             }
-            ["CALL_FRAME_END"] => { call_frames.pop().ok_or_else(|| "CALL_FRAME_END без CALL_FRAME_BEGIN".to_owned())?; }
+            ["SCOPE_UNWIND", count] => {
+                let count: usize = count.parse().map_err(|_| format!("неверный SCOPE_UNWIND: {count}"))?;
+                let frame = &mut frames[top];
+                for _ in 0..count {
+                    leave_scope(&mut frame.locals, &mut frame.scopes)?;
+                }
+            }
             ["JUMP", label] => {
-                pc = *labels.get(label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
+                frames[top].pc = *frame_labels.get(*label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
                 continue;
             }
-            ["JUMP_IF_FALSE", expr, label] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+            ["JUMP_IF_FALSE", expr, label] => match eval_postfix(expr, &frames[top].locals, &globals, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Bool(false) => {
-                    pc = *labels.get(label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
+                    frames[top].pc = *frame_labels.get(*label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
                     continue;
                 }
                 RuntimeValue::Bool(true) => {}
                 _ => return Err("условие перехода должно быть bool".into()),
             },
             ["LABEL", _] => {}
-            ["RETURN"] => break,
+            ["RETURN"] => {
+                let popped = frames.pop().unwrap();
+                if popped.is_main || frames.is_empty() { break; }
+                if popped.return_target.is_some() { return Err("функция завершилась без return со значением".into()); }
+                continue;
+            }
             ["MISSING_RETURN"] => return Err("функция завершилась без return со значением".into()),
-            _ => return Err(format!("неизвестная инструкция IR: {}", lines[pc])),
+            _ => return Err(format!("неизвестная инструкция IR: {line}")),
         }
         if output.len() > 4 * 1024 * 1024 { return Err("вывод программы превысил лимит 4 МиБ".into()); }
-        pc += 1;
+        frames[top].pc += 1;
     }
-    Ok((output, variables))
-}
-
-fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<String>>, function_params: &HashMap<String, Vec<String>>, stack: &mut Vec<String>, next_inline_id: &mut usize) -> Result<Vec<String>, String> {
-    let mut expanded = Vec::new();
-    for line in lines {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let (name, target, args) = match fields.as_slice() {
-            ["CALL", name] => (*name, None, &fields[2..]),
-            ["CALL", name, rest @ ..] => (*name, None, rest),
-            [opcode, name, target, rest @ ..] if opcode.starts_with("CALL_RET_") => (*name, Some((*target, match *opcode { "CALL_RET_I" => "SET_I", "CALL_RET_F" => "SET_F", "CALL_RET_B" => "SET_B", "CALL_RET_S" => "SET_S", _ => return Err(format!("неизвестный тип возврата в IR: {opcode}")) })), rest),
-            _ => { expanded.push(line.clone()); continue; }
-        };
-        let args = if target.is_some() && args.last() == Some(&"") { &args[..args.len() - 1] } else { args };
-        if stack.len() >= 64 { return Err("глубина вызовов функций превышает 64".into()); }
-        if stack.iter().any(|active| active == name) { return Err(format!("рекурсивный вызов функции пока не поддерживается: {name}")); }
-        let body = functions.get(name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
-        let params = function_params.get(name).ok_or_else(|| format!("нет сигнатуры функции: {name}"))?;
-        if args.len() != params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
-        let inline_id = *next_inline_id;
-        *next_inline_id = (*next_inline_id).checked_add(1).ok_or_else(|| "слишком много вызовов функций".to_owned())?;
-        let return_label = format!("__inline_{inline_id}_return");
-        let mut label_map = HashMap::new();
-        for body_line in body {
-            let fields: Vec<&str> = body_line.split('\t').collect();
-            if fields.len() == 2 && fields[0] == "LABEL" {
-                label_map.insert(fields[1].to_owned(), format!("__inline_{inline_id}_{}", fields[1]));
-            }
-        }
-        let renamed_body: Vec<String> = body.iter().map(|body_line| {
-            let fields: Vec<&str> = body_line.split('\t').collect();
-            match fields.as_slice() {
-                ["LABEL", label] | ["JUMP", label] => format!("{}\t{}", fields[0], label_map.get(*label).map(String::as_str).unwrap_or(*label)),
-                ["JUMP_IF_FALSE", expr, label] => format!("JUMP_IF_FALSE\t{expr}\t{}", label_map.get(*label).map(String::as_str).unwrap_or(*label)),
-                ["RETURN"] => format!("FUNCTION_RETURN\t{return_label}"),
-                ["RETURN_I" | "RETURN_F" | "RETURN_B" | "RETURN_S", expr] => {
-                    if let Some((target, set_opcode)) = target { format!("{set_opcode}\t{target}\t{expr}\nFUNCTION_RETURN\t{return_label}") }
-                    else { format!("FUNCTION_RETURN\t{return_label}") }
-                }
-                _ => body_line.clone(),
-            }
-        }).collect();
-        stack.push(name.to_owned());
-        expanded.push(format!("CALL_FRAME_BEGIN\t{return_label}"));
-        expanded.push("SCOPE_BEGIN".to_owned());
-        for (param, arg) in params.iter().zip(args) {
-            let (param_name, param_type) = param.split_once(':').ok_or_else(|| format!("неверный тип параметра функции {name}"))?;
-            let opcode = match param_type { "i64" => "LET_I", "f64" => "LET_F", "bool" => "LET_B", "str" => "LET_S", "i64[]" => "LET_A", _ => return Err(format!("неподдерживаемый тип параметра {param_type}")) };
-            expanded.push(format!("{opcode}\t{param_name}\t{arg}"));
-        }
-        let renamed_body: Vec<String> = renamed_body.iter().flat_map(|line| line.split('\n').map(str::to_owned)).collect();
-        expanded.extend(expand_function_calls(&renamed_body, functions, function_params, stack, next_inline_id)?);
-        expanded.push("SCOPE_END".to_owned());
-        expanded.push(format!("LABEL\t{return_label}"));
-        expanded.push("CALL_FRAME_END".to_owned());
-        stack.pop();
-    }
-    Ok(expanded)
+    Ok((output, globals))
 }
 
 pub fn run_source(src: &str) -> Result<String, String> {
@@ -868,11 +982,10 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
             return Err(format!("повторное FFI имя в IR: {}", fields[1]));
         }
     }
-    let mut functions: HashMap<String, Vec<String>> = HashMap::new();
-    let mut function_params: HashMap<String, Vec<String>> = HashMap::new();
+    let mut functions: HashMap<String, FunctionDef> = HashMap::new();
     let mut global_lines = Vec::new();
     let mut main_lines = Vec::new();
-    let mut active_function: Option<(String, Vec<String>, Vec<String>)> = None;
+    let mut active_function: Option<(String, Vec<(String, String)>, Vec<String>)> = None;
     let mut in_main = false;
     for line in ir.lines().skip(1) {
         if line.starts_with("FUNC_BEGIN\t") {
@@ -880,12 +993,22 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() != 3 || fields[0] != "FUNC_BEGIN" { return Err("поврежденное объявление FUNC_BEGIN в IR".into()); }
             let name = fields[1].to_owned();
-            let params = if fields[2].is_empty() || fields[2] == "-" { Vec::new() } else { fields[2].split(',').map(str::to_owned).collect() };
+            let params = if fields[2].is_empty() || fields[2] == "-" { Vec::new() } else {
+                fields[2].split(',').map(|spec| {
+                    let (param_name, param_type) = spec.split_once(':').ok_or_else(|| format!("неверный параметр функции {name}: {spec}"))?;
+                    if !matches!(param_type, "i64" | "f64" | "bool" | "str" | "i64[]") {
+                        return Err(format!("неподдерживаемый тип параметра {param_type}"));
+                    }
+                    Ok((param_name.to_owned(), param_type.to_owned()))
+                }).collect::<Result<Vec<_>, String>>()?
+            };
             active_function = Some((name, params, Vec::new()));
         } else if let Some(name) = line.strip_prefix("FUNC_END\t") {
             let (active_name, params, body) = active_function.take().ok_or_else(|| "FUNC_END без FUNC_BEGIN".to_owned())?;
-            if active_name != name || functions.insert(name.to_owned(), body).is_some() { return Err(format!("повторная или несогласованная функция в IR: {name}")); }
-            function_params.insert(name.to_owned(), params);
+            let labels = index_labels(&body)?;
+            if active_name != name || functions.insert(name.to_owned(), FunctionDef { params, body, labels }).is_some() {
+                return Err(format!("повторная или несогласованная функция в IR: {name}"));
+            }
         } else if line == "MAIN_BEGIN" {
             if in_main { return Err("повторный MAIN_BEGIN в IR".into()); }
             in_main = true;
@@ -907,8 +1030,6 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
         }
     }
     if active_function.is_some() || in_main { return Err("незакрытое объявление функции в IR".into()); }
-    let mut inline_counter = 0usize;
-    main_lines = expand_function_calls(&main_lines, &functions, &function_params, &mut Vec::new(), &mut inline_counter)?;
     let global_names: Vec<String> = global_lines.iter().filter_map(|line| {
         line.split('\t').nth(1).map(str::to_owned)
     }).collect();
@@ -954,7 +1075,7 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     for operation in operations {
         match operation {
             Operation::Main(lines) => {
-                let (text, variables) = execute_ir_lines(&lines, &ffi_functions, &mut ui, clicked_id, &saved_globals)?;
+                let (text, variables) = execute_ir_lines(&lines, &functions, &ffi_functions, &mut ui, clicked_id, &saved_globals)?;
                 output.push_str(&text);
                 saved_globals = variables.into_iter()
                     .filter(|(name, _)| global_names.iter().any(|global| global == name))
@@ -965,7 +1086,8 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
                 let worker = std::thread::Builder::new().name("ran-spawn".to_owned())
                     .spawn(move || {
                         let mut task_ui = UiState::default();
-                        execute_ir_lines(&lines, &task_ffi, &mut task_ui, None, &HashMap::new()).map(|(text, _)| text)
+                        let empty_functions = HashMap::new();
+                        execute_ir_lines(&lines, &empty_functions, &task_ffi, &mut task_ui, None, &HashMap::new()).map(|(text, _)| text)
                     })
                     .map_err(|error| format!("не удалось создать spawn-задачу: {error}"))?;
                 workers.push(worker);

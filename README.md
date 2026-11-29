@@ -2,7 +2,7 @@
 
 # Ran (ranlang) 1.0.0 — RnH26NY New Year Edition
 
-**Ran (ranlang)** — my open-source programming language with `.rn` source files, `.rh` headers, the `rn` CLI, a Rust frontend, and a C++/C11 backend. It supports basic syntax (`fn main()`, `let`, loops, structs), hybrid memory management (`Arc` and manual allocation), basic multithreading, FFI and standard modules (`json`, `fs`, `math`, `time`).
+**Ran (ranlang)** — my open-source programming language with `.rn` source files, `.rh` headers, the `rn` CLI, a Rust frontend, and a C++/C11 backend. It supports `fn main()`, recursive functions, `let`/`let mut`, loops, nested `struct`s, `enum`/`match`, block-scoped `defer`, hybrid memory management (`Arc` and manual allocation), basic multithreading, FFI, and standard modules (`json`, `fs`, `math`, `time`).
 
 > **Why Ran?** The language is named after **Rán**, the Norse goddess of water and the sea.
 
@@ -24,7 +24,7 @@ cargo run -- build examples/hello.rn -o hello
 ./hello
 ```
 
-It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI library and Android support (JNI + OpenGL ES 3.0). Still in active development, so recursion, nested structs, `enum`/`match` and `defer` aren't implemented yet.
+It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI library and Android support (JNI + OpenGL ES 3.0). Direct & mutual recursion, nested structs, unit and tagged payload `enum`/`match` (statements and expressions), and LIFO block-scoped `defer` work in both the interpreter and the generated C11 backend (see `examples/backend_language_features.rn`). Still in active development!
 
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/ranlang/releases).
