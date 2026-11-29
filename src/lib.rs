@@ -112,6 +112,19 @@ mod tests {
     }
 
     #[test]
+    fn joystick_axes_persist_between_host_tick_events_and_reset_on_release() {
+        let source = r#"fn main() { Joystick(120, 240, 96, "move"); print(joystick_x("move")); print(joystick_y("move")); print(joystick_active("move")); }"#;
+        let initial = compiler::run_source_with_event(source, None).unwrap();
+        assert!(initial.contains("0\n0\nfalse\n"));
+        let moved = compiler::run_source_with_event(source, Some("__cplus_joy__:6d6f7665:75:-25:1")).unwrap();
+        assert!(moved.contains("75\n-25\ntrue\n"));
+        let tick = compiler::run_source_with_event(source, Some("__cplus_tick")).unwrap();
+        assert!(tick.contains("75\n-25\ntrue\n"));
+        let released = compiler::run_source_with_event(source, Some("__cplus_joy__:6d6f7665:0:0:0")).unwrap();
+        assert!(released.contains("0\n0\nfalse\n"));
+    }
+
+    #[test]
     fn c_abi_runs_builtin_ui_buttons_with_click_events() {
         let source = r#"fn main() { label("Привет"); if (button("play", "Играть")) { print("clicked"); } }"#;
         let initial = compiler::run_source_with_event(source, None).unwrap();

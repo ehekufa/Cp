@@ -26,7 +26,7 @@ pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
-enum Expr { Int(i64), Bool(bool), Str(String), Array(Vec<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
+enum Expr { Int(i64), Bool(bool), Str(String), Array(Vec<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
 struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
 
 impl Parser {
@@ -274,6 +274,24 @@ impl Parser {
                 };
                 if encoded.is_empty() { self.ir.push_str(&format!("{opcode}\n")); }
                 else { self.ir.push_str(&format!("{opcode}\t{}\n", encoded.join("\t"))); }
+            }
+            "joystick" | "Joystick" => {
+                if self.in_task { return Err("Joystick нельзя вызывать внутри spawn".into()); }
+                self.expect(Token::LParen, "(")?;
+                let mut args = Vec::with_capacity(4);
+                for index in 0..4 {
+                    if index > 0 { self.expect(Token::Comma, ",")?; }
+                    args.push(self.expr(0)?);
+                }
+                self.expect(Token::RParen, ")")?;
+                self.expect(Token::Semicolon, ";")?;
+                if self.ty(&args[0])? != Ty::Int || self.ty(&args[1])? != Ty::Int || self.ty(&args[2])? != Ty::Int {
+                    return Err("Joystick ожидает целые X, Y и Size, затем строковый purpose/id".into());
+                }
+                let purpose = match &args[3] { Expr::Str(value) => value, _ => return Err("четвёртый аргумент Joystick должен быть строковым purpose/id".into()) };
+                if purpose.is_empty() || purpose.len() > 64 { return Err("purpose/id Joystick должен содержать 1–64 байта".into()); }
+                let encoded: Vec<String> = args[..3].iter().map(|arg| self.ir_expr(arg)).collect();
+                self.ir.push_str(&format!("UI_JOYSTICK\t{}\t{}\t{}\t{}\n", encoded[0], encoded[1], encoded[2], hex(purpose.as_bytes())));
             }
             "scene3d" | "box3d" => {
                 if self.in_task { return Err(format!("{keyword} нельзя вызывать внутри spawn")); }
@@ -529,7 +547,17 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen, ")")?;
-                    if name == "tick" {
+                    if name == "joystick_x" || name == "joystick_y" || name == "joystick_active" {
+                        if self.in_task { return Err(format!("{name} нельзя вызывать внутри spawn")); }
+                        if args.len() != 1 { return Err(format!("{name} ожидает один строковый purpose/id")); }
+                        let id = match args.pop().unwrap() { Expr::Str(value) => value, _ => return Err(format!("аргумент {name} должен быть строковым purpose/id")) };
+                        if id.is_empty() || id.len() > 64 { return Err(format!("purpose/id {name} должен содержать 1–64 байта")); }
+                        match name.as_str() {
+                            "joystick_x" => Expr::JoystickX(id),
+                            "joystick_y" => Expr::JoystickY(id),
+                            _ => Expr::JoystickActive(id),
+                        }
+                    } else if name == "tick" {
                         if self.in_task { return Err("tick нельзя вызывать внутри spawn".into()); }
                         if !args.is_empty() { return Err("tick не принимает аргументы".into()); }
                         Expr::Button("__cplus_tick".into(), String::new())
@@ -585,7 +613,8 @@ impl Parser {
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Str(_) => Ok(Ty::Str),
             Expr::Var(name) => self.vars.get(name).copied().ok_or_else(|| format!("необъявленная переменная: {name}")),
-            Expr::Button(_, _) => Ok(Ty::Bool),
+            Expr::Button(_, _) | Expr::JoystickActive(_) => Ok(Ty::Bool),
+            Expr::JoystickX(_) | Expr::JoystickY(_) => Ok(Ty::Int),
             Expr::Call(name, args) => {
                 let function = self.ffi_functions.get(name).ok_or_else(|| format!("необъявленная внешняя функция: {name}"))?;
                 if args.len() != function.params.len() { return Err(format!("{name} ожидает {} аргументов, получено {}", function.params.len(), args.len())); }
@@ -641,6 +670,9 @@ impl Parser {
                 out.push(format!("C{name}:{}", args.len()));
             }
             Expr::Button(id, label) => out.push(format!("Q{}:{}", hex(id.as_bytes()), hex(label.as_bytes()))),
+            Expr::JoystickX(id) => out.push(format!("JX{}", hex(id.as_bytes()))),
+            Expr::JoystickY(id) => out.push(format!("JY{}", hex(id.as_bytes()))),
+            Expr::JoystickActive(id) => out.push(format!("JA{}", hex(id.as_bytes()))),
             Expr::Unsafe(value) => Self::postfix(value, out),
             Expr::Unary(op, value) => { Self::postfix(value, out); out.push((*op).into()); }
             Expr::Binary(left, op, right) => {
@@ -670,7 +702,7 @@ fn contains_variable(expr: &Expr) -> bool {
         Expr::Array(values) => values.iter().any(contains_variable),
         Expr::Unary(_, value) => contains_variable(value),
         Expr::Call(_, args) => args.iter().any(contains_variable),
-        Expr::Button(_, _) => false,
+        Expr::Button(_, _) | Expr::JoystickX(_) | Expr::JoystickY(_) | Expr::JoystickActive(_) => false,
         Expr::Unsafe(value) => contains_variable(value),
         Expr::Binary(left, _, right) => contains_variable(left) || contains_variable(right),
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) => false,
@@ -679,7 +711,7 @@ fn contains_variable(expr: &Expr) -> bool {
 fn contains_ffi_call(expr: &Expr) -> bool {
     match expr {
         Expr::Call(_, _) => true,
-        Expr::Button(_, _) => false,
+        Expr::Button(_, _) | Expr::JoystickX(_) | Expr::JoystickY(_) | Expr::JoystickActive(_) => false,
         Expr::Unary(_, value) | Expr::Unsafe(value) => contains_ffi_call(value),
         Expr::Binary(left, _, right) => contains_ffi_call(left) || contains_ffi_call(right),
         Expr::Array(values) => values.iter().any(contains_ffi_call),
@@ -689,7 +721,7 @@ fn contains_ffi_call(expr: &Expr) -> bool {
 }
 fn contains_button(expr: &Expr) -> bool {
     match expr {
-        Expr::Button(_, _) => true,
+        Expr::Button(_, _) | Expr::JoystickX(_) | Expr::JoystickY(_) | Expr::JoystickActive(_) => true,
         Expr::Call(_, args) => args.iter().any(contains_button),
         Expr::Unary(_, value) | Expr::Unsafe(value) => contains_button(value),
         Expr::Binary(left, _, right) => contains_button(left) || contains_button(right),
@@ -873,6 +905,21 @@ mod project_import_tests {
         assert!(compile(wrong_array).unwrap_err().contains("ожидался i64[]"));
         let wrong_scalar = "fn show(value: i64) { print(value); } fn main() { show([1, 2]); }";
         assert!(compile(wrong_scalar).unwrap_err().contains("получен i64[]"));
+    }
+
+    #[test]
+    fn joystick_command_accepts_position_size_and_purpose() {
+        let output = run_source(r#"fn main() { Joystick(120, 240, 96, "move"); }"#).unwrap();
+        assert!(output.contains("\u{1e}JOYSTICK\t120\t240\t96\t6d6f7665\n"));
+        assert!(super::runtime::run_source_with_event(r#"fn main() { Joystick(120, 240, 12, "move"); }"#, None).unwrap_err().contains("Size — 24..512 dp"));
+    }
+
+    #[test]
+    fn capsule_shooter_example_compiles_and_emits_two_joysticks() {
+        let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
+        assert!(output.contains("\u{1e}SCENE3D\t18\t2\t12\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t160\t720\t112\t6d6f7665\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t840\t720\t112\t61696d\n"));
     }
 
     #[test]

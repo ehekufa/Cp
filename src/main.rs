@@ -92,6 +92,10 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
             let fields: Vec<&str> = pixel_fields.split('\t').collect();
             if fields.len() != 5 { return Err("поврежденная команда pixel_rect в runtime".into()); }
             output.push_str(&format!("[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК] {},{} {}x{} dp #{} (визуализация доступна в Android host)\n", fields[0], fields[1], fields[2], fields[3], fields[4]));
+        } else if let Some(joystick_fields) = content.strip_prefix("\x1eJOYSTICK\t") {
+            let fields: Vec<&str> = joystick_fields.split('\t').collect();
+            if fields.len() != 4 { return Err("поврежденная команда Joystick в runtime".into()); }
+            output.push_str(&format!("[ДЖОЙСТИК] центр {},{} (0..1000), диаметр {} dp · назначение {}\n", fields[0], fields[1], fields[2], decode_hex(fields[3])?));
         } else if let Some(scene_fields) = content.strip_prefix("\x1eSCENE3D\t") {
             let fields: Vec<&str> = scene_fields.split('\t').collect();
             if fields.len() != 3 { return Err("поврежденная команда scene3d в runtime".into()); }

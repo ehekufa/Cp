@@ -2,7 +2,6 @@
 fn main() {
     label("МИНИ-ИГРЫ НА C+");
     print("Выбирай игру и изучай её исходный код в файлах проекта.");
-    game("Змейка · исходный код C+", "snake.cp");
     game("Снежная задачка", "quiz.cp");
-    game("3D-змейка · шесть направлений", "snake_3d.cp");
+    game("Capsule Clash · twin-stick shooter", "capsule_shooter.cp");
 }

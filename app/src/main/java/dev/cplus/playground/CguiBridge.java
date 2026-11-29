@@ -68,6 +68,11 @@ final class CguiBridge {
         }
     }
 
+    static final class JoystickCommand {
+        final String id; final int x, y, size;
+        JoystickCommand(String id, int x, int y, int size) { this.id = id; this.x = x; this.y = y; this.size = size; }
+    }
+
     static final class PixelRectCommand {
         final int x, y, width, height;
         final int color;
@@ -95,16 +100,17 @@ final class CguiBridge {
         final List<ImageCommand> images;
         final List<PixelRectCommand> pixelRects;
         final List<Box3DCommand> boxes3d;
+        final List<JoystickCommand> joysticks;
         final int sceneWidth, sceneHeight, sceneDepth;
         final List<AudioCommand> audio;
         final boolean launchSnake;
         final NewYearScene newYearScene;
         ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio, boolean launchSnake) {
-            this(text, labels, buttons, images, new ArrayList<>(), new ArrayList<>(), 0, 0, 0, audio, launchSnake, null);
+            this(text, labels, buttons, images, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), 0, 0, 0, audio, launchSnake, null);
         }
-        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<PixelRectCommand> pixelRects, List<Box3DCommand> boxes3d, int sceneWidth, int sceneHeight, int sceneDepth, List<AudioCommand> audio, boolean launchSnake, NewYearScene newYearScene) {
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<PixelRectCommand> pixelRects, List<Box3DCommand> boxes3d, List<JoystickCommand> joysticks, int sceneWidth, int sceneHeight, int sceneDepth, List<AudioCommand> audio, boolean launchSnake, NewYearScene newYearScene) {
             this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.pixelRects = pixelRects; this.boxes3d = boxes3d;
-            this.sceneWidth = sceneWidth; this.sceneHeight = sceneHeight; this.sceneDepth = sceneDepth;
+            this.joysticks = joysticks; this.sceneWidth = sceneWidth; this.sceneHeight = sceneHeight; this.sceneDepth = sceneDepth;
             this.audio = audio; this.launchSnake = launchSnake; this.newYearScene = newYearScene;
         }
     }
@@ -164,6 +170,7 @@ final class CguiBridge {
         List<ImageCommand> images = new ArrayList<>();
         List<PixelRectCommand> pixelRects = new ArrayList<>();
         List<Box3DCommand> boxes3d = new ArrayList<>();
+        List<JoystickCommand> joysticks = new ArrayList<>();
         int sceneWidth = 0, sceneHeight = 0, sceneDepth = 0;
         List<AudioCommand> audio = new ArrayList<>();
         boolean launchSnake = false;
@@ -189,6 +196,14 @@ final class CguiBridge {
                 sceneWidth = Integer.parseInt(fields[0]); sceneHeight = Integer.parseInt(fields[1]); sceneDepth = Integer.parseInt(fields[2]);
                 if (sceneWidth < 1 || sceneHeight < 1 || sceneDepth < 1 || sceneWidth > 32 || sceneHeight > 32 || sceneDepth > 32 || (long) sceneWidth * sceneHeight * sceneDepth > 4096) throw new IllegalArgumentException("Недопустимый объём scene3d.");
                 boxes3d.clear();
+            } else if (line.startsWith(UI_SEPARATOR + "JOYSTICK\t")) {
+                String[] fields = line.substring(UI_SEPARATOR.length() + 9).split("\\t", -1);
+                if (fields.length != 4 || joysticks.size() >= 8) throw new IllegalArgumentException("Повреждена команда Joystick в UI IR.");
+                int x = Integer.parseInt(fields[0]), y = Integer.parseInt(fields[1]), size = Integer.parseInt(fields[2]);
+                String id = decodeHex(fields[3]);
+                if (id.isEmpty() || id.getBytes(StandardCharsets.UTF_8).length > 64 || x < 0 || x > 1000 || y < 0 || y > 1000 || size < 24 || size > 512) throw new IllegalArgumentException("Недопустимые параметры Joystick в UI IR.");
+                for (JoystickCommand existing : joysticks) if (existing.id.equals(id)) throw new IllegalArgumentException("Повторяющийся purpose/id Joystick в UI IR.");
+                joysticks.add(new JoystickCommand(id, x, y, size));
             } else if (line.startsWith(UI_SEPARATOR + "BOX3D\t")) {
                 String[] fields = line.substring(UI_SEPARATOR.length() + 6).split("\\t", -1);
                 if (fields.length != 7 || boxes3d.size() >= 1024 || sceneWidth == 0) throw new IllegalArgumentException("Повреждена команда box3d в UI IR.");
@@ -239,7 +254,7 @@ final class CguiBridge {
                 text.append(line).append('\n');
             }
         }
-        return new ProgramResult(text.toString(), labels, buttons, images, pixelRects, boxes3d, sceneWidth, sceneHeight, sceneDepth, audio, launchSnake, hasNewYearScene ? newYearScene : null);
+        return new ProgramResult(text.toString(), labels, buttons, images, pixelRects, boxes3d, joysticks, sceneWidth, sceneHeight, sceneDepth, audio, launchSnake, hasNewYearScene ? newYearScene : null);
     }
 
     private static String[] sceneFields(String line, String command, int count) {

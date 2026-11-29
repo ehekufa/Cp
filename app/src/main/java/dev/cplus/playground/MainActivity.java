@@ -6,6 +6,8 @@ import android.content.res.AssetManager;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.media.MediaPlayer;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
@@ -23,6 +25,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -30,13 +34,14 @@ import java.util.concurrent.Executors;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-/** Android host for the C+ 3D Snake game and native OpenGL ES renderer. */
+/** Android host for C+ 3D games and the native OpenGL ES renderer. */
 public final class MainActivity extends Activity {
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
+    private final Map<String, JoystickView> joystickViews = new HashMap<>();
     private NativeSurface surface;
     private FrameLayout rootLayout;
     private LinearLayout game3dOverlay;
@@ -116,7 +121,7 @@ public final class MainActivity extends Activity {
         });
         surface.requestApplyInsets();
         applySystemTheme();
-        launchSnakeAtStartup();
+        launchDefaultGameAtStartup();
     }
 
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + 0.5f); }
@@ -141,14 +146,14 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(dark ? 0xff120d18 : 0xfff3edf7);
     }
 
-    private void launchSnakeAtStartup() {
+    private void launchDefaultGameAtStartup() {
         worker.execute(() -> {
             try {
-                activePath = "test/snake_3d.cp";
+                activePath = "test/capsule_shooter.cp";
                 activeSource = readProjectSource(activePath);
                 showProgramResult(CguiBridge.runProgram(activeSource, null));
             } catch (Exception error) {
-                publish("", "Ошибка запуска 3D-змейки: " + error.getMessage(), false);
+                publish("", "Ошибка запуска Capsule Clash: " + error.getMessage(), false);
             }
         });
     }
@@ -186,11 +191,13 @@ public final class MainActivity extends Activity {
                 surface.setNewYearScene(null);
                 surface.set3dScene(result.sceneWidth, result.sceneHeight, result.sceneDepth, result.boxes3d);
                 configure3dControls(result.buttons);
+                configureJoysticks(result.joysticks);
                 game3dOverlay.setVisibility(android.view.View.VISIBLE);
             } else {
                 surface.setNewYearScene(result.newYearScene);
                 surface.set3dScene(0, 0, 0, new ArrayList<>());
                 game3dOverlay.setVisibility(android.view.View.GONE);
+                configureJoysticks(new ArrayList<>());
             }
         });
         StringBuilder display = new StringBuilder();
@@ -237,6 +244,74 @@ public final class MainActivity extends Activity {
                 String source = activeSource;
                 if (source != null) worker.execute(() -> showProgramResult(CguiBridge.runProgram(source, item.id)));
             });
+        }
+    }
+
+    private void configureJoysticks(List<CguiBridge.JoystickCommand> commands) {
+        Set<String> keep = new HashSet<>();
+        for (CguiBridge.JoystickCommand command : commands) {
+            keep.add(command.id);
+            JoystickView view = joystickViews.get(command.id);
+            if (view == null) {
+                view = new JoystickView(command);
+                joystickViews.put(command.id, view);
+                rootLayout.addView(view);
+            } else view.update(command);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(command.size), dp(command.size));
+            float density = getResources().getDisplayMetrics().density;
+            float logicalWidth = (rootLayout.getWidth() > 0 ? rootLayout.getWidth() : getResources().getDisplayMetrics().widthPixels) / density;
+            float logicalHeight = (rootLayout.getHeight() > 0 ? rootLayout.getHeight() : getResources().getDisplayMetrics().heightPixels) / density;
+            params.leftMargin = dp(Math.round(logicalWidth * command.x / 1000f) - command.size / 2);
+            params.topMargin = dp(Math.round(logicalHeight * command.y / 1000f) - command.size / 2);
+            view.setLayoutParams(params);
+            view.setVisibility(android.view.View.VISIBLE);
+        }
+        for (Map.Entry<String, JoystickView> entry : joystickViews.entrySet()) {
+            if (!keep.contains(entry.getKey())) entry.getValue().setVisibility(android.view.View.GONE);
+        }
+    }
+
+    private String joystickEvent(String id, int x, int y, boolean active) {
+        byte[] bytes = id.getBytes(StandardCharsets.UTF_8);
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
+        return "__cplus_joy__:" + hex + ":" + x + ":" + y + ":" + (active ? "1" : "0");
+    }
+
+    private final class JoystickView extends android.view.View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private CguiBridge.JoystickCommand command;
+        private int lastX = Integer.MIN_VALUE, lastY = Integer.MIN_VALUE;
+        private float knobX, knobY;
+        JoystickView(CguiBridge.JoystickCommand command) { super(MainActivity.this); this.command = command; setClickable(true); }
+        void update(CguiBridge.JoystickCommand value) { command = value; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f, radius = Math.min(cx, cy) * 0.88f;
+            paint.setColor(0x99507096); canvas.drawCircle(cx, cy, radius, paint);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(2)); paint.setColor(0xffb4cee8); canvas.drawCircle(cx, cy, radius, paint);
+            paint.setStyle(Paint.Style.FILL); paint.setColor(0xff70b9ff); canvas.drawCircle(cx + knobX * radius, cy - knobY * radius, radius * 0.34f, paint);
+        }
+        private boolean send(MotionEvent event, boolean active) {
+            float radius = Math.max(1f, Math.min(getWidth(), getHeight()) * 0.44f);
+            float dx = active ? event.getX() - getWidth() * .5f : 0f;
+            float dy = active ? event.getY() - getHeight() * .5f : 0f;
+            float distance = (float)Math.sqrt(dx * dx + dy * dy);
+            if (distance > radius) { dx *= radius / distance; dy *= radius / distance; }
+            int x = active ? Math.round(dx / radius * 100f) : 0;
+            int y = active ? Math.round(-dy / radius * 100f) : 0;
+            knobX = x / 100f; knobY = y / 100f;
+            invalidate();
+            if (active && Math.abs(x - lastX) < 3 && Math.abs(y - lastY) < 3) return true;
+            lastX = x; lastY = y;
+            String source = activeSource;
+            if (source != null) worker.execute(() -> showProgramResult(CguiBridge.runProgram(source, joystickEvent(command.id, x, y, active))));
+            return true;
+        }
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) return send(event, true);
+            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) { send(event, false); return true; }
+            return true;
         }
     }
 

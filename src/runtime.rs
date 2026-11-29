@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ffi::CString, sync::{Mutex, OnceLock}};
+use std::{cell::RefCell, collections::HashMap, ffi::CString, sync::{Mutex, OnceLock}};
 use std::ffi::c_void;
 
 use super::{compile, FfiFunction, FfiParam};
@@ -7,7 +7,7 @@ use super::{compile, FfiFunction, FfiParam};
 enum RuntimeValue { Int(i64), Bool(bool), Str(String), IntArray(Vec<i64>) }
 
 #[derive(Default)]
-struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, media: Vec<String>, pixel_rects: Vec<(i64, i64, i64, i64, u32)>, scene3d: Option<(i64, i64, i64)>, boxes3d: Vec<(i64, i64, i64, i64, i64, i64, u32)> }
+struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, joysticks: Vec<(String, i64, i64, i64)>, media: Vec<String>, pixel_rects: Vec<(i64, i64, i64, i64, u32)>, scene3d: Option<(i64, i64, i64)>, boxes3d: Vec<(i64, i64, i64, i64, i64, i64, u32)> }
 impl UiState {
     fn add_media(&mut self, command: String) -> Result<(), String> {
         if self.media.len() >= 128 { return Err("за один запуск допускается не больше 128 команд с ресурсами".into()); }
@@ -64,11 +64,23 @@ impl UiState {
         self.buttons.push((id, label));
         Ok(())
     }
+    fn add_joystick(&mut self, id: String, x: i64, y: i64, size: i64) -> Result<(), String> {
+        if self.joysticks.iter().any(|(existing, _, _, _)| existing == &id) { return Err(format!("Joystick purpose/id `{id}` объявлен больше одного раза")); }
+        if self.joysticks.len() >= 8 { return Err("UI позволяет не больше 8 Joystick за один запуск".into()); }
+        if !(0..=1000).contains(&x) || !(0..=1000).contains(&y) || !(24..=512).contains(&size) {
+            return Err("Joystick: X и Y должны быть нормализованными координатами 0..1000, Size — 24..512 dp".into());
+        }
+        self.joysticks.push((id, x, y, size));
+        Ok(())
+    }
     fn append_protocol(&self, output: &mut String) {
         for label in &self.labels {
             output.push_str("\u{1e}LABEL\t");
             output.push_str(&super::hex(label.as_bytes()));
             output.push('\n');
+        }
+        for (id, x, y, size) in &self.joysticks {
+            output.push_str(&format!("\u{1e}JOYSTICK\t{x}\t{y}\t{size}\t{}\n", super::hex(id.as_bytes())));
         }
         for (id, label) in &self.buttons {
             output.push_str("\u{1e}BUTTON\t");
@@ -193,6 +205,31 @@ fn call_ffi(name: &str, args: Vec<RuntimeValue>, ffi_functions: &HashMap<String,
     Ok(RuntimeValue::Int(result))
 }
 
+std::thread_local! {
+    static JOYSTICK_VALUES: RefCell<HashMap<String, (i64, i64, bool)>> = RefCell::new(HashMap::new());
+}
+
+fn clear_joystick_values() {
+    JOYSTICK_VALUES.with(|values| values.borrow_mut().clear());
+}
+
+fn joystick_event(event: Option<&str>, id: &str) -> (i64, i64, bool) {
+    JOYSTICK_VALUES.with(|state| {
+        let mut values = state.borrow_mut();
+        if let Some(rest) = event.and_then(|event| event.strip_prefix("__cplus_joy__:")) {
+            let expected_id = super::hex(id.as_bytes());
+            let mut fields = rest.split(':');
+            if fields.next() == Some(expected_id.as_str()) {
+                let x = fields.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0).clamp(-100, 100);
+                let y = fields.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0).clamp(-100, 100);
+                let active = fields.next() == Some("1");
+                values.insert(id.to_owned(), (x, y, active));
+            }
+        }
+        values.get(id).copied().unwrap_or((0, 0, false))
+    })
+}
+
 fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<RuntimeValue, String> {
     let mut stack = Vec::new();
     for token in postfix.split_whitespace() {
@@ -235,6 +272,15 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let label = super::decode_hex(label_hex)?;
             if id != "__cplus_tick" { ui.add_button(id.clone(), label)?; }
             stack.push(RuntimeValue::Bool(clicked_id == Some(id.as_str())));
+        } else if token.starts_with("JX") || token.starts_with("JY") || token.starts_with("JA") {
+            let kind = &token[..2];
+            let id = super::decode_hex(&token[2..])?;
+            let (x, y, active) = joystick_event(clicked_id, &id);
+            match kind {
+                "JX" => stack.push(RuntimeValue::Int(x)),
+                "JY" => stack.push(RuntimeValue::Int(y)),
+                _ => stack.push(RuntimeValue::Bool(active)),
+            }
         } else if token == "UNARY_NEG" || token == "LOGICAL_NOT" {
             let value = stack.pop().ok_or_else(|| "неполное унарное выражение в IR".to_owned())?;
             match (token, value) {
@@ -410,6 +456,14 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 }
                 if bounds[2] <= 0 || bounds[3] <= 0 { return Err("размер image должен быть положительным".into()); }
                 ui.add_media(format!("IMAGE\t{encoded}\t{}\t{}\t{}\t{}", bounds[0], bounds[1], bounds[2], bounds[3]))?;
+            }
+            ["UI_JOYSTICK", x_expr, y_expr, size_expr, encoded_id] => {
+                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let size = eval_integer_expr(size_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let id = super::decode_hex(encoded_id)?;
+                if id.is_empty() || id.len() > 64 { return Err("purpose/id Joystick должен содержать 1–64 байта".into()); }
+                ui.add_joystick(id, x, y, size)?;
             }
             ["UI_SCENE3D", width_expr, height_expr, depth_expr] => {
                 let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
@@ -658,6 +712,9 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     if !current_main.is_empty() { operations.push(Operation::Main(current_main)); }
     static PROGRAM_STATES: OnceLock<Mutex<HashMap<String, HashMap<String, RuntimeValue>>>> = OnceLock::new();
     let states = PROGRAM_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    if clicked_id.is_none() {
+        clear_joystick_values();
+    }
     let mut saved_globals = {
         let mut sessions = states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if clicked_id.is_none() {
