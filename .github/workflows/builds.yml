@@ -80,12 +80,21 @@ jobs:
           loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"
           printf '%s\n' "$loop_log"
           grep -q 'Старт!' <<< "$loop_log"
-          new_year_log="$(cargo run ${{ matrix.target_args }} -- run test/new_year_demo.cp 2>&1)"
+          if ! new_year_log="$(cargo run ${{ matrix.target_args }} -- run test/new_year_demo.cp 2>&1)"; then
+            printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
+            detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
+            echo "::error title=New-year interpreter error (base64)::$detail"
+            exit 1
+          fi
           printf '%s\n' "$new_year_log"
-          grep -q 'TREE_POS' <<< "$new_year_log"
-          grep -q 'TREE_DRAW' <<< "$new_year_log"
-          grep -q 'SNOW_CONFIG' <<< "$new_year_log"
-          grep -q 'SNOW_DRAW' <<< "$new_year_log"
+          for token in TREE_POS TREE_DRAW SNOW_CONFIG SNOW_DRAW; do
+            if ! grep -q "$token" <<< "$new_year_log"; then
+              printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
+              detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
+              echo "::error title=New-year protocol missing $token (base64)::$detail"
+              exit 1
+            fi
+          done
           ffi_log="$(cargo run ${{ matrix.target_args }} -- run examples/ffi_strlen.cp 2>&1)"
           printf '%s\n' "$ffi_log"
           grep -q '^6$' <<< "$ffi_log"
@@ -252,6 +261,9 @@ jobs:
           result=$?
           if [ "$result" -ne 0 ]; then
             tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
+            tail -n 70 "$RUNNER_TEMP/android-build.log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-tail.b64"
+            android_detail="$(cat "$RUNNER_TEMP/android-build-tail.b64")"
+            echo "::error title=Android build tail (base64)::$android_detail"
             details="$(tail -n 35 "$RUNNER_TEMP/android-build.log")"
             details="${details//'%'/'%25'}"
             details="${details//$'\\r'/'%0D'}"
