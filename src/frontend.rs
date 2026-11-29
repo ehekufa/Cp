@@ -1431,6 +1431,8 @@ mod project_import_tests {
         assert!(output.contains("\u{1e}JOYSTICK\t150\t700\t112\t6d6f7665\n"));
         assert!(output.contains("\u{1e}BUTTON\t6a756d70\t4a554d50\n"));
         assert!(output.contains("\u{1e}BUTTON\t66697265\t46495245\n"));
+        let turned = super::runtime::run_source_with_event(include_str!("../examples/capsule_shooter.cp"), Some("__cplus_joy__:6c6f6f6b:100:0:1")).unwrap();
+        assert!(turned.contains("\u{1e}CAMERA3D\t3\t2\t3\t100\n"));
     }
 
     #[test]

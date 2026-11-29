@@ -5,6 +5,7 @@ let mut player_z = 3;
 let mut enemy_x = 12;
 let mut enemy_z = 12;
 let mut yaw = 0;
+let mut look_x = 0;
 let mut move_x = 0;
 let mut move_y = 0;
 let mut jumping = 0;
@@ -14,6 +15,12 @@ let mut enemy_hp = 2;
 let mut enemy_steps = 0;
 
 fn main() {
+    if (joystick_active("look")) {
+        let current_look_x = joystick_x("look");
+        if (current_look_x > look_x && current_look_x > 0) { yaw = yaw + current_look_x - look_x; }
+        if (current_look_x < look_x && current_look_x < 0) { yaw = yaw + current_look_x - look_x; }
+        look_x = current_look_x;
+    } else { look_x = 0; }
     if (yaw >= 360) { yaw = yaw - 360; }
     if (yaw < 0) { yaw = yaw + 360; }
 
@@ -48,10 +55,6 @@ fn main() {
     }
 
     if (tick()) {
-        // A held look-stick deflection continuously rotates the view; recentering does not undo the turn.
-        if (joystick_active("look")) { yaw = yaw + joystick_x("look") / 4; }
-        if (yaw >= 360) { yaw = yaw - 360; }
-        if (yaw < 0) { yaw = yaw + 360; }
         // Forward/back and strafe are relative to the current camera heading.
         if (move_y > 30) {
             if (yaw >= 45 && yaw < 135 && player_x < 13) { player_x = player_x + 1; }
@@ -98,7 +101,7 @@ fn main() {
 
     label("C+ MINI FPS · закрытая арена");
     label("Левый стик: движение · правый: обзор");
-    print("Score:"); print(score); print("Здоровье:"); print(player_hp); print("Враг HP:"); print(enemy_hp);
+    print("Score:"); print(score); print("Здоровье:"); print(player_hp); print("Враг HP:"); print(enemy_hp); print("Поворот:"); print(yaw);
     scene3d(16, 5, 16);
     // Пол и четыре сплошные стены: границы не дают выйти за арену.
     box3d(0, 0, 0, 16, 1, 16, 0x172536);
