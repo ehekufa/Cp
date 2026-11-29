@@ -16,3 +16,7 @@ cargo run -- build examples/hello.cp -o hello
 ```
 
 It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI library and Android support (JNI + OpenGL ES 3.0). Still in active development, so recursion, nested structs, `enum`/`match` and `defer` arent implemented yet.
+
+
+## Where can I download?
+You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/Cplang/releases)
