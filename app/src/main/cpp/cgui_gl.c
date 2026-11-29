@@ -159,9 +159,6 @@ static uint32_t themed_color(uint32_t color) {
         case 0x007d5260u: return alpha | 0x00f0a0b6u;
         case 0x0079747eu: return alpha | 0x00a895b1u;
         case 0x001d192bu: return alpha | 0x00f0dff8u;
-        case 0x00a89cafu: return alpha | 0x00604d6eu;
-        case 0x00c62828u: return alpha | 0x00ef6c65u;
-        case 0x008069b5u: return alpha | 0x00bba4e8u;
         case 0x00e1dae5u: return alpha | 0x00534260u;
         case 0x00a89cafu: return alpha | 0x007b6c83u;
         case 0x00c62828u: return alpha | 0x00ff8a80u;
@@ -1375,15 +1372,6 @@ static float draw_output_card(const char *output, float x, float y, float width,
     if (output != NULL && *output != 0)
         text_line(output, x + inset, y + inset, text_size, text_width, 0xff1d1b20);
     return height;
-}
-
-static uint32_t blend_rgb(uint32_t left, uint32_t right, float amount) {
-    if (amount < 0.0f) amount = 0.0f;
-    if (amount > 1.0f) amount = 1.0f;
-    const unsigned r = (unsigned)(((left >> 16) & 255u) * (1.0f - amount) + ((right >> 16) & 255u) * amount);
-    const unsigned g = (unsigned)(((left >> 8) & 255u) * (1.0f - amount) + ((right >> 8) & 255u) * amount);
-    const unsigned b = (unsigned)((left & 255u) * (1.0f - amount) + (right & 255u) * amount);
-    return 0xff000000u | (r << 16) | (g << 8) | b;
 }
 
 static void gradient_round_rect(float x, float y, float width, float height, float radius,
