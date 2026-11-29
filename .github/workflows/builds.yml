@@ -270,6 +270,15 @@ jobs:
           cat "$RUNNER_TEMP/cargo-test.log"
           ${CC:-cc} -std=c11 -I include -fsyntax-only tests/cplus_abi_header.c
 
+      - name: Upload Rust test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cargo-test-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/cargo-test.log
+          if-no-files-found: ignore
+          retention-days: 3
+
       - name: Build compiler release binary
         shell: bash
         run: cargo build --release ${{ matrix.target_args }}
