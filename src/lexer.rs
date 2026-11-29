@@ -1,7 +1,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Token {
     Ident(String), Number(i64), Float(f64), String(String),
-    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon, Dot, Equal, EqualEqual, Bang, BangEqual, Less, LessEqual, Greater, GreaterEqual, AndAnd, OrOr, Plus, Minus, Star, Slash, Eof,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon, ColonColon, Dot, Equal, EqualEqual, FatArrow, Bang, BangEqual, Less, LessEqual, Greater, GreaterEqual, AndAnd, OrOr, Pipe, Plus, Minus, Star, Slash, Eof,
 }
 
 pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
@@ -81,8 +81,11 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
         let token = match c {
             '(' => Token::LParen, ')' => Token::RParen, '{' => Token::LBrace, '}' => Token::RBrace,
             '[' => Token::LBracket, ']' => Token::RBracket,
-            ';' => Token::Semicolon, ',' => Token::Comma, ':' => Token::Colon, '.' => Token::Dot,
+            ';' => Token::Semicolon, ',' => Token::Comma,
+            ':' if chars.get(i + 1) == Some(&':') => { i += 1; Token::ColonColon },
+            ':' => Token::Colon, '.' => Token::Dot,
             '=' if chars.get(i + 1) == Some(&'=') => { i += 1; Token::EqualEqual },
+            '=' if chars.get(i + 1) == Some(&'>') => { i += 1; Token::FatArrow },
             '=' => Token::Equal,
             '!' if chars.get(i + 1) == Some(&'=') => { i += 1; Token::BangEqual },
             '!' => Token::Bang,
@@ -92,6 +95,7 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
             '>' => Token::Greater,
             '&' if chars.get(i + 1) == Some(&'&') => { i += 1; Token::AndAnd },
             '|' if chars.get(i + 1) == Some(&'|') => { i += 1; Token::OrOr },
+            '|' => Token::Pipe,
             '+' => Token::Plus, '-' => Token::Minus, '*' => Token::Star, '/' => Token::Slash,
             _ => return Err(format!("неожиданный символ: {c}")),
         };
@@ -124,6 +128,16 @@ mod tests {
     fn rejects_malformed_or_out_of_range_hexadecimal_integers() {
         assert!(lex("0x").unwrap_err().contains("ожидались шестнадцатеричные цифры"));
         assert!(lex("0x10000000000000000").unwrap_err().contains("вне диапазона i64"));
+    }
+
+    #[test]
+    fn lexes_enum_and_match_tokens() {
+        assert_eq!(lex("Dir::North | Dir::South => 1").unwrap(), vec![
+            Token::Ident("Dir".into()), Token::ColonColon, Token::Ident("North".into()),
+            Token::Pipe,
+            Token::Ident("Dir".into()), Token::ColonColon, Token::Ident("South".into()),
+            Token::FatArrow, Token::Number(1), Token::Eof,
+        ]);
     }
 }
 

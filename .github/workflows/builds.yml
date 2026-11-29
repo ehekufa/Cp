@@ -325,7 +325,7 @@ jobs:
           printf '%s\n' "$actual"
           test "$actual" = "$expected"
 
-      - name: Smoke-test non-recursive functions in generated C
+      - name: Smoke-test functions in generated C
         shell: bash
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_functions.rn"
@@ -334,6 +334,25 @@ jobs:
           test "$interpreted" = "$expected"
           generated_c="$RUNNER_TEMP/rnh26ny-functions-backend.c"
           c_binary="$RUNNER_TEMP/rnh26ny-functions-backend${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
+          else
+            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -ldl -lm -o "$c_binary"
+          fi
+          actual="$("$c_binary" | tr -d '\r')"
+          printf '%s\n' "$actual"
+          test "$actual" = "$expected"
+
+      - name: Smoke-test recursion, nested structs, enum/match, and defer parity
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/examples/backend_language_features.rn"
+          expected="$(printf '55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21')"
+          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
+          test "$interpreted" = "$expected"
+          generated_c="$RUNNER_TEMP/ran-language-features.c"
+          c_binary="$RUNNER_TEMP/ran-language-features${{ matrix.suffix }}"
           cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"

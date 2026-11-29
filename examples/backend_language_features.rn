@@ -1,0 +1,85 @@
+enum Dir { North, South, East, West }
+
+enum Shape {
+    Empty,
+    Circle(f64),
+    Rect(i64, i64),
+}
+
+struct Vec2 { x: i64, y: i64 }
+struct Box2 { origin: Vec2, size: Vec2, dir: Dir, tags: [i64] }
+
+fn fib(n: i64) -> i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn is_even(n: i64) -> bool {
+    if (n == 0) { return true; }
+    return is_odd(n - 1);
+}
+
+fn is_odd(n: i64) -> bool {
+    if (n == 0) { return false; }
+    return is_even(n - 1);
+}
+
+fn opposite(d: Dir) -> Dir {
+    return match d {
+        Dir::North => Dir::South,
+        Dir::South => Dir::North,
+        Dir::East => Dir::West,
+        Dir::West => Dir::East,
+    };
+}
+
+fn sum_temp(value: i64) -> i64 {
+    let mut buf = alloc_array(2);
+    defer free(buf);
+    buf[0] = value;
+    buf[1] = value * 2;
+    return buf[0] + buf[1];
+}
+
+fn main() {
+    print(fib(10));
+    print(is_even(8));
+    print(is_odd(8));
+
+    let mut box2 = Box2 {
+        origin: Vec2 { x: 2, y: 3 },
+        size: Vec2 { x: 10, y: 20 },
+        dir: Dir::North,
+        tags: [1, 2, 3],
+    };
+    box2.origin.x = box2.origin.x + 5;
+    box2.tags[1] = 42;
+    let saved = box2.origin;
+    print(saved.x);
+    print(box2.tags[1]);
+
+    let opp = opposite(box2.dir);
+    let axis = match opp {
+        Dir::North | Dir::South => "vertical",
+        Dir::East | Dir::West => "horizontal",
+    };
+    print(axis);
+
+    let mut shape = Shape::Circle(2.5);
+    shape = Shape::Rect(6, 7);
+    match shape {
+        Shape::Empty => { print(0); }
+        Shape::Circle(_) => { print(1); }
+        Shape::Rect(w, h) => { print(w * h); }
+    }
+
+    let mut total = 0;
+    for (let mut i = 0; i < 4; i = i + 1) {
+        defer { total = total + 10; }
+        if (i == 1) { continue; }
+        if (i == 3) { break; }
+        total = total + i;
+    }
+    print(total);
+    print(sum_temp(7));
+}

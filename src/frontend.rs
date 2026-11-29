@@ -11,7 +11,7 @@ pub use runtime::{run_source, run_source_with_event};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize) }
+enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize), Enum(usize) }
 
 fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
     use Ty::{Bool, F64, Int, Str};
@@ -35,11 +35,53 @@ fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
     };
     Some(signature)
 }
-fn encode_ty(ty: Ty) -> &'static str { match ty { Ty::Int => "i64", Ty::F64 => "f64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct" } }
-fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize) -> Option<Ty> {
+fn encode_ty(ty: Ty) -> &'static str { match ty { Ty::Int => "i64", Ty::F64 => "f64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct", Ty::Enum(_) => "enum" } }
+fn ir_param_ty(ty: Ty) -> &'static str { match ty { Ty::Int | Ty::Enum(_) => "i64", Ty::F64 => "f64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct" } }
+fn default_ir_for_ty(ty: Ty) -> Result<&'static str, String> {
+    match ty {
+        Ty::Int | Ty::Enum(_) => Ok("N0"),
+        Ty::F64 => Ok("D0000000000000000"),
+        Ty::Bool => Ok("Bfalse"),
+        Ty::Str => Ok("S"),
+        Ty::IntArray => Ok("A0"),
+        Ty::Struct(_) => Err("ожидался скалярный или массивный тип".into()),
+    }
+}
+fn bind_opcode(ty: Ty, global: bool, assign_only: bool) -> Result<&'static str, String> {
+    if assign_only {
+        return match ty {
+            Ty::Int | Ty::Enum(_) => Ok("SET_I"),
+            Ty::F64 => Ok("SET_F"),
+            Ty::Bool => Ok("SET_B"),
+            Ty::Str => Ok("SET_S"),
+            Ty::IntArray => Ok("SET_A"),
+            Ty::Struct(_) => Err("ожидался скалярный или массивный тип".into()),
+        };
+    }
+    match (global, ty) {
+        (true, Ty::Int | Ty::Enum(_)) => Ok("GLOBAL_I"),
+        (true, Ty::F64) => Ok("GLOBAL_F"),
+        (true, Ty::Bool) => Ok("GLOBAL_B"),
+        (true, Ty::Str) => Ok("GLOBAL_S"),
+        (true, Ty::IntArray) => Ok("GLOBAL_A"),
+        (false, Ty::Int | Ty::Enum(_)) => Ok("LET_I"),
+        (false, Ty::F64) => Ok("LET_F"),
+        (false, Ty::Bool) => Ok("LET_B"),
+        (false, Ty::Str) => Ok("LET_S"),
+        (false, Ty::IntArray) => Ok("LET_A"),
+        (_, Ty::Struct(_)) => Err("ожидался скалярный или массивный тип".into()),
+    }
+}
+fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize, enum_names: &HashMap<String, usize>) -> Option<Ty> {
     if let Some(Token::Ident(name)) = tokens.get(*cursor) {
         *cursor += 1;
-        return match name.as_str() { "i64" | "int" => Some(Ty::Int), "f64" => Some(Ty::F64), "bool" => Some(Ty::Bool), "str" => Some(Ty::Str), _ => None };
+        return match name.as_str() {
+            "i64" | "int" => Some(Ty::Int),
+            "f64" => Some(Ty::F64),
+            "bool" => Some(Ty::Bool),
+            "str" => Some(Ty::Str),
+            other => enum_names.get(other).copied().map(Ty::Enum),
+        };
     }
     if tokens.get(*cursor) == Some(&Token::LBracket) && tokens.get(*cursor + 1) == Some(&Token::Ident("i64".into())) && tokens.get(*cursor + 2) == Some(&Token::RBracket) {
         *cursor += 3; return Some(Ty::IntArray);
@@ -51,10 +93,53 @@ pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
-enum Expr { Int(i64), Float(f64), Bool(bool), Str(String), Array(Vec<Expr>), StructInit(String, Vec<(String, Expr)>), Field(String, String), AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
+struct EnumVariantDef { name: String, fields: Vec<Ty> }
+#[derive(Clone, Debug)]
+struct EnumDef { name: String, variants: Vec<EnumVariantDef>, has_payload: bool }
+#[derive(Clone, Debug)]
+enum MatchPattern {
+    Wildcard,
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    EnumVariant(String, String, Vec<String>),
+}
+#[derive(Clone, Debug)]
+struct MatchExprArm { patterns: Vec<MatchPattern>, value: Expr }
+#[derive(Clone)]
+struct DeferEntry { start: usize, is_block: bool, vars: HashMap<String, Ty>, mutable_vars: HashSet<String> }
+#[derive(Clone, Debug)]
+enum Expr {
+    Int(i64), Float(f64), Bool(bool), Str(String), Array(Vec<Expr>),
+    StructInit(String, Vec<(String, Expr)>), Field(String, Vec<String>),
+    EnumInit(String, String, Vec<Expr>), Match(Box<Expr>, Vec<MatchExprArm>),
+    AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>),
+    Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String),
+    Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>),
+}
 #[derive(Clone)]
 struct LoopContext { continue_label: usize, break_label: usize, scope_depth: usize }
-struct Parser { tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>, scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
+struct MatchCoverage {
+    has_wildcard: bool,
+    seen_true: bool,
+    seen_false: bool,
+    seen_variants: HashSet<usize>,
+    seen_ints: HashSet<i64>,
+    seen_strs: HashSet<String>,
+}
+struct Parser {
+    tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>,
+    scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: HashSet<String>,
+    ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>,
+    function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>,
+    struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>,
+    enum_names: HashMap<String, usize>, enum_defs: Vec<EnumDef>,
+    defer_scopes: Vec<Vec<DeferEntry>>, defer_depth: usize, defer_loop_bases: Vec<usize>,
+    allow_struct_literal: bool,
+    current_function: Option<String>, function_return_count: usize, temp_count: usize,
+    unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool,
+    expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize,
+}
 
 impl Parser {
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
@@ -85,55 +170,545 @@ impl Parser {
             "f64" => Ok(Ty::F64),
             "bool" => Ok(Ty::Bool),
             "str" => Ok(Ty::Str),
-            _ => self.struct_names.get(&name).copied().map(Ty::Struct).ok_or_else(|| format!("неизвестный тип {name}")),
+            _ => {
+                if let Some(&id) = self.struct_names.get(&name) {
+                    Ok(Ty::Struct(id))
+                } else if let Some(&id) = self.enum_names.get(&name) {
+                    if self.enum_defs[id].variants.is_empty() {
+                        return Err(format!("enum {name} должен быть объявлен до использования"));
+                    }
+                    Ok(Ty::Enum(id))
+                } else {
+                    Err(format!("неизвестный тип {name}"))
+                }
+            }
         }
+    }
+
+    fn struct_leaf_count(&self, id: usize, depth: usize) -> Result<usize, String> {
+        if depth > 16 { return Err("вложенность struct превышает 16 уровней".into()); }
+        let mut total = 0usize;
+        for (_, ty) in &self.struct_defs[id].1 {
+            let count = match *ty {
+                Ty::Struct(child) => self.struct_leaf_count(child, depth + 1)?,
+                Ty::Enum(eid) if self.enum_defs[eid].has_payload => {
+                    1 + self.enum_defs[eid].variants.iter().map(|variant| variant.fields.len()).sum::<usize>()
+                }
+                _ => 1,
+            };
+            total = total.checked_add(count).ok_or_else(|| "слишком много полей во вложенном struct".to_owned())?;
+            if total > 256 { return Err("вложенный struct Ran не может содержать больше 256 итоговых полей".into()); }
+        }
+        Ok(total)
     }
 
     fn parse_struct_decl(&mut self) -> Result<(), String> {
         self.expect(Token::Ident("struct".into()), "struct")?;
         let name = self.ident("имя struct")?;
         if self.struct_names.contains_key(&name) { return Err(format!("struct {name} объявлен повторно")); }
+        if self.enum_names.contains_key(&name) { return Err(format!("имя типа {name} уже занято объявлением enum")); }
         self.expect(Token::LBrace, "{")?;
         let mut fields = Vec::new();
-        while *self.peek() != Token::RBrace {
+        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if fields.len() >= 64 { return Err("struct Ran не может содержать больше 64 полей".into()); }
             let field = self.ident("имя поля struct")?;
             if fields.iter().any(|(existing, _)| existing == &field) { return Err(format!("поле {field} повторно объявлено в struct {name}")); }
             self.expect(Token::Colon, ":")?;
             let ty = self.parse_type("тип поля struct")?;
-            if matches!(ty, Ty::Struct(_)) { return Err("вложенные struct пока не поддерживаются".into()); }
             fields.push((field, ty));
             if !self.eat(Token::Comma) { break; }
         }
         self.expect(Token::RBrace, "}")?;
-        self.expect(Token::Semicolon, ";")?;
+        self.eat(Token::Semicolon);
         if fields.is_empty() { return Err(format!("struct {name} должен содержать хотя бы одно поле")); }
         let id = self.struct_defs.len();
         self.struct_names.insert(name.clone(), id);
         self.struct_defs.push((name, fields));
+        self.struct_leaf_count(id, 0)?;
         Ok(())
     }
 
-    fn bind_struct_initializer(&mut self, name: &str, mutable: bool, expr: &Expr, global: bool) -> Result<(), String> {
-        let (struct_name, values) = match expr { Expr::StructInit(struct_name, values) => (struct_name, values), _ => return Err("struct ожидает литерал вида Player { field: value }".into()) };
-        let id = *self.struct_names.get(struct_name).ok_or_else(|| format!("неизвестный struct {struct_name}"))?;
-        let fields = self.struct_defs[id].1.clone();
-        self.vars.insert(name.to_owned(), Ty::Struct(id));
-        if mutable { self.mutable_vars.insert(name.to_owned()); }
-        for (field, ty) in fields {
-            let value = values.iter().find(|(field_name, _)| field_name == &field).map(|(_, value)| value)
-                .ok_or_else(|| format!("не задано поле {struct_name}.{field}"))?;
-            let field_var = format!("{name}__{field}");
-            if self.vars.contains_key(&field_var) { return Err(format!("внутреннее поле {field_var} конфликтует с переменной Ran")); }
-            self.vars.insert(field_var.clone(), ty);
-            if mutable { self.mutable_vars.insert(field_var.clone()); }
-            let opcode = match (global, ty) {
-                (true, Ty::Int) => "GLOBAL_I", (true, Ty::F64) => "GLOBAL_F", (true, Ty::Bool) => "GLOBAL_B", (true, Ty::Str) => "GLOBAL_S", (true, Ty::IntArray) => "GLOBAL_A",
-                (false, Ty::Int) => "LET_I", (false, Ty::F64) => "LET_F", (false, Ty::Bool) => "LET_B", (false, Ty::Str) => "LET_S", (false, Ty::IntArray) => "LET_A",
-                (_, Ty::Struct(_)) => return Err("вложенные struct пока не поддерживаются".into()),
+    fn parse_enum_decl(&mut self) -> Result<(), String> {
+        self.expect(Token::Ident("enum".into()), "enum")?;
+        let name = self.ident("имя enum")?;
+        if self.struct_names.contains_key(&name) { return Err(format!("имя типа {name} уже занято объявлением struct")); }
+        let id = if let Some(&existing_id) = self.enum_names.get(&name) {
+            if !self.enum_defs[existing_id].variants.is_empty() {
+                return Err(format!("enum {name} объявлен повторно"));
+            }
+            existing_id
+        } else {
+            let new_id = self.enum_defs.len();
+            self.enum_names.insert(name.clone(), new_id);
+            self.enum_defs.push(EnumDef { name: name.clone(), variants: Vec::new(), has_payload: false });
+            new_id
+        };
+        self.expect(Token::LBrace, "{")?;
+        let mut variants: Vec<EnumVariantDef> = Vec::new();
+        let mut has_payload = false;
+        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
+            if variants.len() >= 64 { return Err("enum Ran не может содержать больше 64 вариантов".into()); }
+            let variant = self.ident("имя варианта enum")?;
+            if variants.iter().any(|existing| existing.name == variant) {
+                return Err(format!("вариант {variant} повторно объявлен в enum {name}"));
+            }
+            let mut fields = Vec::new();
+            if self.eat(Token::LParen) {
+                while *self.peek() != Token::RParen {
+                    if fields.len() >= 8 { return Err("вариант enum Ran не может содержать больше 8 полей".into()); }
+                    let ty = self.parse_type("тип поля варианта enum")?;
+                    match ty {
+                        Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
+                        Ty::Enum(eid) if !self.enum_defs[eid].variants.is_empty() && !self.enum_defs[eid].has_payload => {}
+                        _ => return Err("поля варианта enum пока поддерживают i64, f64, bool, str, [i64] и простые enum".into()),
+                    }
+                    fields.push(ty);
+                    if !self.eat(Token::Comma) { break; }
+                }
+                self.expect(Token::RParen, ")")?;
+                if !fields.is_empty() { has_payload = true; }
+            }
+            variants.push(EnumVariantDef { name: variant, fields });
+            if !self.eat(Token::Comma) { break; }
+        }
+        self.expect(Token::RBrace, "}")?;
+        self.eat(Token::Semicolon);
+        if variants.is_empty() { return Err(format!("enum {name} должен содержать хотя бы один вариант")); }
+        self.enum_defs[id] = EnumDef { name, variants, has_payload };
+        Ok(())
+    }
+
+    fn bind_enum_value(&mut self, name: &str, mutable: bool, id: usize, expr: &Expr, global: bool, assign_only: bool) -> Result<(), String> {
+        let def = self.enum_defs[id].clone();
+        if def.variants.is_empty() {
+            return Err(format!("enum {} должен быть объявлен до использования", def.name));
+        }
+        if !def.has_payload {
+            let actual = self.ty(expr)?;
+            if actual != Ty::Enum(id) {
+                return Err(format!("ожидался enum {}, получен {}", def.name, encode_ty(actual)));
+            }
+            if !assign_only {
+                self.vars.insert(name.to_owned(), Ty::Enum(id));
+                if mutable { self.mutable_vars.insert(name.to_owned()); }
+            }
+            let opcode = bind_opcode(Ty::Int, global, assign_only)?;
+            let encoded = self.lower_expr(expr)?;
+            self.ir.push_str(&format!("{opcode}\t{name}\t{encoded}\n"));
+            return Ok(());
+        }
+        if !assign_only {
+            self.vars.insert(name.to_owned(), Ty::Enum(id));
+            if mutable { self.mutable_vars.insert(name.to_owned()); }
+        }
+        let tag_var = format!("{name}__tag");
+        match expr {
+            Expr::EnumInit(enum_name, variant_name, args) => {
+                if *enum_name != def.name {
+                    return Err(format!("ожидался enum {}, получен {enum_name}", def.name));
+                }
+                let (variant_idx, variant_def) = def.variants.iter().enumerate()
+                    .find(|(_, variant)| variant.name == *variant_name)
+                    .ok_or_else(|| format!("в enum {} нет варианта {variant_name}", def.name))?;
+                if args.len() != variant_def.fields.len() {
+                    return Err(format!("{}::{variant_name} ожидает {} аргумент(а/ов), получено {}", def.name, variant_def.fields.len(), args.len()));
+                }
+                for (arg, &expected) in args.iter().zip(&variant_def.fields) {
+                    let actual = self.ty(arg)?;
+                    if actual != expected {
+                        return Err(format!("аргумент {}::{variant_name} имеет неверный тип: ожидался {}, получен {}", def.name, encode_ty(expected), encode_ty(actual)));
+                    }
+                }
+                if !assign_only {
+                    if self.vars.contains_key(&tag_var) { return Err(format!("внутреннее поле {tag_var} конфликтует с переменной Ran")); }
+                    self.vars.insert(tag_var.clone(), Ty::Int);
+                    if mutable { self.mutable_vars.insert(tag_var.clone()); }
+                }
+                let tag_opcode = bind_opcode(Ty::Int, global, assign_only)?;
+                self.ir.push_str(&format!("{tag_opcode}\t{tag_var}\tN{variant_idx}\n"));
+                for (vi, vdef) in def.variants.iter().enumerate() {
+                    for (fi, &fty) in vdef.fields.iter().enumerate() {
+                        let slot_var = format!("{name}__v{vi}_{fi}");
+                        if !assign_only {
+                            if self.vars.contains_key(&slot_var) { return Err(format!("внутреннее поле {slot_var} конфликтует с переменной Ran")); }
+                            self.vars.insert(slot_var.clone(), fty);
+                            if mutable { self.mutable_vars.insert(slot_var.clone()); }
+                        }
+                        let slot_opcode = bind_opcode(fty, global, assign_only)?;
+                        let encoded = if vi == variant_idx {
+                            self.lower_expr(&args[fi])?
+                        } else {
+                            default_ir_for_ty(fty)?.to_owned()
+                        };
+                        self.ir.push_str(&format!("{slot_opcode}\t{slot_var}\t{encoded}\n"));
+                    }
+                }
+                Ok(())
+            }
+            Expr::Var(_) | Expr::Field(_, _) => {
+                let actual = self.ty(expr)?;
+                if actual != Ty::Enum(id) {
+                    return Err(format!("ожидался enum {}, получен {}", def.name, encode_ty(actual)));
+                }
+                let src_base = match expr {
+                    Expr::Var(src) => src.clone(),
+                    Expr::Field(root, path) => format!("{root}__{}", path.join("__")),
+                    _ => unreachable!(),
+                };
+                if !assign_only {
+                    if self.vars.contains_key(&tag_var) { return Err(format!("внутреннее поле {tag_var} конфликтует с переменной Ran")); }
+                    self.vars.insert(tag_var.clone(), Ty::Int);
+                    if mutable { self.mutable_vars.insert(tag_var.clone()); }
+                }
+                let tag_opcode = bind_opcode(Ty::Int, global, assign_only)?;
+                self.ir.push_str(&format!("{tag_opcode}\t{tag_var}\tV{src_base}__tag\n"));
+                for (vi, vdef) in def.variants.iter().enumerate() {
+                    for (fi, &fty) in vdef.fields.iter().enumerate() {
+                        let slot_var = format!("{name}__v{vi}_{fi}");
+                        if !assign_only {
+                            if self.vars.contains_key(&slot_var) { return Err(format!("внутреннее поле {slot_var} конфликтует с переменной Ran")); }
+                            self.vars.insert(slot_var.clone(), fty);
+                            if mutable { self.mutable_vars.insert(slot_var.clone()); }
+                        }
+                        let slot_opcode = bind_opcode(fty, global, assign_only)?;
+                        self.ir.push_str(&format!("{slot_opcode}\t{slot_var}\tV{src_base}__v{vi}_{fi}\n"));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(format!("enum {} с полями ожидает значение вида {}::Variant(...) или копию другого enum", def.name, def.name)),
+        }
+    }
+
+    fn bind_struct_value(&mut self, name: &str, mutable: bool, id: usize, expr: &Expr, global: bool, assign_only: bool, depth: usize) -> Result<(), String> {
+        if depth > 16 { return Err("вложенность struct превышает 16 уровней".into()); }
+        let (struct_name, fields) = self.struct_defs[id].clone();
+        if !assign_only {
+            self.vars.insert(name.to_owned(), Ty::Struct(id));
+            if mutable { self.mutable_vars.insert(name.to_owned()); }
+        }
+        match expr {
+            Expr::StructInit(init_name, values) => {
+                if *init_name != struct_name {
+                    return Err(format!("ожидался struct {struct_name}, получен {init_name}"));
+                }
+                for (field, ty) in fields {
+                    let value = values.iter().find(|(field_name, _)| field_name == &field).map(|(_, value)| value)
+                        .ok_or_else(|| format!("не задано поле {struct_name}.{field}"))?;
+                    let field_var = format!("{name}__{field}");
+                    if !assign_only && self.vars.contains_key(&field_var) {
+                        return Err(format!("внутреннее поле {field_var} конфликтует с переменной Ran"));
+                    }
+                    match ty {
+                        Ty::Struct(child_id) => {
+                            self.bind_struct_value(&field_var, mutable, child_id, value, global, assign_only, depth + 1)?;
+                        }
+                        Ty::Enum(enum_id) => {
+                            self.bind_enum_value(&field_var, mutable, enum_id, value, global, assign_only)?;
+                        }
+                        _ => {
+                            if !assign_only {
+                                self.vars.insert(field_var.clone(), ty);
+                                if mutable { self.mutable_vars.insert(field_var.clone()); }
+                            }
+                            let opcode = bind_opcode(ty, global, assign_only)?;
+                            let encoded = self.lower_expr(value)?;
+                            self.ir.push_str(&format!("{opcode}\t{field_var}\t{encoded}\n"));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Expr::Var(_) | Expr::Field(_, _) => {
+                let actual = self.ty(expr)?;
+                if actual != Ty::Struct(id) {
+                    return Err(format!("ожидался struct {struct_name}, получен {}", encode_ty(actual)));
+                }
+                let src_base = match expr {
+                    Expr::Var(src) => src.clone(),
+                    Expr::Field(root, path) => format!("{root}__{}", path.join("__")),
+                    _ => unreachable!(),
+                };
+                for (field, ty) in fields {
+                    let field_var = format!("{name}__{field}");
+                    let src_field_var = format!("{src_base}__{field}");
+                    if !assign_only && self.vars.contains_key(&field_var) {
+                        return Err(format!("внутреннее поле {field_var} конфликтует с переменной Ran"));
+                    }
+                    match ty {
+                        Ty::Struct(child_id) => {
+                            let src_expr = Expr::Var(src_field_var);
+                            self.bind_struct_value(&field_var, mutable, child_id, &src_expr, global, assign_only, depth + 1)?;
+                        }
+                        Ty::Enum(enum_id) => {
+                            let src_expr = Expr::Var(src_field_var);
+                            self.bind_enum_value(&field_var, mutable, enum_id, &src_expr, global, assign_only)?;
+                        }
+                        _ => {
+                            if !assign_only {
+                                self.vars.insert(field_var.clone(), ty);
+                                if mutable { self.mutable_vars.insert(field_var.clone()); }
+                            }
+                            let opcode = bind_opcode(ty, global, assign_only)?;
+                            self.ir.push_str(&format!("{opcode}\t{field_var}\tV{src_field_var}\n"));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(format!("struct {struct_name} ожидает литерал вида {struct_name} {{ ... }} или копию другого struct")),
+        }
+    }
+
+    fn resolve_field_path(&self, root: &str, path: &[String], extra: Option<&HashMap<String, Ty>>) -> Result<Ty, String> {
+        let mut current = extra.and_then(|map| map.get(root)).or_else(|| self.vars.get(root)).copied()
+            .ok_or_else(|| format!("необъявленная переменная: {root}"))?;
+        let mut prefix = root.to_owned();
+        for field in path {
+            let id = match current {
+                Ty::Struct(id) => id,
+                _ => return Err(format!("{prefix} не является struct")),
             };
-            let encoded = self.lower_expr(value)?;
-            self.ir.push_str(&format!("{opcode}\t{field_var}\t{encoded}\n"));
+            let field_ty = self.struct_defs[id].1.iter().find(|(field_name, _)| field_name == field).map(|(_, ty)| *ty)
+                .ok_or_else(|| format!("в struct {} нет поля {field}", self.struct_defs[id].0))?;
+            prefix.push('.');
+            prefix.push_str(field);
+            current = field_ty;
+        }
+        Ok(current)
+    }
+
+    fn parse_match_pattern(&mut self) -> Result<MatchPattern, String> {
+        match self.take() {
+            Token::Number(value) => Ok(MatchPattern::Int(value)),
+            Token::Minus => match self.take() {
+                Token::Number(value) => value.checked_neg().map(MatchPattern::Int)
+                    .ok_or_else(|| "целочисленный шаблон match вне диапазона i64".into()),
+                token => Err(format!("после - в шаблоне match ожидалось целое число, получено {token:?}")),
+            },
+            Token::String(value) => Ok(MatchPattern::Str(value)),
+            Token::Ident(name) if name == "_" => Ok(MatchPattern::Wildcard),
+            Token::Ident(name) if name == "true" => Ok(MatchPattern::Bool(true)),
+            Token::Ident(name) if name == "false" => Ok(MatchPattern::Bool(false)),
+            Token::Ident(enum_name) => {
+                self.expect(Token::ColonColon, ":: в шаблоне enum")?;
+                let variant = self.ident("имя варианта enum")?;
+                let mut bindings = Vec::new();
+                if self.eat(Token::LParen) {
+                    if *self.peek() != Token::RParen {
+                        loop {
+                            let bind = self.ident("имя переменной шаблона или _")?;
+                            bindings.push(bind);
+                            if !self.eat(Token::Comma) { break; }
+                        }
+                    }
+                    self.expect(Token::RParen, ")")?;
+                }
+                Ok(MatchPattern::EnumVariant(enum_name, variant, bindings))
+            }
+            token => Err(format!("некорректный шаблон match: {token:?}")),
+        }
+    }
+
+    fn parse_match_pattern_list(&mut self) -> Result<Vec<MatchPattern>, String> {
+        let mut patterns = vec![self.parse_match_pattern()?];
+        while self.eat(Token::Pipe) {
+            patterns.push(self.parse_match_pattern()?);
+        }
+        Ok(patterns)
+    }
+
+    fn validate_match_arm_patterns(
+        &self,
+        scrut_ty: Ty,
+        patterns: &[MatchPattern],
+        coverage: &mut MatchCoverage,
+        existing_vars: Option<&HashMap<String, Ty>>,
+    ) -> Result<Vec<(String, usize, usize, Ty)>, String> {
+        if patterns.is_empty() { return Err("ветка match должна содержать шаблон".into()); }
+        let mut bindings_info: Vec<(String, usize, usize, Ty)> = Vec::new();
+        let mut seen_bindings: HashSet<String> = HashSet::new();
+        for pattern in patterns {
+            match pattern {
+                MatchPattern::Wildcard => {
+                    if patterns.len() > 1 { return Err("шаблон _ нельзя объединять через | с другими шаблонами".into()); }
+                    coverage.has_wildcard = true;
+                }
+                MatchPattern::Int(value) => {
+                    if scrut_ty != Ty::Int { return Err(format!("целочисленный шаблон match не подходит для типа {}", encode_ty(scrut_ty))); }
+                    if !coverage.seen_ints.insert(*value) { return Err(format!("дублирующийся шаблон {value} в match")); }
+                }
+                MatchPattern::Bool(value) => {
+                    if scrut_ty != Ty::Bool { return Err(format!("булев шаблон match не подходит для типа {}", encode_ty(scrut_ty))); }
+                    let slot = if *value { &mut coverage.seen_true } else { &mut coverage.seen_false };
+                    if *slot { return Err(format!("дублирующийся шаблон {value} в match")); }
+                    *slot = true;
+                }
+                MatchPattern::Str(value) => {
+                    if scrut_ty != Ty::Str { return Err(format!("строковый шаблон match не подходит для типа {}", encode_ty(scrut_ty))); }
+                    if !coverage.seen_strs.insert(value.clone()) { return Err(format!("дублирующийся строковый шаблон \"{value}\" в match")); }
+                }
+                MatchPattern::EnumVariant(enum_name, variant_name, bindings) => {
+                    let eid = match scrut_ty {
+                        Ty::Enum(eid) => eid,
+                        _ => return Err(format!("шаблон {enum_name}::{variant_name} не подходит для типа {}", encode_ty(scrut_ty))),
+                    };
+                    let def = &self.enum_defs[eid];
+                    if def.name != *enum_name {
+                        return Err(format!("шаблон {enum_name}::{variant_name} не совпадает с enum {}", def.name));
+                    }
+                    let (vidx, vdef) = def.variants.iter().enumerate()
+                        .find(|(_, variant)| variant.name == *variant_name)
+                        .ok_or_else(|| format!("в enum {} нет варианта {variant_name}", def.name))?;
+                    if !coverage.seen_variants.insert(vidx) {
+                        return Err(format!("вариант {}::{variant_name} указан в match повторно", def.name));
+                    }
+                    if bindings.len() != vdef.fields.len() {
+                        return Err(format!("шаблон {}::{variant_name} ожидает {} связываний, получено {}", def.name, vdef.fields.len(), bindings.len()));
+                    }
+                    if patterns.len() > 1 && bindings.iter().any(|name| name != "_") {
+                        return Err("связывание полей enum в match нельзя объединять через |".into());
+                    }
+                    for (fi, (bind_name, &fty)) in bindings.iter().zip(&vdef.fields).enumerate() {
+                        if bind_name == "_" { continue; }
+                        if !seen_bindings.insert(bind_name.clone()) {
+                            return Err(format!("переменная шаблона {bind_name} объявлена повторно"));
+                        }
+                        if self.vars.contains_key(bind_name) || existing_vars.map_or(false, |map| map.contains_key(bind_name)) {
+                            return Err(format!("переменная шаблона {bind_name} конфликтует с уже объявленной переменной"));
+                        }
+                        bindings_info.push((bind_name.clone(), vidx, fi, fty));
+                    }
+                }
+            }
+        }
+        Ok(bindings_info)
+    }
+
+    fn check_match_exhaustiveness(&self, scrut_ty: Ty, coverage: &MatchCoverage, require_non_enum_wildcard: bool) -> Result<(), String> {
+        match scrut_ty {
+            Ty::Enum(eid) => {
+                let def = &self.enum_defs[eid];
+                if !coverage.has_wildcard && coverage.seen_variants.len() < def.variants.len() {
+                    return Err(format!("match по enum {} не покрывает все варианты; добавь недостающие ветки или _", def.name));
+                }
+                Ok(())
+            }
+            Ty::Bool => {
+                if require_non_enum_wildcard && !coverage.has_wildcard && !(coverage.seen_true && coverage.seen_false) {
+                    return Err("выражение match по bool должно покрывать true и false или содержать _".into());
+                }
+                Ok(())
+            }
+            Ty::Int | Ty::Str => {
+                if require_non_enum_wildcard && !coverage.has_wildcard {
+                    return Err("выражение match должно содержать ветку по умолчанию _ => ...".into());
+                }
+                Ok(())
+            }
+            _ => Err("match поддерживает только типы i64, bool, str и enum".into()),
+        }
+    }
+
+    fn match_arm_condition(&self, scrut_ty: Ty, tag_var: &str, patterns: &[MatchPattern]) -> Option<String> {
+        if patterns.iter().any(|pattern| matches!(pattern, MatchPattern::Wildcard)) {
+            return None;
+        }
+        let mut checks = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            let check = match pattern {
+                MatchPattern::Int(value) => format!("{tag_var} N{value} =="),
+                MatchPattern::Bool(value) => format!("{tag_var} {} ==", if *value { "Btrue" } else { "Bfalse" }),
+                MatchPattern::Str(value) => format!("{tag_var} S{} ==", hex(value.as_bytes())),
+                MatchPattern::EnumVariant(_, variant_name, _) => {
+                    let Ty::Enum(eid) = scrut_ty else { unreachable!() };
+                    let vidx = self.enum_defs[eid].variants.iter().position(|variant| variant.name == *variant_name).unwrap();
+                    format!("{tag_var} N{vidx} ==")
+                }
+                MatchPattern::Wildcard => unreachable!(),
+            };
+            checks.push(check);
+        }
+        let mut combined = checks[0].clone();
+        for check in &checks[1..] {
+            combined = format!("{combined} {check} ||");
+        }
+        Some(combined)
+    }
+
+    fn lower_match_scrutinee(&mut self, scrutinee: &Expr, scrut_ty: Ty) -> Result<(String, Option<String>), String> {
+        if let Ty::Enum(eid) = scrut_ty {
+            if self.enum_defs[eid].has_payload {
+                let base = match scrutinee {
+                    Expr::Var(name) => name.clone(),
+                    Expr::Field(root, path) => format!("{root}__{}", path.join("__")),
+                    _ => {
+                        let temp = format!("__ran_enum_{}", self.temp_count);
+                        self.temp_count += 1;
+                        self.bind_enum_value(&temp, false, eid, scrutinee, false, false)?;
+                        temp
+                    }
+                };
+                return Ok((format!("V{base}__tag"), Some(base)));
+            }
+        }
+        let temp = format!("__ran_match_scrut_{}", self.temp_count);
+        self.temp_count += 1;
+        let opcode = bind_opcode(scrut_ty, false, false)?;
+        let encoded = self.lower_expr(scrutinee)?;
+        self.vars.insert(temp.clone(), scrut_ty);
+        self.ir.push_str(&format!("{opcode}\t{temp}\t{encoded}\n"));
+        Ok((format!("V{temp}"), None))
+    }
+
+    fn emit_defers(&mut self, defers: &[DeferEntry]) -> Result<(), String> {
+        for entry in defers.iter().rev() {
+            let saved_pos = self.pos;
+            let saved_vars = self.vars.clone();
+            let saved_mutable = self.mutable_vars.clone();
+            self.ir.push_str("SCOPE_BEGIN\n");
+            self.scope_depth += 1;
+            self.defer_scopes.push(Vec::new());
+            self.defer_depth += 1;
+            self.defer_loop_bases.push(self.loop_stack.len());
+            self.pos = entry.start;
+            self.vars = entry.vars.clone();
+            self.mutable_vars = entry.mutable_vars.clone();
+            let result = if entry.is_block {
+                self.expect(Token::LBrace, "{")
+                    .and_then(|()| {
+                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+                        self.expect(Token::RBrace, "}")
+                    })
+            } else {
+                self.statement()
+            };
+            let nested_defers = self.defer_scopes.pop().unwrap_or_default();
+            self.defer_loop_bases.pop();
+            self.defer_depth -= 1;
+            self.pos = saved_pos;
+            self.vars = saved_vars;
+            self.mutable_vars = saved_mutable;
+            result?;
+            if !nested_defers.is_empty() {
+                self.emit_defers(&nested_defers)?;
+            }
+            self.scope_depth -= 1;
+            self.ir.push_str("SCOPE_END\n");
+        }
+        Ok(())
+    }
+
+    fn has_active_defers(&self) -> bool {
+        self.defer_scopes.iter().any(|scope| !scope.is_empty())
+    }
+
+    fn emit_all_function_defers(&mut self) -> Result<(), String> {
+        let scopes = self.defer_scopes.clone();
+        for scope in scopes.iter().rev() {
+            if !scope.is_empty() {
+                self.emit_defers(scope)?;
+            }
         }
         Ok(())
     }
@@ -191,6 +766,25 @@ impl Parser {
         while matches!(self.peek(), Token::Ident(word) if word == "unsafe") {
             self.parse_ffi_block()?;
         }
+        let mut scan = self.pos;
+        let mut brace_depth = 0usize;
+        while scan + 2 < self.tokens.len() {
+            match &self.tokens[scan] {
+                Token::LBrace => { brace_depth += 1; scan += 1; }
+                Token::RBrace => { brace_depth = brace_depth.saturating_sub(1); scan += 1; }
+                Token::Ident(word) if brace_depth == 0 && word == "enum" => {
+                    if let Some(Token::Ident(enum_name)) = self.tokens.get(scan + 1) {
+                        if self.tokens.get(scan + 2) == Some(&Token::LBrace) && !self.enum_names.contains_key(enum_name) {
+                            let id = self.enum_defs.len();
+                            self.enum_names.insert(enum_name.clone(), id);
+                            self.enum_defs.push(EnumDef { name: enum_name.clone(), variants: Vec::new(), has_payload: false });
+                        }
+                    }
+                    scan += 1;
+                }
+                _ => { scan += 1; }
+            }
+        }
         let mut index = self.pos;
         while index + 2 < self.tokens.len() {
             if self.tokens[index] == Token::Ident("unsafe".into())
@@ -212,7 +806,7 @@ impl Parser {
                 cursor += 1;
                 if self.tokens.get(cursor) != Some(&Token::Colon) { valid = false; break; }
                 cursor += 1;
-                let Some(ty) = parse_ty_tokens(&self.tokens, &mut cursor) else { valid = false; break; };
+                let Some(ty) = parse_ty_tokens(&self.tokens, &mut cursor, &self.enum_names) else { valid = false; break; };
                 params.push((param, ty));
                 if self.tokens.get(cursor) == Some(&Token::Comma) { cursor += 1; }
                 else if self.tokens.get(cursor) != Some(&Token::RParen) { valid = false; break; }
@@ -221,7 +815,7 @@ impl Parser {
                 cursor += 1;
                 let return_type = if self.tokens.get(cursor) == Some(&Token::Minus) && self.tokens.get(cursor + 1) == Some(&Token::Greater) {
                     cursor += 2;
-                    parse_ty_tokens(&self.tokens, &mut cursor)
+                    parse_ty_tokens(&self.tokens, &mut cursor, &self.enum_names)
                 } else { None };
                 if name != "main" {
                     self.function_names.insert(name.clone());
@@ -242,6 +836,10 @@ impl Parser {
                 self.parse_struct_decl()?;
                 continue;
             }
+            if matches!(self.peek(), Token::Ident(word) if word == "enum") {
+                self.parse_enum_decl()?;
+                continue;
+            }
             if matches!(self.peek(), Token::Ident(word) if word == "let") {
                 self.take();
                 let is_mutable = matches!(self.peek(), Token::Ident(word) if word == "mut");
@@ -252,18 +850,20 @@ impl Parser {
                 let expr = self.expr(0)?;
                 self.expect(Token::Semicolon, ";")?;
                 let ty = self.ty(&expr)?;
-                if matches!(ty, Ty::Struct(_)) {
-                    self.bind_struct_initializer(&name, is_mutable, &expr, true)?;
-                } else {
-                    let opcode = match ty { Ty::Int => "GLOBAL_I", Ty::F64 => "GLOBAL_F", Ty::Bool => "GLOBAL_B", Ty::Str => "GLOBAL_S", Ty::IntArray => "GLOBAL_A", Ty::Struct(_) => unreachable!() };
-                    self.vars.insert(name.clone(), ty);
-                    if is_mutable { self.mutable_vars.insert(name.clone()); }
-                    let encoded = self.lower_expr(&expr)?;
-                    self.ir.push_str(&format!("{opcode}\t{name}\t{encoded}\n"));
+                match ty {
+                    Ty::Struct(id) => self.bind_struct_value(&name, is_mutable, id, &expr, true, false, 0)?,
+                    Ty::Enum(id) => self.bind_enum_value(&name, is_mutable, id, &expr, true, false)?,
+                    _ => {
+                        let opcode = bind_opcode(ty, true, false)?;
+                        self.vars.insert(name.clone(), ty);
+                        if is_mutable { self.mutable_vars.insert(name.clone()); }
+                        let encoded = self.lower_expr(&expr)?;
+                        self.ir.push_str(&format!("{opcode}\t{name}\t{encoded}\n"));
+                    }
                 }
                 continue;
             }
-            if self.ident("объявление fn")? != "fn" { return Err("на верхнем уровне ожидается fn или let".into()); }
+            if self.ident("объявление fn")? != "fn" { return Err("на верхнем уровне ожидается fn, let, struct или enum".into()); }
             let name = self.ident("имя функции")?;
             self.expect(Token::LParen, "(")?;
             let mut params: Vec<(String, Ty)> = Vec::new();
@@ -271,13 +871,13 @@ impl Parser {
                 if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
                 let param = self.ident("имя параметра")?;
                 self.expect(Token::Colon, ":")?;
-                let ty = if self.eat(Token::LBracket) {
-                    if self.ident("i64 в типе [i64]")? != "i64" { return Err("поддерживается только массивный параметр [i64]".into()); }
-                    self.expect(Token::RBracket, "]")?;
-                    Ty::IntArray
-                } else {
-                    match self.ident("тип параметра i64, f64, bool или str")?.as_str() { "i64" | "int" => Ty::Int, "f64" => Ty::F64, "bool" => Ty::Bool, "str" => Ty::Str, other => return Err(format!("неподдерживаемый тип параметра {other}")) }
-                };
+                let ty = self.parse_type("тип параметра i64, f64, bool, str, [i64] или enum")?;
+                match ty {
+                    Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
+                    Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
+                    Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя передавать параметром функции", self.enum_defs[eid].name)),
+                    Ty::Struct(_) => return Err("неподдерживаемый тип параметра struct".into()),
+                }
                 if params.iter().any(|(existing, _)| existing == &param) { return Err(format!("параметр {param} объявлен повторно")); }
                 params.push((param, ty));
                 if !self.eat(Token::Comma) { break; }
@@ -286,7 +886,12 @@ impl Parser {
             let return_type = if self.eat(Token::Minus) {
                 self.expect(Token::Greater, ">")?;
                 let ty = self.parse_type("тип возврата функции")?;
-                if !matches!(ty, Ty::Int | Ty::F64 | Ty::Bool | Ty::Str) { return Err("функции пока возвращают только i64, f64, bool или str".into()); }
+                match ty {
+                    Ty::Int | Ty::F64 | Ty::Bool | Ty::Str => {}
+                    Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
+                    Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя возвращать из функции", self.enum_defs[eid].name)),
+                    _ => return Err("функции пока возвращают только i64, f64, bool, str или простой enum".into()),
+                }
                 Some(ty)
             } else { None };
             if name == "main" && return_type.is_some() { return Err("fn main пока не может возвращать значение".into()); }
@@ -303,11 +908,17 @@ impl Parser {
                 if self.function_returns.get(&name).copied().flatten() != return_type { return Err(format!("тип возврата функции {name} не совпадает с объявлением")); }
                 self.current_function = Some(name.clone());
                 self.function_return_count = 0;
-                let parsed = params.iter().map(|(param, ty)| format!("{param}:{}", encode_ty(*ty))).collect::<Vec<_>>().join(",");
+                let parsed = if params.is_empty() {
+                    "-".to_owned()
+                } else {
+                    params.iter().map(|(param, ty)| format!("{param}:{}", ir_param_ty(*ty))).collect::<Vec<_>>().join(",")
+                };
                 self.ir.push_str(&format!("FUNC_BEGIN\t{name}\t{parsed}\n"));
             }
             let saved_vars = self.vars.clone();
             let saved_mutable = self.mutable_vars.clone();
+            self.scope_depth = 0;
+            self.defer_scopes = vec![Vec::new()];
             for (param, ty) in &params {
                 if self.vars.contains_key(param) { return Err(format!("параметр {param} конфликтует с глобальной переменной")); }
                 self.vars.insert(param.clone(), *ty);
@@ -315,11 +926,16 @@ impl Parser {
             }
             while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
             self.expect(Token::RBrace, "}")?;
-            self.vars = saved_vars;
-            self.mutable_vars = saved_mutable;
+            let root_defers = self.defer_scopes.pop().unwrap_or_default();
             if name == "main" {
+                if !root_defers.is_empty() { self.emit_defers(&root_defers)?; }
+                self.vars = saved_vars;
+                self.mutable_vars = saved_mutable;
                 self.ir.push_str("MAIN_END\n");
             } else {
+                if return_type.is_none() && !root_defers.is_empty() { self.emit_defers(&root_defers)?; }
+                self.vars = saved_vars;
+                self.mutable_vars = saved_mutable;
                 if return_type.is_some() && self.function_return_count == 0 { return Err(format!("функция {name} должна содержать return со значением")); }
                 self.current_function = None;
                 self.ir.push_str(if return_type.is_some() { "MISSING_RETURN\n" } else { "RETURN\n" });
@@ -331,7 +947,24 @@ impl Parser {
         Ok(self.ir)
     }
     fn statement(&mut self) -> Result<(), String> {
-        let keyword = self.ident("let, print, if, while, game, spawn или return")?;
+        if self.eat(Token::LBrace) {
+            if self.in_task { return Err("вложенный блок внутри spawn пока не поддерживается".into()); }
+            self.ir.push_str("SCOPE_BEGIN\n");
+            self.scope_depth += 1;
+            self.defer_scopes.push(Vec::new());
+            let outer_vars = self.vars.clone();
+            let outer_mutable = self.mutable_vars.clone();
+            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+            self.expect(Token::RBrace, "}")?;
+            let defers = self.defer_scopes.pop().unwrap_or_default();
+            if !defers.is_empty() { self.emit_defers(&defers)?; }
+            self.scope_depth -= 1;
+            self.vars = outer_vars;
+            self.mutable_vars = outer_mutable;
+            self.ir.push_str("SCOPE_END\n");
+            return Ok(());
+        }
+        let keyword = self.ident("let, print, if, while, match, defer, game, spawn или return")?;
         match keyword.as_str() {
             _ if self.function_names.contains(&keyword) => {
                 if self.in_task { return Err("вызов функций из spawn пока не поддерживается".into()); }
@@ -527,6 +1160,127 @@ impl Parser {
                 self.game_count += 1;
                 self.ir.push_str(&format!("GAME\t{}\t{}\n", hex(title.as_bytes()), hex(path.as_bytes())));
             }
+            "defer" => {
+                if self.in_task { return Err("defer нельзя использовать внутри spawn".into()); }
+                if self.defer_depth >= 16 { return Err("вложенность defer превышает 16 уровней".into()); }
+                let start = self.pos;
+                let is_block = *self.peek() == Token::LBrace;
+                let entry_vars = self.vars.clone();
+                let entry_mutable = self.mutable_vars.clone();
+                let saved_ir_len = self.ir.len();
+                let saved_temp_count = self.temp_count;
+                let saved_label_count = self.label_count;
+                let saved_box3d_count = self.box3d_count;
+                let saved_pixel_rect_count = self.pixel_rect_count;
+                let saved_game_count = self.game_count;
+                let saved_task_count = self.task_count;
+                let saved_saw_return = self.saw_return;
+                let saved_function_return_count = self.function_return_count;
+                let saved_scope_depth = self.scope_depth;
+                self.scope_depth += 1;
+                self.defer_scopes.push(Vec::new());
+                self.defer_depth += 1;
+                self.defer_loop_bases.push(self.loop_stack.len());
+                let validation = if is_block {
+                    self.expect(Token::LBrace, "{")
+                        .and_then(|()| {
+                            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+                            self.expect(Token::RBrace, "}")
+                        })
+                } else {
+                    self.statement()
+                };
+                self.defer_scopes.pop();
+                self.defer_loop_bases.pop();
+                self.defer_depth -= 1;
+                self.ir.truncate(saved_ir_len);
+                self.temp_count = saved_temp_count;
+                self.label_count = saved_label_count;
+                self.box3d_count = saved_box3d_count;
+                self.pixel_rect_count = saved_pixel_rect_count;
+                self.game_count = saved_game_count;
+                self.task_count = saved_task_count;
+                self.saw_return = saved_saw_return;
+                self.function_return_count = saved_function_return_count;
+                self.scope_depth = saved_scope_depth;
+                self.vars = entry_vars.clone();
+                self.mutable_vars = entry_mutable.clone();
+                validation?;
+                if is_block { self.eat(Token::Semicolon); }
+                if let Some(scope) = self.defer_scopes.last_mut() {
+                    scope.push(DeferEntry { start, is_block, vars: entry_vars, mutable_vars: entry_mutable });
+                }
+            }
+            "match" => {
+                if self.in_task { return Err("match внутри spawn пока не поддерживается".into()); }
+                let prev_allow = self.allow_struct_literal;
+                let scrutinee = if self.eat(Token::LParen) {
+                    self.allow_struct_literal = true;
+                    let value = self.expr(0);
+                    self.allow_struct_literal = prev_allow;
+                    let value = value?;
+                    self.expect(Token::RParen, ")")?;
+                    value
+                } else {
+                    self.allow_struct_literal = false;
+                    let value = self.expr(0);
+                    self.allow_struct_literal = prev_allow;
+                    value?
+                };
+                let scrut_ty = self.ty(&scrutinee)?;
+                if !matches!(scrut_ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Enum(_)) {
+                    return Err("match поддерживает только типы i64, bool, str и enum".into());
+                }
+                self.expect(Token::LBrace, "{")?;
+                let (tag_var, payload_base) = self.lower_match_scrutinee(&scrutinee, scrut_ty)?;
+                let end_label = self.label_count;
+                self.label_count += 1;
+                let mut coverage = MatchCoverage {
+                    has_wildcard: false, seen_true: false, seen_false: false,
+                    seen_variants: HashSet::new(), seen_ints: HashSet::new(), seen_strs: HashSet::new(),
+                };
+                let mut arm_count = 0usize;
+                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
+                    arm_count += 1;
+                    let patterns = self.parse_match_pattern_list()?;
+                    let bindings_info = self.validate_match_arm_patterns(scrut_ty, &patterns, &mut coverage, None)?;
+                    self.expect(Token::FatArrow, "=>")?;
+                    let next_label = self.label_count;
+                    self.label_count += 1;
+                    if let Some(cond) = self.match_arm_condition(scrut_ty, &tag_var, &patterns) {
+                        self.ir.push_str(&format!("JUMP_IF_FALSE\t{cond}\tL{next_label}\n"));
+                    }
+                    self.ir.push_str("SCOPE_BEGIN\n");
+                    self.scope_depth += 1;
+                    self.defer_scopes.push(Vec::new());
+                    let outer_vars = self.vars.clone();
+                    let outer_mutable = self.mutable_vars.clone();
+                    if let Some(ref base) = payload_base {
+                        for (bind_name, vidx, fi, fty) in &bindings_info {
+                            let opcode = bind_opcode(*fty, false, false)?;
+                            self.vars.insert(bind_name.clone(), *fty);
+                            self.ir.push_str(&format!("{opcode}\t{bind_name}\tV{base}__v{vidx}_{fi}\n"));
+                        }
+                    }
+                    if self.eat(Token::LBrace) {
+                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+                        self.expect(Token::RBrace, "}")?;
+                    } else {
+                        self.statement()?;
+                    }
+                    self.eat(Token::Comma);
+                    let arm_defers = self.defer_scopes.pop().unwrap_or_default();
+                    if !arm_defers.is_empty() { self.emit_defers(&arm_defers)?; }
+                    self.scope_depth -= 1;
+                    self.vars = outer_vars;
+                    self.mutable_vars = outer_mutable;
+                    self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{end_label}\nLABEL\tL{next_label}\n"));
+                }
+                self.expect(Token::RBrace, "}")?;
+                if arm_count == 0 { return Err("match должен содержать хотя бы одну ветку".into()); }
+                self.check_match_exhaustiveness(scrut_ty, &coverage, false)?;
+                self.ir.push_str(&format!("LABEL\tL{end_label}\n"));
+            }
             "if" => {
                 self.expect(Token::LParen, "(")?;
                 let condition = self.expr(0)?;
@@ -538,22 +1292,32 @@ impl Parser {
                 let condition_ir = self.lower_expr(&condition)?;
                 self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition_ir}\tL{otherwise}\nSCOPE_BEGIN\n"));
                 self.scope_depth += 1;
+                self.defer_scopes.push(Vec::new());
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
                 while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                 self.expect(Token::RBrace, "}")?;
+                let if_defers = self.defer_scopes.pop().unwrap_or_default();
+                if !if_defers.is_empty() { self.emit_defers(&if_defers)?; }
                 self.scope_depth -= 1;
                 self.vars = outer_vars.clone();
                 self.mutable_vars = outer_mutable_vars.clone();
                 self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{end}\nLABEL\tL{otherwise}\n"));
                 if matches!(self.peek(), Token::Ident(name) if name == "else") {
                     self.take();
-                    self.expect(Token::LBrace, "{")?;
                     self.ir.push_str("SCOPE_BEGIN\n");
                     self.scope_depth += 1;
-                    while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                    self.expect(Token::RBrace, "}")?;
+                    self.defer_scopes.push(Vec::new());
+                    if matches!(self.peek(), Token::Ident(name) if name == "if") {
+                        self.statement()?;
+                    } else {
+                        self.expect(Token::LBrace, "{")?;
+                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+                        self.expect(Token::RBrace, "}")?;
+                    }
+                    let else_defers = self.defer_scopes.pop().unwrap_or_default();
+                    if !else_defers.is_empty() { self.emit_defers(&else_defers)?; }
                     self.scope_depth -= 1;
                     self.ir.push_str("SCOPE_END\n");
                 }
@@ -563,9 +1327,19 @@ impl Parser {
             }
             "break" | "continue" => {
                 self.expect(Token::Semicolon, ";")?;
+                if self.defer_depth > 0 && self.loop_stack.len() <= *self.defer_loop_bases.last().unwrap_or(&0) {
+                    return Err(format!("{keyword} нельзя использовать внутри defer для выхода из внешнего цикла"));
+                }
                 let context = self.loop_stack.last().cloned().ok_or_else(|| format!("{keyword} допустим только внутри цикла"))?;
                 let scopes_to_close = self.scope_depth.saturating_sub(context.scope_depth);
-                for _ in 0..scopes_to_close { self.ir.push_str("SCOPE_END\n"); }
+                for offset in 0..scopes_to_close {
+                    let scope_idx = self.defer_scopes.len().saturating_sub(1 + offset);
+                    let defers = self.defer_scopes.get(scope_idx).cloned().unwrap_or_default();
+                    if !defers.is_empty() { self.emit_defers(&defers)?; }
+                }
+                if scopes_to_close > 0 {
+                    self.ir.push_str(&format!("SCOPE_UNWIND\t{scopes_to_close}\n"));
+                }
                 let target = if keyword == "break" { context.break_label } else { context.continue_label };
                 self.ir.push_str(&format!("JUMP\tL{target}\n"));
             }
@@ -599,12 +1373,14 @@ impl Parser {
                 self.label_count += 3;
                 self.ir.push_str("SCOPE_BEGIN\n");
                 self.scope_depth += 1;
+                self.defer_scopes.push(Vec::new());
                 let initial = self.lower_expr(&initial)?;
                 self.ir.push_str(&format!("LET_I\t{name}\t{initial}\nLABEL\tL{start}\n"));
                 let condition = self.lower_expr(&condition)?;
                 self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition}\tL{end}\nSCOPE_BEGIN\n"));
                 let loop_scope_depth = self.scope_depth;
                 self.scope_depth += 1;
+                self.defer_scopes.push(Vec::new());
                 self.loop_stack.push(LoopContext { continue_label: increment, break_label: end, scope_depth: loop_scope_depth });
                 self.expect(Token::LBrace, "{")?;
                 let loop_vars = self.vars.clone();
@@ -612,12 +1388,15 @@ impl Parser {
                 while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                 self.expect(Token::RBrace, "}")?;
                 self.loop_stack.pop();
+                let body_defers = self.defer_scopes.pop().unwrap_or_default();
+                if !body_defers.is_empty() { self.emit_defers(&body_defers)?; }
                 self.scope_depth -= 1;
                 self.vars = loop_vars;
                 self.mutable_vars = loop_mutable_vars;
                 self.ir.push_str(&format!("SCOPE_END\nLABEL\tL{increment}\n"));
                 let update = self.lower_expr(&update)?;
                 self.ir.push_str(&format!("SET_I\t{name}\t{update}\nJUMP\tL{start}\nLABEL\tL{end}\nSCOPE_END\n"));
+                self.defer_scopes.pop();
                 self.scope_depth -= 1;
                 self.vars = outer_vars;
                 self.mutable_vars = outer_mutable_vars;
@@ -636,6 +1415,7 @@ impl Parser {
                 self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition_ir}\tL{end}\nSCOPE_BEGIN\n"));
                 let loop_scope_depth = self.scope_depth;
                 self.scope_depth += 1;
+                self.defer_scopes.push(Vec::new());
                 self.loop_stack.push(LoopContext { continue_label: start, break_label: end, scope_depth: loop_scope_depth });
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
@@ -643,12 +1423,15 @@ impl Parser {
                 while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                 self.expect(Token::RBrace, "}")?;
                 self.loop_stack.pop();
+                let body_defers = self.defer_scopes.pop().unwrap_or_default();
+                if !body_defers.is_empty() { self.emit_defers(&body_defers)?; }
                 self.scope_depth -= 1;
                 self.vars = outer_vars;
                 self.mutable_vars = outer_mutable_vars;
                 self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{start}\nLABEL\tL{end}\n"));
             }
             "spawn" => {
+                if self.defer_depth > 0 { return Err("spawn нельзя использовать внутри defer".into()); }
                 if self.in_task { return Err("вложенный spawn пока не поддерживается".into()); }
                 if self.task_count >= 64 { return Err("задач spawn не может быть больше 64".into()); }
                 let id = self.task_count;
@@ -671,14 +1454,16 @@ impl Parser {
                 let expr = self.expr(0)?;
                 self.expect(Token::Semicolon, ";")?;
                 let ty = self.ty(&expr)?;
-                if matches!(ty, Ty::Struct(_)) {
-                    self.bind_struct_initializer(&name, is_mutable, &expr, false)?;
-                } else {
-                    let opcode = match ty { Ty::Int => "LET_I", Ty::F64 => "LET_F", Ty::Bool => "LET_B", Ty::Str => "LET_S", Ty::IntArray => "LET_A", Ty::Struct(_) => unreachable!() };
-                    self.vars.insert(name.clone(), ty);
-                    if is_mutable { self.mutable_vars.insert(name.clone()); }
-                    let encoded = self.lower_expr(&expr)?;
-                    self.ir.push_str(&format!("{opcode}\t{name}\t{encoded}\n"));
+                match ty {
+                    Ty::Struct(id) => self.bind_struct_value(&name, is_mutable, id, &expr, false, false, 0)?,
+                    Ty::Enum(id) => self.bind_enum_value(&name, is_mutable, id, &expr, false, false)?,
+                    _ => {
+                        let opcode = bind_opcode(ty, false, false)?;
+                        self.vars.insert(name.clone(), ty);
+                        if is_mutable { self.mutable_vars.insert(name.clone()); }
+                        let encoded = self.lower_expr(&expr)?;
+                        self.ir.push_str(&format!("{opcode}\t{name}\t{encoded}\n"));
+                    }
                 }
             }
             "print" => {
@@ -689,7 +1474,7 @@ impl Parser {
                 if self.in_task && contains_variable(&expr) {
                     return Err("spawn-блоки пока не захватывают переменные из внешнего кода".into());
                 }
-                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::F64 => "PRINT_F", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) => return Err("печать этого типа Ran пока не поддерживается".into()) };
+                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::F64 => "PRINT_F", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) | Ty::Enum(_) => return Err("печать этого типа Ran пока не поддерживается".into()) };
                 let encoded = self.lower_expr(&expr)?;
                 self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
             }
@@ -704,11 +1489,13 @@ impl Parser {
                 self.ir.push_str(&format!("FREE_ARRAY\t{encoded}\n"));
             }
             "return" => {
+                if self.defer_depth > 0 { return Err("return нельзя использовать внутри defer".into()); }
                 if self.in_task { return Err("return внутри spawn-блока пока не поддерживается".into()); }
                 self.saw_return = true;
                 let expected = self.current_function.as_ref().and_then(|name| self.function_returns.get(name)).copied().flatten();
                 if self.eat(Token::Semicolon) {
                     if expected.is_some() { return Err("функция с типом возврата должна использовать return value;".into()); }
+                    if self.has_active_defers() { self.emit_all_function_defers()?; }
                     self.ir.push_str("RETURN\n");
                 } else {
                     if self.current_function.is_none() || expected.is_none() { return Err("return со значением допустим только в функции с -> type".into()); }
@@ -717,8 +1504,17 @@ impl Parser {
                     let actual = self.ty(&value)?;
                     if Some(actual) != expected { return Err(format!("return функции ожидает {}, получен {:?}", encode_ty(expected.unwrap()), actual)); }
                     let encoded = self.lower_expr(&value)?;
-                    let opcode = match actual { Ty::Int => "RETURN_I", Ty::F64 => "RETURN_F", Ty::Bool => "RETURN_B", Ty::Str => "RETURN_S", _ => return Err("функции пока возвращают только i64, f64, bool или str".into()) };
-                    self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
+                    let opcode = match actual { Ty::Int | Ty::Enum(_) => "RETURN_I", Ty::F64 => "RETURN_F", Ty::Bool => "RETURN_B", Ty::Str => "RETURN_S", _ => return Err("функции пока возвращают только i64, f64, bool, str или простой enum".into()) };
+                    if self.has_active_defers() {
+                        let ret_temp = format!("__ran_ret_{}", self.temp_count);
+                        self.temp_count += 1;
+                        let let_opcode = bind_opcode(actual, false, false)?;
+                        self.ir.push_str(&format!("{let_opcode}\t{ret_temp}\t{encoded}\n"));
+                        self.emit_all_function_defers()?;
+                        self.ir.push_str(&format!("{opcode}\tV{ret_temp}\n"));
+                    } else {
+                        self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
+                    }
                     self.function_return_count += 1;
                 }
             }
@@ -726,17 +1522,39 @@ impl Parser {
                 if self.in_task { return Err("присваивание переменных внутри spawn пока не поддерживается".into()); }
                 if !self.mutable_vars.contains(&keyword) { return Err(format!("нельзя изменять неизменяемую переменную {keyword}; объяви её через let mut")); }
                 if self.eat(Token::Dot) {
-                    let field = self.ident("имя поля struct")?;
-                    let id = match self.vars.get(&keyword) { Some(Ty::Struct(id)) => *id, _ => return Err(format!("{keyword} не является struct")) };
-                    let field_ty = self.struct_defs[id].1.iter().find(|(name, _)| name == &field).map(|(_, ty)| *ty)
-                        .ok_or_else(|| format!("в struct {} нет поля {field}", self.struct_defs[id].0))?;
+                    let mut path = vec![self.ident("имя поля struct")?];
+                    while self.eat(Token::Dot) {
+                        path.push(self.ident("имя поля struct")?);
+                    }
+                    let field_ty = self.resolve_field_path(&keyword, &path, None)?;
+                    let flat_name = format!("{keyword}__{}", path.join("__"));
+                    if self.eat(Token::LBracket) {
+                        if field_ty != Ty::IntArray { return Err(format!("{keyword}.{} не является массивом", path.join("."))); }
+                        let index = self.expr(0)?;
+                        self.expect(Token::RBracket, "]")?;
+                        if self.ty(&index)? != Ty::Int { return Err("индекс массива должен быть целым числом".into()); }
+                        self.expect(Token::Equal, "=")?;
+                        let value = self.expr(0)?;
+                        self.expect(Token::Semicolon, ";")?;
+                        if self.ty(&value)? != Ty::Int { return Err("массивы Ran содержат только целые числа".into()); }
+                        let index_ir = self.lower_expr(&index)?;
+                        let value_ir = self.lower_expr(&value)?;
+                        self.ir.push_str(&format!("ARRAY_SET\t{flat_name}\t{index_ir}\t{value_ir}\n"));
+                        return Ok(());
+                    }
                     self.expect(Token::Equal, "=")?;
                     let value = self.expr(0)?;
                     self.expect(Token::Semicolon, ";")?;
-                    if self.ty(&value)? != field_ty { return Err(format!("поле {keyword}.{field} получает значение неверного типа")); }
-                    let opcode = match field_ty { Ty::Int => "SET_I", Ty::F64 => "SET_F", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("вложенные struct пока не поддерживаются".into()) };
-                    let encoded = self.lower_expr(&value)?;
-                    self.ir.push_str(&format!("{opcode}\t{keyword}__{field}\t{encoded}\n"));
+                    if self.ty(&value)? != field_ty { return Err(format!("поле {keyword}.{} получает значение неверного типа", path.join("."))); }
+                    match field_ty {
+                        Ty::Struct(sid) => self.bind_struct_value(&flat_name, true, sid, &value, false, true, 0)?,
+                        Ty::Enum(eid) => self.bind_enum_value(&flat_name, true, eid, &value, false, true)?,
+                        _ => {
+                            let opcode = bind_opcode(field_ty, false, true)?;
+                            let encoded = self.lower_expr(&value)?;
+                            self.ir.push_str(&format!("{opcode}\t{flat_name}\t{encoded}\n"));
+                        }
+                    }
                     return Ok(());
                 }
                 if self.eat(Token::LBracket) {
@@ -759,9 +1577,15 @@ impl Parser {
                 let actual = self.ty(&expr)?;
                 let expected = self.vars[&keyword];
                 if actual != expected { return Err(format!("нельзя присвоить {actual:?} переменной {keyword} типа {expected:?}")); }
-                let opcode = match expected { Ty::Int => "SET_I", Ty::F64 => "SET_F", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("присваивание struct целиком пока не поддерживается".into()) };
-                let encoded = self.lower_expr(&expr)?;
-                self.ir.push_str(&format!("{opcode}\t{keyword}\t{encoded}\n"));
+                match expected {
+                    Ty::Struct(sid) => self.bind_struct_value(&keyword, true, sid, &expr, false, true, 0)?,
+                    Ty::Enum(eid) => self.bind_enum_value(&keyword, true, eid, &expr, false, true)?,
+                    _ => {
+                        let opcode = bind_opcode(expected, false, true)?;
+                        let encoded = self.lower_expr(&expr)?;
+                        self.ir.push_str(&format!("{opcode}\t{keyword}\t{encoded}\n"));
+                    }
+                }
             }
             _ => return Err(format!("неизвестная инструкция: {keyword}")),
         }
@@ -790,19 +1614,62 @@ impl Parser {
             }
             Token::Ident(name) if name == "true" => Expr::Bool(true),
             Token::Ident(name) if name == "false" => Expr::Bool(false),
+            Token::Ident(name) if name == "match" => {
+                if self.in_task { return Err("match внутри spawn пока не поддерживается".into()); }
+                let prev_allow = self.allow_struct_literal;
+                let scrutinee = if self.eat(Token::LParen) {
+                    self.allow_struct_literal = true;
+                    let value = self.expr(0);
+                    self.allow_struct_literal = prev_allow;
+                    let value = value?;
+                    self.expect(Token::RParen, ")")?;
+                    value
+                } else {
+                    self.allow_struct_literal = false;
+                    let value = self.expr(0);
+                    self.allow_struct_literal = prev_allow;
+                    value?
+                };
+                self.expect(Token::LBrace, "{")?;
+                let mut arms = Vec::new();
+                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
+                    let patterns = self.parse_match_pattern_list()?;
+                    self.expect(Token::FatArrow, "=>")?;
+                    let value = self.expr(0)?;
+                    arms.push(MatchExprArm { patterns, value });
+                    if !self.eat(Token::Comma) { break; }
+                }
+                self.expect(Token::RBrace, "}")?;
+                Expr::Match(Box::new(scrutinee), arms)
+            }
             Token::LBracket => {
                 let mut values = Vec::new();
                 if *self.peek() != Token::RBracket {
                     loop {
                         values.push(self.expr(0)?);
                         if !self.eat(Token::Comma) { break; }
+                        if *self.peek() == Token::RBracket { break; }
                     }
                 }
                 self.expect(Token::RBracket, "]")?;
                 Expr::Array(values)
             }
             Token::Ident(name) => {
-                if self.eat(Token::LParen) {
+                if self.eat(Token::ColonColon) {
+                    let variant = self.ident("имя варианта enum")?;
+                    let mut args = Vec::new();
+                    if self.eat(Token::LParen) {
+                        if *self.peek() != Token::RParen {
+                            loop {
+                                args.push(self.expr(0)?);
+                                if !self.eat(Token::Comma) { break; }
+                                if *self.peek() == Token::RParen { break; }
+                            }
+                        }
+                        self.expect(Token::RParen, ")")?;
+                    }
+                    Expr::EnumInit(name, variant, args)
+                } else if self.eat(Token::LParen) {
                     if self.ffi_functions.contains_key(&name) && self.unsafe_depth == 0 {
                         return Err(format!("вызов внешней функции {name} требует блока unsafe {{ ... }}"));
                     }
@@ -849,9 +1716,18 @@ impl Parser {
                     self.expect(Token::RBracket, "]")?;
                     Expr::Index(name, Box::new(index))
                 } else if self.eat(Token::Dot) {
-                    let field = self.ident("имя поля struct")?;
-                    Expr::Field(name, field)
-                } else if self.struct_names.contains_key(&name) && self.eat(Token::LBrace) {
+                    let mut path = vec![self.ident("имя поля struct")?];
+                    while self.eat(Token::Dot) {
+                        path.push(self.ident("имя поля struct")?);
+                    }
+                    if self.eat(Token::LBracket) {
+                        let index = self.expr(0)?;
+                        self.expect(Token::RBracket, "]")?;
+                        Expr::Index(format!("{name}__{}", path.join("__")), Box::new(index))
+                    } else {
+                        Expr::Field(name, path)
+                    }
+                } else if self.allow_struct_literal && self.struct_names.contains_key(&name) && self.eat(Token::LBrace) {
                     let mut fields = Vec::new();
                     if *self.peek() != Token::RBrace {
                         loop {
@@ -860,6 +1736,7 @@ impl Parser {
                             let value = self.expr(0)?;
                             fields.push((field, value));
                             if !self.eat(Token::Comma) { break; }
+                            if *self.peek() == Token::RBrace { break; }
                         }
                     }
                     self.expect(Token::RBrace, "}")?;
@@ -888,11 +1765,14 @@ impl Parser {
         Ok(left)
     }
     fn ty(&self, expr: &Expr) -> Result<Ty, String> {
+        self.ty_in(expr, None)
+    }
+    fn ty_in(&self, expr: &Expr, extra: Option<&HashMap<String, Ty>>) -> Result<Ty, String> {
         match expr {
             Expr::Int(_) => Ok(Ty::Int),
             Expr::Float(_) => Ok(Ty::F64),
             Expr::Array(values) => {
-                for value in values { if self.ty(value)? != Ty::Int { return Err("массивы Ran пока содержат только целые числа".into()); } }
+                for value in values { if self.ty_in(value, extra)? != Ty::Int { return Err("массивы Ran пока содержат только целые числа".into()); } }
                 Ok(Ty::IntArray)
             }
             Expr::StructInit(name, values) => {
@@ -903,32 +1783,85 @@ impl Parser {
                     let expected = declared.iter().find(|(name, _)| name == field).map(|(_, ty)| *ty)
                         .ok_or_else(|| format!("в struct {name} нет поля {field}"))?;
                     if values.iter().filter(|(candidate, _)| candidate == field).count() != 1 { return Err(format!("поле {field} повторено в struct {name}")); }
-                    if self.ty(value)? != expected { return Err(format!("поле {name}.{field} имеет неверный тип")); }
+                    if self.ty_in(value, extra)? != expected { return Err(format!("поле {name}.{field} имеет неверный тип")); }
                 }
                 Ok(Ty::Struct(id))
             }
-            Expr::Field(name, field) => {
-                let id = match self.vars.get(name) { Some(Ty::Struct(id)) => *id, _ => return Err(format!("{name} не является struct")) };
-                self.struct_defs[id].1.iter().find(|(field_name, _)| field_name == field).map(|(_, ty)| *ty)
-                    .ok_or_else(|| format!("в struct {} нет поля {field}", self.struct_defs[id].0))
+            Expr::Field(root, path) => self.resolve_field_path(root, path, extra),
+            Expr::EnumInit(enum_name, variant_name, args) => {
+                let id = *self.enum_names.get(enum_name).ok_or_else(|| format!("неизвестный enum {enum_name}"))?;
+                let def = &self.enum_defs[id];
+                if def.variants.is_empty() { return Err(format!("enum {enum_name} должен быть объявлен до использования")); }
+                let variant = def.variants.iter().find(|variant| variant.name == *variant_name)
+                    .ok_or_else(|| format!("в enum {enum_name} нет варианта {variant_name}"))?;
+                if args.len() != variant.fields.len() {
+                    return Err(format!("{enum_name}::{variant_name} ожидает {} аргумент(а/ов), получено {}", variant.fields.len(), args.len()));
+                }
+                for (arg, &expected) in args.iter().zip(&variant.fields) {
+                    let actual = self.ty_in(arg, extra)?;
+                    if actual != expected {
+                        return Err(format!("аргумент {enum_name}::{variant_name} имеет неверный тип: ожидался {}, получен {}", encode_ty(expected), encode_ty(actual)));
+                    }
+                }
+                Ok(Ty::Enum(id))
             }
-            Expr::AllocArray(length) => { if self.ty(length)? == Ty::Int { Ok(Ty::IntArray) } else { Err("alloc_array принимает длину i64".into()) } }
-            Expr::ArrayLength(array) => { if self.ty(array)? == Ty::IntArray { Ok(Ty::Int) } else { Err("array_len ожидает [i64]".into()) } }
+            Expr::Match(scrutinee, arms) => {
+                if arms.is_empty() { return Err("выражение match должно содержать хотя бы одну ветку".into()); }
+                let scrut_ty = self.ty_in(scrutinee, extra)?;
+                if !matches!(scrut_ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Enum(_)) {
+                    return Err("match поддерживает только типы i64, bool, str и enum".into());
+                }
+                let mut coverage = MatchCoverage {
+                    has_wildcard: false, seen_true: false, seen_false: false,
+                    seen_variants: HashSet::new(), seen_ints: HashSet::new(), seen_strs: HashSet::new(),
+                };
+                let mut result_ty: Option<Ty> = None;
+                for arm in arms {
+                    let bindings = self.validate_match_arm_patterns(scrut_ty, &arm.patterns, &mut coverage, extra)?;
+                    let arm_ty = if bindings.is_empty() {
+                        self.ty_in(&arm.value, extra)?
+                    } else {
+                        let mut merged = extra.cloned().unwrap_or_default();
+                        for (bind_name, _, _, fty) in bindings {
+                            merged.insert(bind_name, fty);
+                        }
+                        self.ty_in(&arm.value, Some(&merged))?
+                    };
+                    match arm_ty {
+                        Ty::Int | Ty::F64 | Ty::Bool | Ty::Str => {}
+                        Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
+                        _ => return Err("выражение match может возвращать только i64, f64, bool, str или простой enum".into()),
+                    }
+                    if let Some(expected) = result_ty {
+                        if arm_ty != expected {
+                            return Err(format!("все ветки выражения match должны возвращать один тип: ожидался {}, получен {}", encode_ty(expected), encode_ty(arm_ty)));
+                        }
+                    } else {
+                        result_ty = Some(arm_ty);
+                    }
+                }
+                self.check_match_exhaustiveness(scrut_ty, &coverage, true)?;
+                Ok(result_ty.unwrap())
+            }
+            Expr::AllocArray(length) => { if self.ty_in(length, extra)? == Ty::Int { Ok(Ty::IntArray) } else { Err("alloc_array принимает длину i64".into()) } }
+            Expr::ArrayLength(array) => { if self.ty_in(array, extra)? == Ty::IntArray { Ok(Ty::Int) } else { Err("array_len ожидает [i64]".into()) } }
             Expr::Index(name, index) => {
-                if self.vars.get(name) != Some(&Ty::IntArray) { return Err(format!("{name} не является массивом чисел")); }
-                if self.ty(index)? != Ty::Int { return Err("индекс массива должен быть целым числом".into()); }
+                let target_ty = extra.and_then(|map| map.get(name)).or_else(|| self.vars.get(name));
+                if target_ty != Some(&Ty::IntArray) { return Err(format!("{name} не является массивом чисел")); }
+                if self.ty_in(index, extra)? != Ty::Int { return Err("индекс массива должен быть целым числом".into()); }
                 Ok(Ty::Int)
             }
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Str(_) => Ok(Ty::Str),
-            Expr::Var(name) => self.vars.get(name).copied().ok_or_else(|| format!("необъявленная переменная: {name}")),
+            Expr::Var(name) => extra.and_then(|map| map.get(name)).or_else(|| self.vars.get(name)).copied().ok_or_else(|| format!("необъявленная переменная: {name}")),
             Expr::Button(_, _) | Expr::JoystickActive(_) => Ok(Ty::Bool),
             Expr::JoystickX(_) | Expr::JoystickY(_) => Ok(Ty::Int),
             Expr::Call(name, args) => {
                 if let Some(params) = self.function_params.get(name) {
                     if args.len() != params.len() { return Err(format!("{name} ожидает {} аргументов, получено {}", params.len(), args.len())); }
                     for (argument, (param, expected)) in args.iter().zip(params) {
-                        if self.ty(argument)? != *expected { return Err(format!("аргумент {param} функции {name}: ожидался {}, получен {:?}", encode_ty(*expected), self.ty(argument)?)); }
+                        let actual = self.ty_in(argument, extra)?;
+                        if actual != *expected { return Err(format!("аргумент {param} функции {name}: ожидался {}, получен {:?}", encode_ty(*expected), actual)); }
                     }
                     return self.function_returns.get(name).copied().flatten().ok_or_else(|| format!("void-функция {name} не возвращает значение"));
                 }
@@ -936,7 +1869,7 @@ impl Parser {
                     if !self.std_modules.contains(module) { return Err(format!("{name} требует import \"{module}\";")); }
                     if args.len() != expected.len() { return Err(format!("{name} ожидает {} аргумент(а/ов), получено {}", expected.len(), args.len())); }
                     for (index, (argument, expected)) in args.iter().zip(expected.iter()).enumerate() {
-                        let actual = self.ty(argument)?;
+                        let actual = self.ty_in(argument, extra)?;
                         if actual != *expected { return Err(format!("аргумент {} функции {name}: ожидался {}, получен {}", index + 1, encode_ty(*expected), encode_ty(actual))); }
                     }
                     return Ok(result);
@@ -945,26 +1878,27 @@ impl Parser {
                 if args.len() != function.params.len() { return Err(format!("{name} ожидает {} аргументов, получено {}", function.params.len(), args.len())); }
                 for (argument, expected) in args.iter().zip(&function.params) {
                     let expected_type = match expected { FfiParam::I64 => Ty::Int, FfiParam::CStr => Ty::Str };
-                    if self.ty(argument)? != expected_type { return Err(format!("неверный тип аргумента при вызове {name}; ожидался {expected_type:?}")); }
+                    if self.ty_in(argument, extra)? != expected_type { return Err(format!("неверный тип аргумента при вызове {name}; ожидался {expected_type:?}")); }
                 }
                 Ok(Ty::Int)
             }
-            Expr::Unsafe(value) => self.ty(value),
+            Expr::Unsafe(value) => self.ty_in(value, extra),
             Expr::Unary(op, value) => {
-                let actual = self.ty(value)?;
+                let actual = self.ty_in(value, extra)?;
                 if *op == "UNARY_NEG" && matches!(actual, Ty::Int | Ty::F64) { Ok(actual) }
                 else if *op == "LOGICAL_NOT" && actual == Ty::Bool { Ok(Ty::Bool) }
                 else { Err(format!("оператор {} не поддерживает тип {}", if *op == "UNARY_NEG" { "-" } else { "!" }, encode_ty(actual))) }
             }
             Expr::Binary(left, op, right) => {
-                let left_type = self.ty(left)?;
-                let right_type = self.ty(right)?;
+                let left_type = self.ty_in(left, extra)?;
+                let right_type = self.ty_in(right, extra)?;
                 match op.as_str() {
                     "&&" | "||" if contains_ffi_call(left) || contains_ffi_call(right) => Err(format!("FFI-вызовы в логических выражениях пока запрещены до реализации short-circuit для {op}")),
                     "&&" | "||" if contains_button(left) || contains_button(right) => Err(format!("button нужно проверять отдельно в if для корректного события: {op}")),
                     "&&" | "||" if left_type == Ty::Bool && right_type == Ty::Bool => Ok(Ty::Bool),
                     "&&" | "||" => Err(format!("оператор {op} требует два значения bool")),
-                    "==" | "!=" if left_type == right_type && left_type != Ty::IntArray && !matches!(left_type, Ty::Struct(_)) => Ok(Ty::Bool),
+                    "==" | "!=" if left_type == right_type && matches!(left_type, Ty::Int | Ty::F64 | Ty::Bool | Ty::Str) => Ok(Ty::Bool),
+                    "==" | "!=" if left_type == right_type && matches!(left_type, Ty::Enum(eid) if !self.enum_defs[eid].has_payload) => Ok(Ty::Bool),
                     "==" | "!=" => Err(format!("оператор {op} сравнивает значения одного типа")),
                     "<" | "<=" | ">" | ">=" if left_type == right_type && matches!(left_type, Ty::Int | Ty::F64) => Ok(Ty::Bool),
                     "<" | "<=" | ">" | ">=" => Err(format!("оператор {op} требует два числа одного типа")),
@@ -994,11 +1928,14 @@ impl Parser {
                 self.vars.insert(temp.clone(), return_type);
                 self.mutable_vars.insert(temp.clone());
                 let (opcode, default) = match return_type {
-                    Ty::Int => ("LET_I", "N0"), Ty::F64 => ("LET_F", "D0000000000000000"), Ty::Bool => ("LET_B", "Bfalse"), Ty::Str => ("LET_S", "S"),
-                    _ => return Err("функции пока могут возвращать только i64, f64, bool или str".into()),
+                    Ty::Int | Ty::Enum(_) => ("LET_I", "N0"),
+                    Ty::F64 => ("LET_F", "D0000000000000000"),
+                    Ty::Bool => ("LET_B", "Bfalse"),
+                    Ty::Str => ("LET_S", "S"),
+                    _ => return Err("функции пока могут возвращать только i64, f64, bool, str или простой enum".into()),
                 };
                 self.ir.push_str(&format!("{opcode}\t{temp}\t{default}\n"));
-                let call_opcode = match return_type { Ty::Int => "CALL_RET_I", Ty::F64 => "CALL_RET_F", Ty::Bool => "CALL_RET_B", Ty::Str => "CALL_RET_S", _ => unreachable!() };
+                let call_opcode = match return_type { Ty::Int | Ty::Enum(_) => "CALL_RET_I", Ty::F64 => "CALL_RET_F", Ty::Bool => "CALL_RET_B", Ty::Str => "CALL_RET_S", _ => unreachable!() };
                 self.ir.push_str(&format!("{call_opcode}\t{name}\t{temp}\t{}\n", encoded_args.join("\t")));
                 Ok(format!("V{temp}"))
             }
@@ -1017,7 +1954,62 @@ impl Parser {
                 Ok(tokens.join(" "))
             }
             Expr::Index(name, index) => Ok(format!("{} IX{name}", self.lower_expr(index)?)),
-            Expr::Field(name, field) => Ok(format!("V{}__{}", name, field)),
+            Expr::Field(root, path) => Ok(format!("V{root}__{}", path.join("__"))),
+            Expr::EnumInit(enum_name, variant_name, _) => {
+                let id = *self.enum_names.get(enum_name).ok_or_else(|| format!("неизвестный enum {enum_name}"))?;
+                let def = &self.enum_defs[id];
+                if def.has_payload {
+                    return Err(format!("enum {enum_name} с полями должен использоваться при объявлении/присваивании переменной или в match"));
+                }
+                let vidx = def.variants.iter().position(|variant| variant.name == *variant_name)
+                    .ok_or_else(|| format!("в enum {enum_name} нет варианта {variant_name}"))?;
+                Ok(format!("N{vidx}"))
+            }
+            Expr::Match(scrutinee, arms) => {
+                let result_ty = self.ty(expr)?;
+                let scrut_ty = self.ty(scrutinee)?;
+                let result_temp = format!("__ran_match_res_{}", self.temp_count);
+                self.temp_count += 1;
+                let let_op = bind_opcode(result_ty, false, false)?;
+                let set_op = bind_opcode(result_ty, false, true)?;
+                let default_val = default_ir_for_ty(result_ty)?;
+                self.vars.insert(result_temp.clone(), result_ty);
+                self.mutable_vars.insert(result_temp.clone());
+                self.ir.push_str(&format!("{let_op}\t{result_temp}\t{default_val}\n"));
+                let (tag_var, payload_base) = self.lower_match_scrutinee(scrutinee, scrut_ty)?;
+                let end_label = self.label_count;
+                self.label_count += 1;
+                for arm in arms {
+                    let next_label = self.label_count;
+                    self.label_count += 1;
+                    if let Some(cond) = self.match_arm_condition(scrut_ty, &tag_var, &arm.patterns) {
+                        self.ir.push_str(&format!("JUMP_IF_FALSE\t{cond}\tL{next_label}\n"));
+                    }
+                    self.ir.push_str("SCOPE_BEGIN\n");
+                    let outer_vars = self.vars.clone();
+                    let outer_mutable = self.mutable_vars.clone();
+                    if let (Some(ref base), Ty::Enum(eid)) = (&payload_base, scrut_ty) {
+                        if let Some(MatchPattern::EnumVariant(_, variant_name, bindings)) = arm.patterns.first() {
+                            if let Some((vidx, vdef)) = self.enum_defs[eid].variants.iter().enumerate().find(|(_, v)| v.name == *variant_name) {
+                                let field_types = vdef.fields.clone();
+                                for (fi, (bind_name, fty)) in bindings.iter().zip(field_types).enumerate() {
+                                    if bind_name == "_" { continue; }
+                                    let opcode = bind_opcode(fty, false, false)?;
+                                    self.vars.insert(bind_name.clone(), fty);
+                                    self.ir.push_str(&format!("{opcode}\t{bind_name}\tV{base}__v{vidx}_{fi}\n"));
+                                }
+                            }
+                        }
+                    }
+                    let val_ir = self.lower_expr(&arm.value)?;
+                    self.ir.push_str(&format!("{set_op}\t{result_temp}\t{val_ir}\n"));
+                    self.vars = outer_vars;
+                    self.mutable_vars = outer_mutable;
+                    self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{end_label}\nLABEL\tL{next_label}\n"));
+                }
+                self.ir.push_str(&format!("LABEL\tL{end_label}\n"));
+                Ok(format!("V{result_temp}"))
+            }
             Expr::AllocArray(length) => Ok(format!("{} ALLOC_ARRAY", self.lower_expr(length)?)),
             Expr::ArrayLength(array) => Ok(format!("{} ARRAY_LEN", self.lower_expr(array)?)),
             Expr::Unsafe(value) => self.lower_expr(value),
@@ -1034,7 +2026,9 @@ impl Parser {
                 out.push(format!("A{}", values.len()));
             }
             Expr::Index(name, index) => { Self::postfix(index, out); out.push(format!("IX{name}")); }
-            Expr::Field(name, field) => out.push(format!("V{name}__{field}")),
+            Expr::Field(root, path) => out.push(format!("V{root}__{}", path.join("__"))),
+            Expr::EnumInit(_, _, _) => unreachable!("enum initializers are lowered by lower_expr"),
+            Expr::Match(_, _) => unreachable!("match expressions are lowered by lower_expr"),
             Expr::AllocArray(length) => { Self::postfix(length, out); out.push("ALLOC_ARRAY".into()); }
             Expr::ArrayLength(array) => { Self::postfix(array, out); out.push("ARRAY_LEN".into()); }
             Expr::StructInit(_, _) => unreachable!("struct initializers are lowered by let"),
@@ -1073,10 +2067,12 @@ fn valid_resource_path(value: &str, extensions: &[&str]) -> bool {
 
 fn contains_variable(expr: &Expr) -> bool {
     match expr {
-        Expr::Var(_) => true,
-        Expr::Index(_, index) | Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_variable(index),
+        Expr::Var(_) | Expr::Index(_, _) => true,
+        Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_variable(index),
         Expr::Field(_, _) => true,
         Expr::StructInit(_, fields) => fields.iter().any(|(_, value)| contains_variable(value)),
+        Expr::EnumInit(_, _, args) => args.iter().any(contains_variable),
+        Expr::Match(scrutinee, arms) => contains_variable(scrutinee) || arms.iter().any(|arm| contains_variable(&arm.value)),
         Expr::Array(values) => values.iter().any(contains_variable),
         Expr::Unary(_, value) => contains_variable(value),
         Expr::Call(_, args) => args.iter().any(contains_variable),
@@ -1095,6 +2091,8 @@ fn contains_ffi_call(expr: &Expr) -> bool {
         Expr::Array(values) => values.iter().any(contains_ffi_call),
         Expr::Index(_, index) | Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_ffi_call(index),
         Expr::StructInit(_, fields) => fields.iter().any(|(_, value)| contains_ffi_call(value)),
+        Expr::EnumInit(_, _, args) => args.iter().any(contains_ffi_call),
+        Expr::Match(scrutinee, arms) => contains_ffi_call(scrutinee) || arms.iter().any(|arm| contains_ffi_call(&arm.value)),
         Expr::Field(_, _) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
     }
 }
@@ -1107,6 +2105,8 @@ fn contains_button(expr: &Expr) -> bool {
         Expr::Array(values) => values.iter().any(contains_button),
         Expr::Index(_, index) | Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_button(index),
         Expr::StructInit(_, fields) => fields.iter().any(|(_, value)| contains_button(value)),
+        Expr::EnumInit(_, _, args) => args.iter().any(contains_button),
+        Expr::Match(scrutinee, arms) => contains_button(scrutinee) || arms.iter().any(|arm| contains_button(&arm.value)),
         Expr::Field(_, _) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
     }
 }
@@ -1128,7 +2128,18 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
         }
     }
     let tokens = lex(&source)?;
-    Parser { tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "RAN_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
+    Parser {
+        tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0,
+        vars: HashMap::new(), mutable_vars: HashSet::new(), ffi_functions: HashMap::new(),
+        function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(),
+        struct_names: HashMap::new(), struct_defs: Vec::new(),
+        enum_names: HashMap::new(), enum_defs: Vec::new(),
+        defer_scopes: Vec::new(), defer_depth: 0, defer_loop_bases: Vec::new(),
+        allow_struct_literal: true,
+        current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0,
+        ir: "RAN_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false,
+        expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0,
+    }.parse()
 }
 
 const MAX_PROJECT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1569,5 +2580,284 @@ mod project_import_tests {
         fs::write(root.join("include/loop.rh"), "import \"api.rh\";\n").unwrap();
         assert!(load_project_source(&root.join("main.rn")).unwrap_err().contains("цикл импортов"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recursive_functions_support_direct_and_mutual_recursion() {
+        let source = r#"
+            let mut visits = 0;
+            fn fib(n: i64) -> i64 {
+                visits = visits + 1;
+                if (n <= 1) { return n; }
+                let a = fib(n - 1);
+                let b = fib(n - 2);
+                return a + b;
+            }
+            fn fact(n: i64) -> i64 {
+                if (n <= 1) { return 1; }
+                return n * fact(n - 1);
+            }
+            fn is_even(n: i64) -> bool {
+                if (n == 0) { return true; }
+                return is_odd(n - 1);
+            }
+            fn is_odd(n: i64) -> bool {
+                if (n == 0) { return false; }
+                return is_even(n - 1);
+            }
+            fn main() {
+                print(fib(10));
+                print(visits);
+                print(fact(6));
+                print(is_even(8));
+                print(is_odd(8));
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "55\n177\n720\ntrue\nfalse\n");
+    }
+
+    #[test]
+    fn recursion_depth_limit_protects_interpreter_stack() {
+        let source = r#"
+            fn loop_forever(n: i64) -> i64 {
+                return loop_forever(n + 1);
+            }
+            fn main() {
+                print(loop_forever(0));
+            }
+        "#;
+        let error = run_source(source).unwrap_err();
+        assert!(error.contains("глубина рекурсии"), "{error}");
+    }
+
+    #[test]
+    fn nested_structs_support_chained_fields_copying_and_nested_arrays() {
+        let source = r#"
+            struct Vec2 { x: i64, y: i64 }
+            struct Rect { origin: Vec2, size: Vec2 }
+            struct Palette { slots: [i64] }
+            struct Scene { bounds: Rect, palette: Palette }
+            fn main() {
+                let mut scene = Scene {
+                    bounds: Rect {
+                        origin: Vec2 { x: 2, y: 3 },
+                        size: Vec2 { x: 10, y: 20 },
+                    },
+                    palette: Palette { slots: [4, 8, 15] },
+                };
+                scene.bounds.origin.x = scene.bounds.origin.x + 5;
+                let saved = scene.bounds.origin;
+                scene.bounds.origin = Vec2 { x: 100, y: 200 };
+                scene.palette.slots[1] = 42;
+                print(saved.x);
+                print(saved.y);
+                print(scene.bounds.origin.x);
+                print(scene.bounds.size.y);
+                print(scene.palette.slots[1]);
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "7\n3\n100\n20\n42\n");
+    }
+
+    #[test]
+    fn nested_structs_enforce_mutability_and_type_checks() {
+        let immutable = r#"
+            struct Vec2 { x: i64, y: i64 }
+            struct Boxed { pos: Vec2 }
+            fn main() {
+                let b = Boxed { pos: Vec2 { x: 1, y: 2 } };
+                b.pos.x = 3;
+            }
+        "#;
+        assert!(compile(immutable).unwrap_err().contains("неизменяемую переменную b"));
+
+        let mismatch = r#"
+            struct A { x: i64 }
+            struct B { x: i64 }
+            struct Holder { item: A }
+            fn main() {
+                let h = Holder { item: B { x: 1 } };
+            }
+        "#;
+        assert!(compile(mismatch).unwrap_err().contains("неверный тип"));
+    }
+
+    #[test]
+    fn unit_enums_work_in_variables_functions_structs_and_match() {
+        let source = r#"
+            enum Dir { North, South, East, West }
+            struct Walker { dir: Dir, steps: i64 }
+            fn opposite(d: Dir) -> Dir {
+                return match d {
+                    Dir::North => Dir::South,
+                    Dir::South => Dir::North,
+                    Dir::East => Dir::West,
+                    Dir::West => Dir::East,
+                };
+            }
+            fn axis_code(d: Dir) -> i64 {
+                return match d {
+                    Dir::North | Dir::South => 1,
+                    Dir::East | Dir::West => 2,
+                };
+            }
+            fn main() {
+                let mut w = Walker { dir: Dir::North, steps: 3 };
+                let opp = opposite(w.dir);
+                print(opp == Dir::South);
+                print(opp != Dir::North);
+                print(axis_code(opp));
+                w.dir = Dir::West;
+                match w.dir {
+                    Dir::North | Dir::South => { print("vertical"); }
+                    Dir::East => { print("east"); }
+                    Dir::West => { print("west"); }
+                }
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "true\ntrue\n1\nwest\n");
+    }
+
+    #[test]
+    fn payload_enums_support_tagged_data_destructuring_and_reassignment() {
+        let source = r#"
+            enum Shape {
+                Empty,
+                Circle(f64),
+                Rect(i64, i64),
+            }
+            struct Node { shape: Shape }
+            fn main() {
+                let mut s = Shape::Circle(2.5);
+                let label_a = match s {
+                    Shape::Empty => "empty",
+                    Shape::Circle(_) => "circle",
+                    Shape::Rect(_, _) => "rect",
+                };
+                print(label_a);
+                s = Shape::Rect(6, 7);
+                let area = match s {
+                    Shape::Empty => 0,
+                    Shape::Circle(_) => 1,
+                    Shape::Rect(w, h) => w * h,
+                };
+                print(area);
+                let node = Node { shape: Shape::Circle(4.0) };
+                match node.shape {
+                    Shape::Empty => { print(0.0); }
+                    Shape::Circle(r) => { print(r * 2.0); }
+                    Shape::Rect(w, h) => { print(w + h); }
+                }
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "circle\n42\n8\n");
+    }
+
+    #[test]
+    fn match_supports_scalar_patterns_negative_ints_and_checks_exhaustiveness() {
+        let source = r#"
+            fn classify(n: i64) -> str {
+                return match n {
+                    -1 => "neg",
+                    0 | 1 => "small",
+                    _ => "big",
+                };
+            }
+            fn main() {
+                print(classify(-1));
+                print(classify(1));
+                print(classify(9));
+                let ok = match "ran" {
+                    "ran" => true,
+                    _ => false,
+                };
+                print(ok);
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "neg\nsmall\nbig\ntrue\n");
+
+        let non_exhaustive = r#"
+            enum Light { Red, Yellow, Green }
+            fn main() {
+                let l = Light::Red;
+                match l {
+                    Light::Red => { print(1); }
+                }
+            }
+        "#;
+        assert!(compile(non_exhaustive).unwrap_err().contains("не покрывает все варианты"));
+
+        let missing_wildcard = r#"
+            fn main() {
+                let x = match 5 {
+                    5 => 1,
+                };
+            }
+        "#;
+        assert!(compile(missing_wildcard).unwrap_err().contains("ветку по умолчанию _"));
+
+        let duplicate_variant = r#"
+            enum Bit { Zero, One }
+            fn main() {
+                let b = Bit::Zero;
+                match b {
+                    Bit::Zero => { print(0); }
+                    Bit::Zero => { print(1); }
+                    Bit::One => { print(2); }
+                }
+            }
+        "#;
+        assert!(compile(duplicate_variant).unwrap_err().contains("повторно"));
+    }
+
+    #[test]
+    fn defer_runs_lifo_across_blocks_loops_early_return_and_recursion() {
+        let source = r#"
+            fn read_and_cleanup(value: i64) -> i64 {
+                let mut buf = alloc_array(2);
+                defer free(buf);
+                buf[0] = value;
+                buf[1] = value + 10;
+                if (value > 0) {
+                    return buf[0] + buf[1];
+                }
+                return 0;
+            }
+            fn countdown(n: i64) {
+                if (n <= 0) { return; }
+                defer print(n);
+                countdown(n - 1);
+            }
+            fn main() {
+                {
+                    defer print(1);
+                    defer { print(2); }
+                    print(0);
+                }
+                let mut sum = 0;
+                for (let mut i = 0; i < 4; i = i + 1) {
+                    defer { sum = sum + 10; }
+                    if (i == 1) { continue; }
+                    if (i == 3) { break; }
+                    sum = sum + i;
+                }
+                print(sum);
+                print(read_and_cleanup(5));
+                countdown(3);
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "0\n2\n1\n42\n20\n1\n2\n3\n");
+    }
+
+    #[test]
+    fn defer_rejects_return_spawn_and_escaping_break() {
+        let bad_return = "fn main() { defer { return; } }";
+        assert!(compile(bad_return).unwrap_err().contains("return нельзя использовать внутри defer"));
+
+        let bad_spawn = "fn main() { defer { spawn { print(1); } } }";
+        assert!(compile(bad_spawn).unwrap_err().contains("spawn нельзя использовать внутри defer"));
+
+        let bad_break = "fn main() { for (let mut i = 0; i < 3; i = i + 1) { defer { break; } } }";
+        assert!(compile(bad_break).unwrap_err().contains("внутри defer"));
     }
 }

@@ -17,7 +17,12 @@
 enum class Type { Integer, F64, String, Boolean, IntArray };
 struct Value { std::string code; Type type; bool owns_array = false; };
 struct Slot { Type type; int offset; };
-struct CScope { std::vector<std::string> names; std::map<std::string, std::optional<Type>> previous; std::map<std::string, Type> declared_types; };
+struct CScope {
+    std::vector<std::string> names;
+    std::map<std::string, std::optional<Type>> previous;
+    std::map<std::string, Type> declared_types;
+    std::set<std::string> borrowed_names;
+};
 struct FfiFunction { std::vector<Type> params; std::string library; };
 class Unsupported : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 using FfiMap = std::map<std::string, FfiFunction>;
@@ -368,6 +373,11 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn-задачи переключают сборку на C backend");
+        if (fields[0] == "FUNC_BEGIN" || fields[0] == "FUNC_END" || fields[0] == "CALL" || fields[0].rfind("CALL_RET_", 0) == 0 ||
+            fields[0].rfind("GLOBAL_", 0) == 0 || fields[0] == "SCOPE_UNWIND" || fields[0] == "LET_F" || fields[0] == "LET_A" ||
+            fields[0] == "SET_F" || fields[0] == "SET_A" || fields[0] == "PRINT_F" || fields[0] == "ARRAY_SET" || fields[0] == "FREE_ARRAY") {
+            throw Unsupported("инструкция " + fields[0] + " переключает сборку на C backend");
+        }
         if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) { scopes.emplace_back(); continue; }
         if (fields[0] == "SCOPE_END" && fields.size() == 1) {
             if (scopes.size() <= 1) throw std::runtime_error("SCOPE_END без SCOPE_BEGIN");
@@ -429,244 +439,198 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
 #endif
 }
 
-struct CFunctionIR { std::vector<std::string> params; std::vector<std::string> body; };
-
-static std::vector<std::string> inline_c_function_calls(const std::vector<std::string>& input,
-        const std::map<std::string, CFunctionIR>& functions, std::vector<std::string>& active,
-        std::size_t& next_label, std::size_t& next_temp, std::set<std::string>& reserved_names) {
-    std::vector<std::string> output;
-    for (const auto& line : input) {
-        const auto fields = split(line, '\t');
-        if (fields.empty()) continue;
-        bool returns_value = false;
-        std::string return_opcode;
-        std::string function_name;
-        std::string return_target;
-        std::size_t first_arg = 0;
-        if (fields[0] == "CALL" && fields.size() >= 2) {
-            function_name = fields[1];
-            first_arg = 2;
-        } else if (fields[0].rfind("CALL_RET_", 0) == 0 && fields.size() >= 3) {
-            returns_value = true;
-            return_opcode = fields[0].substr(std::string("CALL_RET_").size());
-            function_name = fields[1];
-            return_target = fields[2];
-            first_arg = 3;
-        } else {
-            output.push_back(line);
-            continue;
-        }
-        if (!identifier(function_name)) throw std::runtime_error("неверное имя функции в IR: " + function_name);
-        auto found = functions.find(function_name);
-        if (found == functions.end()) throw std::runtime_error("неизвестная функция в IR: " + function_name);
-        if (active.size() >= 64) throw std::runtime_error("глубина вызовов функций превышает 64");
-        if (std::find(active.begin(), active.end(), function_name) != active.end())
-            throw Unsupported("рекурсивные функции пока требуют runtime call-frame; переключаюсь на interpreter");
-        std::vector<std::string> args(fields.begin() + static_cast<std::ptrdiff_t>(first_arg), fields.end());
-        if (args.size() != found->second.params.size()) throw std::runtime_error("неверное число аргументов функции " + function_name);
-        std::string return_slot;
-        std::string return_set_opcode;
-        if (returns_value) {
-            const std::string let_opcode = return_opcode == "I" ? "LET_I" : return_opcode == "F" ? "LET_F" : return_opcode == "B" ? "LET_B" : return_opcode == "S" ? "LET_S" : "";
-            return_set_opcode = return_opcode == "I" ? "SET_I" : return_opcode == "F" ? "SET_F" : return_opcode == "B" ? "SET_B" : return_opcode == "S" ? "SET_S" : "";
-            if (let_opcode.empty()) throw std::runtime_error("неподдерживаемый тип результата функции " + function_name);
-            std::string initial = return_opcode == "I" ? "N0" : return_opcode == "F" ? "D0000000000000000" : return_opcode == "B" ? "Bfalse" : "S";
-            do { return_slot = "__ran_backend_ret_" + std::to_string(next_temp++); }
-            while (reserved_names.count(return_slot));
-            reserved_names.insert(return_slot);
-            output.push_back(let_opcode + "\t" + return_slot + "\t" + initial);
-        }
-
-        const std::string return_label = "L" + std::to_string(next_label++);
-        std::map<std::string, std::string> labels;
-        for (const auto& body_line : found->second.body) {
-            const auto body_fields = split(body_line, '\t');
-            if (body_fields.size() == 2 && body_fields[0] == "LABEL")
-                labels.emplace(body_fields[1], "L" + std::to_string(next_label++));
-        }
-        output.push_back("SCOPE_BEGIN"); // Argument values are evaluated before parameter names can shadow them.
-        std::vector<std::string> body;
-        body.push_back("FUNCTION_FRAME_BEGIN");
-        body.push_back("SCOPE_BEGIN");
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            const auto separator = found->second.params[i].find(':');
-            if (separator == std::string::npos) throw std::runtime_error("повреждённый параметр функции " + function_name);
-            const std::string param_name = found->second.params[i].substr(0, separator);
-            const std::string param_type = found->second.params[i].substr(separator + 1);
-            if (!identifier(param_name)) throw std::runtime_error("неверное имя параметра функции " + function_name);
-            const std::string let_opcode = param_type == "i64" ? "LET_I" : param_type == "f64" ? "LET_F" :
-                param_type == "bool" ? "LET_B" : param_type == "str" ? "LET_S" : param_type == "i64[]" ? "LET_A" : "";
-            if (let_opcode.empty()) throw Unsupported("неподдерживаемый тип параметра функции " + param_type);
-            std::string arg_temp;
-            do { arg_temp = "__ran_backend_arg_" + std::to_string(next_temp++); }
-            while (reserved_names.count(arg_temp));
-            reserved_names.insert(arg_temp);
-            output.push_back(let_opcode + "\t" + arg_temp + "\t" + args[i]);
-            if (param_type == "i64[]") body.push_back("PARAM_A\t" + param_name + "\tV" + arg_temp);
-            else body.push_back(let_opcode + "\t" + param_name + "\tV" + arg_temp);
-        }
-        for (const auto& body_line : found->second.body) {
-            const auto body_fields = split(body_line, '\t');
-            if (body_fields.size() == 2 && body_fields[0] == "LABEL") {
-                const auto label = labels.find(body_fields[1]);
-                body.push_back("LABEL\t" + (label == labels.end() ? body_fields[1] : label->second));
-            } else if (body_fields.size() == 2 && body_fields[0] == "JUMP") {
-                const auto label = labels.find(body_fields[1]);
-                body.push_back("JUMP\t" + (label == labels.end() ? body_fields[1] : label->second));
-            } else if (body_fields.size() == 3 && body_fields[0] == "JUMP_IF_FALSE") {
-                const auto label = labels.find(body_fields[2]);
-                body.push_back("JUMP_IF_FALSE\t" + body_fields[1] + "\t" + (label == labels.end() ? body_fields[2] : label->second));
-            } else if (body_fields.size() == 1 && body_fields[0] == "RETURN") {
-                body.push_back("FUNCTION_RETURN\t" + return_label);
-            } else if (body_fields.size() == 2 && (body_fields[0] == "RETURN_I" || body_fields[0] == "RETURN_F" || body_fields[0] == "RETURN_B" || body_fields[0] == "RETURN_S")) {
-                if (!returns_value) throw std::runtime_error("void-вызов получил return со значением: " + function_name);
-                const std::string suffix = body_fields[0].substr(std::string("RETURN_").size());
-                if (suffix != return_opcode) throw std::runtime_error("тип возврата функции не совпадает с CALL_RET: " + function_name);
-                const std::string set_opcode = suffix == "I" ? "SET_I" : suffix == "F" ? "SET_F" : suffix == "B" ? "SET_B" : "SET_S";
-                body.push_back(set_opcode + "\t" + return_slot + "\t" + body_fields[1]);
-                body.push_back("FUNCTION_RETURN\t" + return_label);
-            } else if (body_fields.size() == 1 && body_fields[0] == "MISSING_RETURN") {
-                body.push_back("CALL_MISSING_RETURN\t" + function_name);
-            } else {
-                body.push_back(body_line);
-            }
-        }
-        body.push_back("LABEL\t" + return_label);
-        active.push_back(function_name);
-        auto expanded_body = inline_c_function_calls(body, functions, active, next_label, next_temp, reserved_names);
-        active.pop_back();
-        output.insert(output.end(), expanded_body.begin(), expanded_body.end());
-        output.push_back("SCOPE_END");
-        output.push_back("FUNCTION_FRAME_END");
-        output.push_back("SCOPE_END");
-        if (returns_value) output.push_back(return_set_opcode + "\t" + return_target + "\tV" + return_slot);
+static const char* c_type_name(Type type) {
+    switch (type) {
+        case Type::Integer: return "int64_t";
+        case Type::F64: return "double";
+        case Type::String: return "const char *";
+        case Type::Boolean: return "bool";
+        case Type::IntArray: return "rn_i64_array *";
     }
-    return output;
+    throw std::runtime_error("неизвестный тип в C backend");
 }
 
-static std::vector<std::string> prepare_c_ir(const std::vector<std::string>& source_lines) {
-    std::map<std::string, CFunctionIR> functions;
-    std::vector<std::string> prefix;
+static const char* c_default_literal(Type type) {
+    switch (type) {
+        case Type::Integer: return "0";
+        case Type::F64: return "0.0";
+        case Type::String: return "\"\"";
+        case Type::Boolean: return "false";
+        case Type::IntArray: return "NULL";
+    }
+    throw std::runtime_error("неизвестный тип в C backend");
+}
+
+static Type parse_ir_param_type(const std::string& raw) {
+    if (raw == "i64") return Type::Integer;
+    if (raw == "f64") return Type::F64;
+    if (raw == "bool") return Type::Boolean;
+    if (raw == "str") return Type::String;
+    if (raw == "i64[]") return Type::IntArray;
+    throw Unsupported("неподдерживаемый тип параметра функции " + raw);
+}
+
+struct CFunctionIR {
+    std::string name;
+    std::string c_name;
+    std::vector<std::pair<std::string, Type>> params;
+    std::optional<Type> return_type;
+    std::vector<std::string> body;
+};
+
+struct CProgramIR {
+    std::vector<std::string> global_lines;
+    std::vector<CFunctionIR> functions;
+    std::map<std::string, std::size_t> function_index;
     std::vector<std::string> main_lines;
-    std::optional<std::pair<std::string, CFunctionIR>> active_function;
+};
+
+static CProgramIR parse_c_program(const std::vector<std::string>& source_lines) {
+    CProgramIR program;
+    std::optional<CFunctionIR> active_function;
     bool in_main = false;
+    bool saw_main = false;
     for (const auto& line : source_lines) {
         const auto fields = split(line, '\t');
-        if (!fields.empty() && fields[0] == "FUNC_BEGIN") {
-            if (active_function || fields.size() != 3 || !identifier(fields[1])) throw std::runtime_error("повреждённый FUNC_BEGIN в IR");
+        if (fields.empty()) continue;
+        if (fields[0] == "FFI_DECL" || fields[0] == "GAME") continue;
+        if (fields[0] == "FUNC_BEGIN") {
+            if (active_function || in_main || fields.size() != 3 || !identifier(fields[1]))
+                throw std::runtime_error("повреждённый FUNC_BEGIN в IR");
             CFunctionIR function;
-            if (fields[2] != "-" && !fields[2].empty()) function.params = split(fields[2], ',');
-            active_function.emplace(fields[1], std::move(function));
-        } else if (!fields.empty() && fields[0] == "FUNC_END") {
-            if (!active_function || fields.size() != 2 || active_function->first != fields[1]) throw std::runtime_error("повреждённый FUNC_END в IR");
-            if (!functions.emplace(active_function->first, std::move(active_function->second)).second) throw std::runtime_error("повторная функция в IR: " + fields[1]);
+            function.name = fields[1];
+            function.c_name = "ran_fn_" + fields[1];
+            if (fields[2] != "-" && !fields[2].empty()) {
+                for (const auto& spec : split(fields[2], ',')) {
+                    const auto separator = spec.find(':');
+                    if (separator == std::string::npos)
+                        throw std::runtime_error("повреждённый параметр функции " + function.name);
+                    const std::string param_name = spec.substr(0, separator);
+                    const std::string param_type = spec.substr(separator + 1);
+                    if (!identifier(param_name))
+                        throw std::runtime_error("неверное имя параметра функции " + function.name);
+                    function.params.emplace_back(param_name, parse_ir_param_type(param_type));
+                }
+            }
+            active_function = std::move(function);
+        } else if (fields[0] == "FUNC_END") {
+            if (!active_function || fields.size() != 2 || active_function->name != fields[1])
+                throw std::runtime_error("повреждённый FUNC_END в IR");
+            std::optional<Type> inferred;
+            for (const auto& body_line : active_function->body) {
+                const auto body_fields = split(body_line, '\t');
+                if (body_fields.size() == 2 && (body_fields[0] == "RETURN_I" || body_fields[0] == "RETURN_F" ||
+                                                body_fields[0] == "RETURN_B" || body_fields[0] == "RETURN_S")) {
+                    const Type found_type = body_fields[0] == "RETURN_I" ? Type::Integer :
+                                            body_fields[0] == "RETURN_F" ? Type::F64 :
+                                            body_fields[0] == "RETURN_B" ? Type::Boolean : Type::String;
+                    if (inferred && *inferred != found_type)
+                        throw std::runtime_error("несогласованный тип return в функции " + active_function->name);
+                    inferred = found_type;
+                }
+            }
+            active_function->return_type = inferred;
+            const std::size_t idx = program.functions.size();
+            if (!program.function_index.emplace(active_function->name, idx).second)
+                throw std::runtime_error("повторная функция в IR: " + active_function->name);
+            program.functions.push_back(std::move(*active_function));
             active_function.reset();
         } else if (line == "MAIN_BEGIN") {
-            if (in_main || active_function) throw std::runtime_error("неверный MAIN_BEGIN в IR");
+            if (in_main || active_function || saw_main) throw std::runtime_error("неверный MAIN_BEGIN в IR");
             in_main = true;
+            saw_main = true;
         } else if (line == "MAIN_END") {
             if (!in_main) throw std::runtime_error("MAIN_END без MAIN_BEGIN в IR");
             in_main = false;
         } else if (active_function) {
-            active_function->second.body.push_back(line);
+            active_function->body.push_back(line);
         } else if (in_main) {
-            main_lines.push_back(line);
-        } else if (!line.empty()) {
-            prefix.push_back(line);
+            program.main_lines.push_back(line);
+        } else if (fields[0].rfind("GLOBAL_", 0) == 0) {
+            program.global_lines.push_back(line);
+        } else {
+            program.main_lines.push_back(line);
         }
     }
     if (active_function || in_main) throw std::runtime_error("незакрытое объявление функции в IR");
-    std::size_t next_label = 1;
-    for (const auto& line : source_lines) {
-        const auto fields = split(line, '\t');
-        if (fields.size() == 2 && fields[0] == "LABEL" && label_name(fields[1])) {
-            try { next_label = std::max(next_label, static_cast<std::size_t>(std::stoull(fields[1].substr(1)) + 1)); }
-            catch (...) { throw std::runtime_error("слишком большая метка в IR: " + fields[1]); }
+    auto infer_from_calls = [&](const std::vector<std::string>& stmts) {
+        for (const auto& stmt : stmts) {
+            const auto fields = split(stmt, '\t');
+            if (fields.size() >= 3 && fields[0].rfind("CALL_RET_", 0) == 0) {
+                auto found = program.function_index.find(fields[1]);
+                if (found == program.function_index.end()) continue;
+                auto& fn = program.functions[found->second];
+                if (fn.return_type) continue;
+                if (fields[0] == "CALL_RET_I") fn.return_type = Type::Integer;
+                else if (fields[0] == "CALL_RET_F") fn.return_type = Type::F64;
+                else if (fields[0] == "CALL_RET_B") fn.return_type = Type::Boolean;
+                else if (fields[0] == "CALL_RET_S") fn.return_type = Type::String;
+            }
         }
-    }
-    std::set<std::string> reserved_names;
-    for (const auto& line : source_lines) {
-        for (std::size_t i = 0; i < line.size();) {
-            if (!(std::isalpha(static_cast<unsigned char>(line[i])) || line[i] == '_')) { ++i; continue; }
-            const std::size_t start = i++;
-            while (i < line.size() && (std::isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_')) ++i;
-            reserved_names.insert(line.substr(start, i - start));
-        }
-    }
-    std::vector<std::string> active;
-    std::size_t next_temp = 0;
-    auto expanded_main = inline_c_function_calls(main_lines, functions, active, next_label, next_temp, reserved_names);
-    prefix.push_back("MAIN_BEGIN");
-    prefix.insert(prefix.end(), expanded_main.begin(), expanded_main.end());
-    prefix.push_back("MAIN_END");
-    return prefix;
+    };
+    infer_from_calls(program.main_lines);
+    for (const auto& fn : program.functions) infer_from_calls(fn.body);
+    return program;
 }
 
-static int compile_c(const char* ir_path, const char* output_path) {
-    std::ifstream input(ir_path);
-    if (!input) throw std::runtime_error("не удалось открыть IR-файл");
-    std::string line;
-    if (!std::getline(input, line) || line != "RAN_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
-    std::vector<std::string> lines;
-    while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
-    const FfiMap ffi = read_ffi_declarations(lines);
-    lines = prepare_c_ir(lines);
-    std::map<std::string, std::string> ffi_c_names;
-    std::size_t ffi_index = 0;
-    for (const auto& [name, function] : ffi) {
-        (void)function;
-        ffi_c_names.emplace(name, "ran_ffi_" + std::to_string(ffi_index++));
+static void emit_release_local_arrays(std::ostream& out, const std::vector<CScope>& scopes, const char* indent) {
+    std::set<std::string> seen;
+    for (std::size_t s = scopes.size(); s-- > 1;) {
+        for (const auto& name : scopes[s].names) {
+            if (!seen.insert(name).second) continue;
+            if (scopes[s].borrowed_names.count(name)) continue;
+            if (scopes[s].declared_types.at(name) == Type::IntArray)
+                out << indent << "rn_array_release(" << name << ");\n";
+        }
     }
+}
 
-    std::map<std::string, Type> variables;
-    std::vector<CScope> scopes(1);
-    std::vector<std::size_t> function_frame_depths;
-    std::ostringstream main_body;
+static void emit_c_statements(
+    const std::vector<std::string>& stmts,
+    const CProgramIR& program,
+    const FfiMap& ffi,
+    const std::map<std::string, std::string>& ffi_c_names,
+    std::map<std::string, Type> variables,
+    std::vector<CScope> scopes,
+    bool is_main,
+    const std::string& current_fn_name,
+    std::optional<Type> current_return_type,
+    const std::vector<std::string>& global_array_names,
+    std::ostringstream& body_out,
+    std::vector<std::string>& task_bodies,
+    bool& saw_main_return
+) {
     std::ostringstream task_body;
-    std::vector<std::string> task_bodies;
     int active_task = -1;
-    bool saw_return = false;
-    std::size_t line_number = 1;
-    for (const auto& current : lines) {
+    std::size_t line_number = 0;
+    const std::size_t base_scope_count = scopes.size();
+    for (const auto& current : stmts) {
         ++line_number;
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
         if (fields[0] == "GAME" && fields.size() == 3) continue;
-        if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" && fields.size() == 2) {
+            if (!is_main) throw std::runtime_error("spawn допускается только в main");
             if (active_task != -1 || fields[1] != std::to_string(task_bodies.size())) throw std::runtime_error("неверный TASK_BEGIN в IR");
             active_task = static_cast<int>(task_bodies.size());
             task_bodies.emplace_back();
-            main_body << "    if (rn_spawn(&ran_task_" << active_task << ", ran_worker_" << active_task << ") != 0) { ran_exit_code = 1; goto ran_join; }\n";
+            body_out << "    if (rn_spawn(&ran_task_" << active_task << ", ran_worker_" << active_task << ") != 0) { ran_exit_code = 1; goto ran_join; }\n";
             task_body.str(""); task_body.clear();
         } else if (fields[0] == "TASK_END" && fields.size() == 2) {
             if (active_task < 0 || fields[1] != std::to_string(active_task)) throw std::runtime_error("неверный TASK_END в IR");
             task_bodies[static_cast<std::size_t>(active_task)] = task_body.str();
             active_task = -1;
-        } else if (fields[0] == "FUNCTION_FRAME_BEGIN" && fields.size() == 1) {
-            function_frame_depths.push_back(scopes.size());
-        } else if (fields[0] == "FUNCTION_FRAME_END" && fields.size() == 1) {
-            if (function_frame_depths.empty() || scopes.size() != function_frame_depths.back())
-                throw std::runtime_error("повреждённая граница call-frame в IR");
-            function_frame_depths.pop_back();
-        } else if (fields[0] == "FUNCTION_RETURN" && fields.size() == 2) {
-            if (function_frame_depths.empty() || !label_name(fields[1])) throw std::runtime_error("FUNCTION_RETURN вне call-frame");
-            const std::size_t frame_depth = function_frame_depths.back();
-            std::set<std::string> hidden_names;
-            for (std::size_t scope = scopes.size(); scope-- > frame_depth + 1;)
-                for (const auto& name : scopes[scope].names)
-                    if (hidden_names.insert(name).second && scopes[scope].declared_types.at(name) == Type::IntArray)
-                        main_body << "        rn_array_release(" << name << ");\n";
-            main_body << "        goto " << fields[1] << ";\n";
         } else if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) {
-            (active_task >= 0 ? task_body : main_body) << "    {\n";
+            (active_task >= 0 ? task_body : body_out) << "    {\n";
             scopes.emplace_back();
         } else if (fields[0] == "SCOPE_END" && fields.size() == 1) {
-            if (scopes.size() <= 1) throw std::runtime_error("SCOPE_END без SCOPE_BEGIN");
-            std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(main_body);
-            for (const auto& name : scopes.back().names)
-                if (scopes.back().declared_types.at(name) == Type::IntArray) destination << "        rn_array_release(" << name << ");\n";
+            if (scopes.size() <= base_scope_count) throw std::runtime_error("SCOPE_END без SCOPE_BEGIN");
+            std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(body_out);
+            for (const auto& name : scopes.back().names) {
+                if (!scopes.back().borrowed_names.count(name) && scopes.back().declared_types.at(name) == Type::IntArray)
+                    destination << "        rn_array_release(" << name << ");\n";
+            }
             destination << "    }\n";
             for (const auto& name : scopes.back().names) {
                 const auto previous = scopes.back().previous.at(name);
@@ -674,38 +638,130 @@ static int compile_c(const char* ir_path, const char* output_path) {
                 else variables.erase(name);
             }
             scopes.pop_back();
+        } else if (fields[0] == "SCOPE_UNWIND" && fields.size() == 2) {
+            std::size_t count = 0;
+            try { count = static_cast<std::size_t>(std::stoull(fields[1])); }
+            catch (...) { throw std::runtime_error("неверный SCOPE_UNWIND в IR: " + fields[1]); }
+            if (count > scopes.size() - base_scope_count)
+                throw std::runtime_error("SCOPE_UNWIND выходит за пределы активных областей видимости");
+            std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(body_out);
+            std::set<std::string> seen;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& scope = scopes[scopes.size() - 1 - i];
+                for (const auto& name : scope.names) {
+                    if (seen.insert(name).second && !scope.borrowed_names.count(name) && scope.declared_types.at(name) == Type::IntArray)
+                        destination << "    rn_array_release(" << name << ");\n";
+                }
+            }
         } else if (fields[0] == "LABEL" && fields.size() == 2) {
             if (!label_name(fields[1])) throw std::runtime_error("неверная метка в IR: " + fields[1]);
-            (active_task >= 0 ? task_body : main_body) << fields[1] << ": ;\n";
+            (active_task >= 0 ? task_body : body_out) << fields[1] << ": ;\n";
         } else if (fields[0] == "JUMP" && fields.size() == 2) {
             if (!label_name(fields[1])) throw std::runtime_error("неверная метка в IR: " + fields[1]);
-            (active_task >= 0 ? task_body : main_body) << "    goto " << fields[1] << ";\n";
+            (active_task >= 0 ? task_body : body_out) << "    goto " << fields[1] << ";\n";
         } else if (fields[0] == "JUMP_IF_FALSE" && fields.size() == 3) {
             if (!label_name(fields[2])) throw std::runtime_error("неверная метка в IR: " + fields[2]);
             const std::map<std::string, Type> no_variables;
             Value condition = expression(fields[1], active_task >= 0 ? no_variables : variables, ffi, ffi_c_names);
             if (condition.type != Type::Boolean) throw std::runtime_error("условие перехода должно быть bool");
-            (active_task >= 0 ? task_body : main_body) << "    if (!(" << condition.code << ")) goto " << fields[2] << ";\n";
+            (active_task >= 0 ? task_body : body_out) << "    if (!(" << condition.code << ")) goto " << fields[2] << ";\n";
         } else if (fields[0] == "RETURN" && fields.size() == 1) {
             if (active_task >= 0) throw std::runtime_error("return внутри фоновой задачи запрещён");
-            saw_return = true;
-            if (task_bodies.empty()) main_body << "    return 0;\n";
-            else main_body << "    goto ran_join;\n";
-        } else if (fields[0] == "PARAM_A" && fields.size() == 3) {
-            const std::string& name = fields[1];
-            const auto& names_in_scope = scopes.back().names;
-            if (!identifier(name) || std::find(names_in_scope.begin(), names_in_scope.end(), name) != names_in_scope.end())
-                throw std::runtime_error("неверное или повторное имя параметра в IR: " + name);
-            Value value = expression(fields[2], variables, ffi, ffi_c_names);
-            if (value.type != Type::IntArray) throw std::runtime_error("параметр [i64] получил значение неверного типа");
-            auto previous = variables.find(name);
-            scopes.back().previous.emplace(name, previous == variables.end() ? std::optional<Type>{} : std::optional<Type>{previous->second});
-            scopes.back().names.push_back(name);
-            scopes.back().declared_types[name] = Type::IntArray;
-            variables[name] = Type::IntArray;
-            main_body << "    rn_i64_array *" << name << " = NULL;\n    rn_array_assign(&" << name << ", " << value.code << ");\n";
-        } else if ((fields[0] == "LET_I" || fields[0] == "LET_F" || fields[0] == "LET_S" || fields[0] == "LET_B" || fields[0] == "LET_A" ||
-                    fields[0] == "GLOBAL_I" || fields[0] == "GLOBAL_F" || fields[0] == "GLOBAL_S" || fields[0] == "GLOBAL_B" || fields[0] == "GLOBAL_A") && fields.size() == 3) {
+            if (is_main) {
+                saw_main_return = true;
+                emit_release_local_arrays(body_out, scopes, "    ");
+                if (task_bodies.empty()) {
+                    for (const auto& global_arr : global_array_names)
+                        body_out << "    rn_array_release(" << global_arr << ");\n";
+                    body_out << "    return 0;\n";
+                } else {
+                    body_out << "    goto ran_join;\n";
+                }
+            } else {
+                if (current_return_type.has_value())
+                    throw std::runtime_error("функция с типом возврата выполнила пустой RETURN: " + current_fn_name);
+                emit_release_local_arrays(body_out, scopes, "    ");
+                body_out << "    return;\n";
+            }
+        } else if ((fields[0] == "RETURN_I" || fields[0] == "RETURN_F" || fields[0] == "RETURN_B" || fields[0] == "RETURN_S") && fields.size() == 2) {
+            if (is_main || active_task >= 0) throw std::runtime_error("RETURN со значением допустим только в функции");
+            const Type expected = fields[0] == "RETURN_I" ? Type::Integer : fields[0] == "RETURN_F" ? Type::F64 :
+                                  fields[0] == "RETURN_B" ? Type::Boolean : Type::String;
+            if (!current_return_type || *current_return_type != expected)
+                throw std::runtime_error("неверный тип RETURN в функции " + current_fn_name);
+            Value value = expression(fields[1], variables, ffi, ffi_c_names);
+            if (value.type != expected) throw std::runtime_error("тип выражения в RETURN не совпадает с функцией " + current_fn_name);
+            body_out << "    {\n        " << c_type_name(expected) << " ran_ret = " << value.code << ";\n";
+            emit_release_local_arrays(body_out, scopes, "        ");
+            body_out << "        return ran_ret;\n    }\n";
+        } else if (fields[0] == "MISSING_RETURN" && fields.size() == 1) {
+            if (is_main) throw std::runtime_error("MISSING_RETURN вне функции");
+            body_out << "    rn_missing_return(" << c_string(current_fn_name) << ");\n";
+            if (current_return_type) body_out << "    return " << c_default_literal(*current_return_type) << ";\n";
+        } else if ((fields[0] == "CALL" && fields.size() >= 2) ||
+                   (fields[0].rfind("CALL_RET_", 0) == 0 && fields.size() >= 3)) {
+            if (active_task >= 0) throw std::runtime_error("вызов функций в spawn пока запрещён");
+            const bool returns_value = fields[0].rfind("CALL_RET_", 0) == 0;
+            const std::string& callee_name = fields[1];
+            const std::string return_target = returns_value ? fields[2] : "";
+            const std::size_t first_arg = returns_value ? 3 : 2;
+            auto found = program.function_index.find(callee_name);
+            if (found == program.function_index.end()) throw std::runtime_error("неизвестная функция в IR: " + callee_name);
+            const CFunctionIR& callee = program.functions[found->second];
+            std::vector<std::string> arg_exprs(fields.begin() + static_cast<std::ptrdiff_t>(first_arg), fields.end());
+            if (returns_value && !arg_exprs.empty() && arg_exprs.back().empty()) arg_exprs.pop_back();
+            if (arg_exprs.size() != callee.params.size())
+                throw std::runtime_error("неверное число аргументов вызова " + callee_name);
+            std::optional<Type> expected_ret;
+            if (returns_value) {
+                if (fields[0] == "CALL_RET_I") expected_ret = Type::Integer;
+                else if (fields[0] == "CALL_RET_F") expected_ret = Type::F64;
+                else if (fields[0] == "CALL_RET_B") expected_ret = Type::Boolean;
+                else if (fields[0] == "CALL_RET_S") expected_ret = Type::String;
+                else throw std::runtime_error("неизвестный тип CALL_RET: " + fields[0]);
+                if (!callee.return_type || *callee.return_type != *expected_ret)
+                    throw std::runtime_error("тип возврата функции не совпадает с CALL_RET: " + callee_name);
+                auto target_found = variables.find(return_target);
+                if (target_found == variables.end() || target_found->second != *expected_ret)
+                    throw std::runtime_error("неизвестная или несовместимая переменная для CALL_RET: " + return_target);
+            }
+            std::vector<Value> evaluated;
+            evaluated.reserve(arg_exprs.size());
+            bool has_owned_array_arg = false;
+            for (std::size_t i = 0; i < arg_exprs.size(); ++i) {
+                Value arg = expression(arg_exprs[i], variables, ffi, ffi_c_names);
+                if (arg.type != callee.params[i].second)
+                    throw std::runtime_error("неверный тип аргумента при вызове " + callee_name);
+                if (arg.type == Type::IntArray && arg.owns_array) has_owned_array_arg = true;
+                evaluated.push_back(std::move(arg));
+            }
+            if (has_owned_array_arg) body_out << "    {\n";
+            const char* indent = has_owned_array_arg ? "        " : "    ";
+            std::vector<std::string> call_args;
+            std::vector<std::string> owned_tmps;
+            call_args.reserve(evaluated.size());
+            for (std::size_t i = 0; i < evaluated.size(); ++i) {
+                if (evaluated[i].type == Type::IntArray && evaluated[i].owns_array) {
+                    const std::string tmp = "ran_arg_tmp_" + std::to_string(i);
+                    body_out << indent << "rn_i64_array *" << tmp << " = " << evaluated[i].code << ";\n";
+                    call_args.push_back(tmp);
+                    owned_tmps.push_back(tmp);
+                } else {
+                    call_args.push_back(evaluated[i].code);
+                }
+            }
+            body_out << indent;
+            if (returns_value) body_out << return_target << " = ";
+            else if (callee.return_type.has_value()) body_out << "(void)";
+            body_out << callee.c_name << '(';
+            for (std::size_t i = 0; i < call_args.size(); ++i) {
+                if (i) body_out << ", ";
+                body_out << call_args[i];
+            }
+            body_out << ");\n";
+            for (const auto& tmp : owned_tmps) body_out << indent << "rn_array_release(" << tmp << ");\n";
+            if (has_owned_array_arg) body_out << "    }\n";
+        } else if ((fields[0] == "LET_I" || fields[0] == "LET_F" || fields[0] == "LET_S" || fields[0] == "LET_B" || fields[0] == "LET_A") && fields.size() == 3) {
             if (active_task >= 0) throw std::runtime_error("локальные переменные в spawn пока запрещены");
             const std::string& name = fields[1];
             const auto& names_in_scope = scopes.back().names;
@@ -721,10 +777,9 @@ static int compile_c(const char* ir_path, const char* output_path) {
             scopes.back().declared_types[name] = expected;
             variables[name] = expected;
             if (expected == Type::IntArray && !value.owns_array)
-                main_body << "    rn_i64_array *" << name << " = NULL;\n    rn_array_assign(&" << name << ", " << value.code << ");\n";
+                body_out << "    rn_i64_array *" << name << " = NULL;\n    rn_array_assign(&" << name << ", " << value.code << ");\n";
             else {
-                const char* c_type = expected == Type::Integer ? "int64_t " : expected == Type::F64 ? "double " : expected == Type::String ? "const char *" : expected == Type::IntArray ? "rn_i64_array *" : "bool ";
-                main_body << "    " << c_type << name << " = " << value.code << ";\n";
+                body_out << "    " << c_type_name(expected) << ' ' << name << " = " << value.code << ";\n";
             }
         } else if ((fields[0] == "SET_I" || fields[0] == "SET_F" || fields[0] == "SET_S" || fields[0] == "SET_B" || fields[0] == "SET_A") && fields.size() == 3) {
             if (active_task >= 0) throw std::runtime_error("присваивание в spawn пока запрещено");
@@ -734,10 +789,8 @@ static int compile_c(const char* ir_path, const char* output_path) {
             Value value = expression(fields[2], variables, ffi, ffi_c_names);
             if (found->second != expected || value.type != expected) throw std::runtime_error("тип присваивания не соответствует " + fields[1]);
             if (expected == Type::IntArray)
-                main_body << "    " << (value.owns_array ? "rn_array_take_assign(" : "rn_array_assign(") << "&" << fields[1] << ", " << value.code << ");\n";
-            else main_body << "    " << fields[1] << " = " << value.code << ";\n";
-        } else if (fields[0] == "CALL_MISSING_RETURN" && fields.size() == 2) {
-            main_body << "    rn_missing_return(" << c_string(fields[1]) << ");\n";
+                body_out << "    " << (value.owns_array ? "rn_array_take_assign(" : "rn_array_assign(") << "&" << fields[1] << ", " << value.code << ");\n";
+            else body_out << "    " << fields[1] << " = " << value.code << ";\n";
         } else if (fields[0] == "ARRAY_SET" && fields.size() == 4) {
             if (active_task >= 0) throw std::runtime_error("изменение массива в spawn пока запрещено");
             auto found = variables.find(fields[1]);
@@ -746,18 +799,18 @@ static int compile_c(const char* ir_path, const char* output_path) {
             Value index = expression(fields[2], variables, ffi, ffi_c_names);
             Value value = expression(fields[3], variables, ffi, ffi_c_names);
             if (index.type != Type::Integer || value.type != Type::Integer) throw std::runtime_error("ARRAY_SET требует целые индекс и значение");
-            main_body << "    rn_array_set(" << fields[1] << ", " << index.code << ", " << value.code << ");\n";
+            body_out << "    rn_array_set(" << fields[1] << ", " << index.code << ", " << value.code << ");\n";
         } else if (fields[0] == "FREE_ARRAY" && fields.size() == 2) {
             if (active_task >= 0) throw std::runtime_error("free в spawn пока запрещён");
             Value array = expression(fields[1], variables, ffi, ffi_c_names);
             if (array.type != Type::IntArray) throw std::runtime_error("FREE_ARRAY ожидает [i64]");
-            main_body << "    " << (array.owns_array ? "rn_array_free_owned(" : "rn_array_free(") << array.code << ");\n";
+            body_out << "    " << (array.owns_array ? "rn_array_free_owned(" : "rn_array_free(") << array.code << ");\n";
         } else if ((fields[0] == "PRINT_I" || fields[0] == "PRINT_F" || fields[0] == "PRINT_S" || fields[0] == "PRINT_B") && fields.size() == 2) {
             const Type expected = fields[0] == "PRINT_I" ? Type::Integer : fields[0] == "PRINT_F" ? Type::F64 : fields[0] == "PRINT_S" ? Type::String : Type::Boolean;
             const std::map<std::string, Type> no_captures;
             Value value = expression(fields[1], active_task >= 0 ? no_captures : variables, ffi, ffi_c_names);
             if (value.type != expected) throw std::runtime_error("тип print не соответствует значению");
-            std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(main_body);
+            std::ostream& destination = active_task >= 0 ? static_cast<std::ostream&>(task_body) : static_cast<std::ostream&>(body_out);
             const char* print_fn = expected == Type::Integer ? "rn_print_i64(" : expected == Type::F64 ? "rn_print_f64(" : expected == Type::String ? "rn_print_str(" : "rn_print_bool(";
             destination << "    " << print_fn << value.code << ");\n";
         } else {
@@ -765,8 +818,84 @@ static int compile_c(const char* ir_path, const char* output_path) {
         }
     }
     if (active_task >= 0) throw std::runtime_error("для TASK_BEGIN не найден TASK_END");
-    if (!function_frame_depths.empty()) throw std::runtime_error("незакрытый call-frame в IR");
-    if (scopes.size() != 1) throw std::runtime_error("незакрытая область видимости в IR");
+    if (scopes.size() != base_scope_count) throw std::runtime_error("незакрытая область видимости в IR");
+    if (is_main || !current_return_type.has_value()) {
+        emit_release_local_arrays(body_out, scopes, "    ");
+    }
+}
+
+static int compile_c(const char* ir_path, const char* output_path) {
+    std::ifstream input(ir_path);
+    if (!input) throw std::runtime_error("не удалось открыть IR-файл");
+    std::string line;
+    if (!std::getline(input, line) || line != "RAN_IR_V1") throw std::runtime_error("неподдерживаемый формат IR");
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
+    const FfiMap ffi = read_ffi_declarations(lines);
+    const CProgramIR program = parse_c_program(lines);
+    std::map<std::string, std::string> ffi_c_names;
+    std::size_t ffi_index = 0;
+    for (const auto& [name, function] : ffi) {
+        (void)function;
+        ffi_c_names.emplace(name, "ran_ffi_" + std::to_string(ffi_index++));
+    }
+
+    std::map<std::string, Type> global_vars;
+    std::vector<std::pair<std::string, Type>> global_decls;
+    std::vector<std::string> global_array_names;
+    std::ostringstream global_inits;
+    for (const auto& gline : program.global_lines) {
+        const auto fields = split(gline, '\t');
+        if (fields.size() != 3 || !identifier(fields[1]))
+            throw std::runtime_error("повреждённое объявление глобальной переменной в IR: " + gline);
+        const std::string& name = fields[1];
+        if (global_vars.count(name)) throw std::runtime_error("повторная глобальная переменная в IR: " + name);
+        const std::string kind = fields[0].substr(fields[0].find('_') + 1);
+        const Type expected = kind == "I" ? Type::Integer : kind == "F" ? Type::F64 :
+                              kind == "S" ? Type::String : kind == "A" ? Type::IntArray : Type::Boolean;
+        Value value = expression(fields[2], global_vars, ffi, ffi_c_names);
+        if (value.type != expected) throw std::runtime_error("тип глобальной переменной не соответствует " + name);
+        global_vars.emplace(name, expected);
+        global_decls.emplace_back(name, expected);
+        if (expected == Type::IntArray) {
+            global_array_names.push_back(name);
+            global_inits << "    " << (value.owns_array ? "rn_array_take_assign(" : "rn_array_assign(") << "&" << name << ", " << value.code << ");\n";
+        } else {
+            global_inits << "    " << name << " = " << value.code << ";\n";
+        }
+    }
+
+    std::vector<std::string> function_defs;
+    function_defs.reserve(program.functions.size());
+    for (const auto& fn : program.functions) {
+        std::map<std::string, Type> fn_vars = global_vars;
+        std::vector<CScope> fn_scopes(2); // scope 0 = globals, scope 1 = params + function locals
+        for (const auto& [pname, ptype] : fn.params) {
+            if (fn_scopes[1].declared_types.count(pname))
+                throw std::runtime_error("повторное имя параметра в функции " + fn.name);
+            auto previous = fn_vars.find(pname);
+            fn_scopes[1].previous.emplace(pname, previous == fn_vars.end() ? std::optional<Type>{} : std::optional<Type>{previous->second});
+            fn_scopes[1].names.push_back(pname);
+            fn_scopes[1].declared_types[pname] = ptype;
+            fn_scopes[1].borrowed_names.insert(pname);
+            fn_vars[pname] = ptype;
+        }
+        std::ostringstream fn_body;
+        std::vector<std::string> unused_tasks;
+        bool unused_main_return = false;
+        emit_c_statements(fn.body, program, ffi, ffi_c_names, std::move(fn_vars), std::move(fn_scopes),
+                          false, fn.name, fn.return_type, global_array_names, fn_body, unused_tasks, unused_main_return);
+        function_defs.push_back(fn_body.str());
+    }
+
+    std::ostringstream main_body;
+    std::vector<std::string> task_bodies;
+    bool saw_return = false;
+    {
+        std::vector<CScope> main_scopes(2); // scope 0 = globals, scope 1 = main locals
+        emit_c_statements(program.main_lines, program, ffi, ffi_c_names, global_vars, std::move(main_scopes),
+                          true, "main", std::nullopt, global_array_names, main_body, task_bodies, saw_return);
+    }
     if (saw_return && !task_bodies.empty()) throw std::runtime_error("return при наличии spawn-задач не поддерживается");
 
     std::ofstream output(output_path);
@@ -807,6 +936,30 @@ static int compile_c(const char* ir_path, const char* output_path) {
         output << ");\n}\n";
     }
     if (!ffi.empty()) output << '\n';
+    for (const auto& [name, type] : global_decls) {
+        output << "static " << c_type_name(type) << ' ' << name << " = " << c_default_literal(type) << ";\n";
+    }
+    if (!global_decls.empty()) output << '\n';
+    for (const auto& fn : program.functions) {
+        output << "static " << (fn.return_type ? c_type_name(*fn.return_type) : "void") << ' ' << fn.c_name << '(';
+        if (fn.params.empty()) output << "void";
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (i) output << ", ";
+            output << c_type_name(fn.params[i].second) << ' ' << fn.params[i].first;
+        }
+        output << ");\n";
+    }
+    if (!program.functions.empty()) output << '\n';
+    for (std::size_t idx = 0; idx < program.functions.size(); ++idx) {
+        const auto& fn = program.functions[idx];
+        output << "static " << (fn.return_type ? c_type_name(*fn.return_type) : "void") << ' ' << fn.c_name << '(';
+        if (fn.params.empty()) output << "void";
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (i) output << ", ";
+            output << c_type_name(fn.params[i].second) << ' ' << fn.params[i].first;
+        }
+        output << ") {\n" << function_defs[idx] << "}\n\n";
+    }
     for (std::size_t i = 0; i < task_bodies.size(); ++i) {
         output << "static void *ran_worker_" << i << "(void *arg) {\n    (void)arg;\n";
         output << task_bodies[i] << "    return NULL;\n}\n\n";
@@ -814,13 +967,18 @@ static int compile_c(const char* ir_path, const char* output_path) {
     output << "int main(void) {\n";
     for (std::size_t i = 0; i < task_bodies.size(); ++i) output << "    rn_task ran_task_" << i << " = {0};\n";
     if (!task_bodies.empty()) output << "    int ran_exit_code = 0;\n";
+    output << global_inits.str();
     output << main_body.str();
     if (!task_bodies.empty()) {
         output << "ran_join: ;\n";
         for (std::size_t i = 0; i < task_bodies.size(); ++i)
             output << "    if (rn_await(&ran_task_" << i << ") != 0) ran_exit_code = 1;\n";
+        for (const auto& global_arr : global_array_names)
+            output << "    rn_array_release(" << global_arr << ");\n";
         output << "    return ran_exit_code;\n";
-    } else if (!saw_return) {
+    } else {
+        for (const auto& global_arr : global_array_names)
+            output << "    rn_array_release(" << global_arr << ");\n";
         output << "    return 0;\n";
     }
     output << "}\n";
