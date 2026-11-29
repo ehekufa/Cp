@@ -79,6 +79,8 @@ jobs:
         run: |
           if ! loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"; then
             printf '%s\n' "$loop_log"
+            detail="$(printf '%s' "$loop_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Countdown interpreter diagnostics (base64)::$detail"
             exit 1
           fi
           printf '%s\n' "$loop_log"
@@ -294,6 +296,8 @@ jobs:
             details="${details//$'\\r'/'%0D'}"
             details="${details//$'\\n'/'%0A'}"
             echo "::error title=Android build diagnostics::${details}"
+            grep -E '(^error:|error\[|^FAILURE:|Caused by:)' "$RUNNER_TEMP/android-build.log" | tail -n 20 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-errors.b64"
+            echo "::error title=Android compiler diagnostics (base64)::$(cat "$RUNNER_TEMP/android-build-errors.b64")"
             exit "$result"
           fi
           cat "$RUNNER_TEMP/android-build.log"
