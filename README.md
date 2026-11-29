@@ -27,6 +27,7 @@ You can download the completed builds and APKs in the [Releases](https://github.
 This project was built using an AI-assisted workflow. I designed the language architecture, runtime integration (Raylib, Box2D/Box3D, Android OpenGL ES), and overall direction, using LLMs as a coding partner to accelerate implementation and prototyping. Feedback, bug reports, and PRs are very welcome!
 
 ## code example!
+```c
 // Standalone turn-based Snake game in Ran; board, movement, and collisions are all in this file.
 let mut body_x =;
 let mut body_y =;
@@ -156,5 +157,6 @@ fn main() {
         row = row + 1;
     }
 }
+```
 
 
