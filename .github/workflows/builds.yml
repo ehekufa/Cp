@@ -139,6 +139,13 @@ jobs:
           grep -q '\[3D-СЦЕНА\] объём 8×6×8' <<< "$snake3d_log"
           grep -q '\[3D-КУБ\]' <<< "$snake3d_log"
 
+      - name: Smoke-test for, break, and continue
+        shell: bash
+        run: |
+          output="$(cargo run ${{ matrix.target_args }} -- run examples/control_flow.cp)"
+          printf '%s\n' "$output"
+          test "$output" = "19"
+
       - name: Smoke-test JSON and filesystem standard modules
         shell: bash
         run: |

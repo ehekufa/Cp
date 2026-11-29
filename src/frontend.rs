@@ -46,7 +46,9 @@ pub(super) enum FfiParam { I64, CStr }
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
 enum Expr { Int(i64), Bool(bool), Str(String), Array(Vec<Expr>), StructInit(String, Vec<(String, Expr)>), Field(String, String), AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
-struct Parser { tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
+#[derive(Clone)]
+struct LoopContext { continue_label: usize, break_label: usize, scope_depth: usize }
+struct Parser { tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>, scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
 
 impl Parser {
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
@@ -526,11 +528,13 @@ impl Parser {
                 self.label_count += 2;
                 let condition_ir = self.lower_expr(&condition)?;
                 self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition_ir}\tL{otherwise}\nSCOPE_BEGIN\n"));
+                self.scope_depth += 1;
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
                 while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                 self.expect(Token::RBrace, "}")?;
+                self.scope_depth -= 1;
                 self.vars = outer_vars.clone();
                 self.mutable_vars = outer_mutable_vars.clone();
                 self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{end}\nLABEL\tL{otherwise}\n"));
@@ -538,13 +542,76 @@ impl Parser {
                     self.take();
                     self.expect(Token::LBrace, "{")?;
                     self.ir.push_str("SCOPE_BEGIN\n");
+                    self.scope_depth += 1;
                     while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                     self.expect(Token::RBrace, "}")?;
+                    self.scope_depth -= 1;
                     self.ir.push_str("SCOPE_END\n");
                 }
                 self.vars = outer_vars;
                 self.mutable_vars = outer_mutable_vars;
                 self.ir.push_str(&format!("LABEL\tL{end}\n"));
+            }
+            "break" | "continue" => {
+                self.expect(Token::Semicolon, ";")?;
+                let context = self.loop_stack.last().cloned().ok_or_else(|| format!("{keyword} допустим только внутри цикла"))?;
+                let scopes_to_close = self.scope_depth.saturating_sub(context.scope_depth);
+                for _ in 0..scopes_to_close { self.ir.push_str("SCOPE_END\n"); }
+                let target = if keyword == "break" { context.break_label } else { context.continue_label };
+                self.ir.push_str(&format!("JUMP\tL{target}\n"));
+            }
+            "for" => {
+                if self.in_task { return Err("for внутри spawn пока не поддерживается".into()); }
+                self.expect(Token::LParen, "(")?;
+                if self.ident("let в инициализаторе for")? != "let" { return Err("инициализатор for должен иметь вид let mut i = 0".into()); }
+                if self.ident("mut")? != "mut" { return Err("переменная-счётчик for должна быть mut".into()); }
+                let name = self.ident("переменная-счётчик for")?;
+                let outer_vars = self.vars.clone();
+                let outer_mutable_vars = self.mutable_vars.clone();
+                if self.vars.contains_key(&name) { return Err(format!("переменная {name} уже объявлена в этой области")); }
+                self.expect(Token::Equal, "=")?;
+                let initial = self.expr(0)?;
+                if self.ty(&initial)? != Ty::Int { return Err("инициализатор for должен иметь тип i64".into()); }
+                self.expect(Token::Semicolon, ";")?;
+                self.vars.insert(name.clone(), Ty::Int);
+                self.mutable_vars.insert(name.clone());
+                let condition = self.expr(0)?;
+                if self.ty(&condition)? != Ty::Bool { return Err("условие for должно иметь тип bool".into()); }
+                self.expect(Token::Semicolon, ";")?;
+                let update_name = self.ident("переменная в обновлении for")?;
+                if update_name != name { return Err("в обновлении for можно изменять только переменную-счётчик".into()); }
+                self.expect(Token::Equal, "=")?;
+                let update = self.expr(0)?;
+                if self.ty(&update)? != Ty::Int { return Err("обновление счётчика for должно иметь тип i64".into()); }
+                self.expect(Token::RParen, ")")?;
+                let start = self.label_count;
+                let increment = start + 1;
+                let end = start + 2;
+                self.label_count += 3;
+                self.ir.push_str("SCOPE_BEGIN\n");
+                self.scope_depth += 1;
+                let initial = self.lower_expr(&initial)?;
+                self.ir.push_str(&format!("LET_I\t{name}\t{initial}\nLABEL\tL{start}\n"));
+                let condition = self.lower_expr(&condition)?;
+                self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition}\tL{end}\nSCOPE_BEGIN\n"));
+                let loop_scope_depth = self.scope_depth;
+                self.scope_depth += 1;
+                self.loop_stack.push(LoopContext { continue_label: increment, break_label: end, scope_depth: loop_scope_depth });
+                self.expect(Token::LBrace, "{")?;
+                let loop_vars = self.vars.clone();
+                let loop_mutable_vars = self.mutable_vars.clone();
+                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+                self.expect(Token::RBrace, "}")?;
+                self.loop_stack.pop();
+                self.scope_depth -= 1;
+                self.vars = loop_vars;
+                self.mutable_vars = loop_mutable_vars;
+                self.ir.push_str(&format!("SCOPE_END\nLABEL\tL{increment}\n"));
+                let update = self.lower_expr(&update)?;
+                self.ir.push_str(&format!("SET_I\t{name}\t{update}\nJUMP\tL{start}\nLABEL\tL{end}\nSCOPE_END\n"));
+                self.scope_depth -= 1;
+                self.vars = outer_vars;
+                self.mutable_vars = outer_mutable_vars;
             }
             "while" => {
                 if self.in_task { return Err("while внутри spawn пока не поддерживается".into()); }
@@ -558,11 +625,16 @@ impl Parser {
                 self.ir.push_str(&format!("LABEL\tL{start}\n"));
                 let condition_ir = self.lower_expr(&condition)?;
                 self.ir.push_str(&format!("JUMP_IF_FALSE\t{condition_ir}\tL{end}\nSCOPE_BEGIN\n"));
+                let loop_scope_depth = self.scope_depth;
+                self.scope_depth += 1;
+                self.loop_stack.push(LoopContext { continue_label: start, break_label: end, scope_depth: loop_scope_depth });
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
                 while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
                 self.expect(Token::RBrace, "}")?;
+                self.loop_stack.pop();
+                self.scope_depth -= 1;
                 self.vars = outer_vars;
                 self.mutable_vars = outer_mutable_vars;
                 self.ir.push_str(&format!("SCOPE_END\nJUMP\tL{start}\nLABEL\tL{end}\n"));
@@ -1042,7 +1114,7 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
         }
     }
     let tokens = lex(&source)?;
-    Parser { tokens, pos: 0, std_modules: standard_modules, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
+    Parser { tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
 }
 
 const MAX_PROJECT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1222,6 +1294,22 @@ mod project_import_tests {
     fn standard_library_calls_require_their_module_import() {
         let error = run_source(r#"fn main() { let exists = file_exists("missing"); }"#).unwrap_err();
         assert!(error.contains("требует import \"fs\""), "{error}");
+    }
+
+    #[test]
+    fn for_break_and_continue_keep_loop_scopes_balanced() {
+        let source = r#"
+            fn main() {
+                let mut sum = 0;
+                for (let mut i = 0; i < 10; i = i + 1) {
+                    if (i == 2) { continue; }
+                    if (i == 7) { break; }
+                    sum = sum + i;
+                }
+                print(sum);
+            }
+        "#;
+        assert_eq!(run_source(source).unwrap(), "19\n");
     }
 
     #[test]
