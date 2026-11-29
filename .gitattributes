@@ -1,0 +1,11 @@
+# Исключаем сторонние движки из статистики
+third_party/** linguist-vendored
+
+# Учитываем файлы примеров и тестов в статистике языков
+examples/** linguist-documentation=false
+test/** linguist-documentation=false
+tests/** linguist-documentation=false
+
+# Задаём зелёный язык-маркер для файлов C+ (.cp и .hp)
+*.cp linguist-language=Shell
+*.hp linguist-language=Shell
