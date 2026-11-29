@@ -296,7 +296,7 @@ jobs:
             details="${details//$'\\r'/'%0D'}"
             details="${details//$'\\n'/'%0A'}"
             echo "::error title=Android build diagnostics::${details}"
-            grep -E '(^error:|error\[|^FAILURE:|Caused by:)' "$RUNNER_TEMP/android-build.log" | tail -n 20 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-errors.b64"
+            grep -iE '(\.java:[0-9]+: error:|error:|error\[|^e: |^FAILURE:|Caused by:|compilation failed)' "$RUNNER_TEMP/android-build.log" | tail -n 20 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-errors.b64"
             echo "::error title=Android compiler diagnostics (base64)::$(cat "$RUNNER_TEMP/android-build-errors.b64")"
             exit "$result"
           fi
