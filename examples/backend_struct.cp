@@ -13,7 +13,7 @@ fn main() {
         y: -2.0,
         label: "home",
         active: true,
-        visits: 0,
+        visits: 0
     };
     point.x = point.x + 2.25;
     point.visits = point.visits + 1;
