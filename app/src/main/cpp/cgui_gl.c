@@ -3,6 +3,7 @@
 #include <math.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
+#include <android/configuration.h>
 #include <android/log.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -15,13 +16,13 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "cgui_gl.h"
+#include "roboto_font_data.h"
 
 #define ATLAS_COLUMNS 32
 #define ATLAS_CELL_W 32
 #define ATLAS_CELL_H 40
 #define ATLAS_WIDTH (ATLAS_COLUMNS * ATLAS_CELL_W)
 #define ATLAS_HEIGHT 960
-#define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
 #define TEXT_VERTEX_FLOATS (6 * 5)
 #define NATIVE_TEXT_SCALE 1.0f
 
@@ -32,6 +33,9 @@ static unsigned char *loaded_font_data;
 static stbtt_fontinfo loaded_font;
 static float loaded_font_scale;
 static float glyph_advances[703];
+static uint8_t glyph_bitmap_x[703], glyph_bitmap_y[703];
+static uint8_t glyph_bitmap_width[703], glyph_bitmap_height[703];
+static int16_t glyph_x_offsets[703], glyph_y_offsets[703];
 static GLfloat *text_vertices;
 static size_t text_vertices_capacity;
 static size_t text_vertices_used;
@@ -42,8 +46,11 @@ static GLint color_uniform;
 static GLint texture_uniform;
 static GLint text_mode_uniform;
 static GLint image_mode_uniform;
+static GLint icon_mode_uniform;
+static GLint icon_type_uniform;
 static int screen_width;
 static int screen_height;
+static float display_density = 1.0f;
 static char *menu_titles;
 static char *program_output;
 static unsigned visible_item_count;
@@ -79,16 +86,18 @@ static int snake_touch_active;
 static float snake_touch_x;
 static float snake_touch_y;
 static float snake_scale = 1.0f;
-static UiRect snake_menu_bounds;
 static UiRect snake_dpad_bounds[4];
 static uint64_t snake_last_tick_ms;
+static int new_year_enabled;
+static int new_year_tree_x, new_year_tree_y, new_year_tree_width, new_year_tree_height;
+static int new_year_tree_tiers, new_year_branch_snow, new_year_star;
+static int new_year_light_count, new_year_blink_lights, new_year_snow_count, new_year_snow_speed;
+static int new_year_draw_tree, new_year_draw_snow;
+static uint64_t new_year_start_ms;
 #define MAX_GAME_IMAGES 128
 typedef struct { GLuint texture; int x; int y; int width; int height; } CguiImage;
 static CguiImage game_images[MAX_GAME_IMAGES];
 static unsigned game_image_count;
-static GLuint brand_logo_texture;
-static int brand_logo_width;
-static int brand_logo_height;
 
 static const char *vertex_shader_source =
     "#version 300 es\n"
@@ -97,8 +106,16 @@ static const char *vertex_shader_source =
     "void main(){ gl_Position=vec4(aPosition,0.0,1.0); vUV=aUV; vCoverage=aCoverage; }";
 static const char *fragment_shader_source =
     "#version 300 es\nprecision mediump float; uniform vec4 uColor; uniform sampler2D uFont;"
-    "uniform float uTextMode; uniform float uImageMode; in vec2 vUV; in float vCoverage; out vec4 fragColor;"
-    "void main(){ vec4 sampleColor=texture(uFont,vUV); vec4 solid=vec4(uColor.rgb,uColor.a*vCoverage*mix(1.0,sampleColor.a,uTextMode));"
+    "uniform float uTextMode; uniform float uImageMode; uniform float uIconMode; uniform float uIconType;"
+    "in vec2 vUV; in float vCoverage; out vec4 fragColor;"
+    "float sdSegment(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.0,1.0); return length(pa-ba*h); }"
+    "void main(){ if(uIconMode>0.5){ vec2 p=(vUV-0.5)*2.0; float d=2.0;"
+    "if(uIconType<0.5){ d=abs(length(p)-0.30)-0.075; for(int i=0;i<8;i++){ float a=6.2831853*float(i)/8.0; vec2 dir=vec2(cos(a),sin(a)); d=min(d,sdSegment(p,dir*0.48,dir*0.78)-0.045); }}"
+    "else if(uIconType<1.5){ float outer=length(p)-0.74; float inner=length(p-vec2(0.38,-0.24))-0.69; d=max(outer,-inner); }"
+    "else { vec2 q=p; if(uIconType<3.5){ q.x=-q.x; } else if(uIconType<4.5){ q=vec2(-p.y,p.x); } else { q=vec2(p.y,-p.x); }"
+    "d=min(sdSegment(q,vec2(-0.28,-0.40),vec2(0.20,0.0)),sdSegment(q,vec2(0.20,0.0),vec2(-0.28,0.40)))-0.085; }"
+    "float aa=max(fwidth(d),0.004); float alpha=1.0-smoothstep(-aa,aa,d); fragColor=vec4(uColor.rgb,uColor.a*alpha*vCoverage); return; }"
+    "vec4 sampleColor=texture(uFont,vUV); vec4 solid=vec4(uColor.rgb,uColor.a*vCoverage*mix(1.0,sampleColor.a,uTextMode));"
     "fragColor=mix(solid,sampleColor*uColor*vCoverage,uImageMode); }";
 
 static uint32_t themed_color(uint32_t color) {
@@ -149,39 +166,23 @@ static unsigned codepoint_for_glyph(unsigned index) {
     return 0x2500 + index - 447;
 }
 
-static int load_font_asset(AAssetManager *assets, const char *path) {
-    if (path == NULL || *path == '\0') return -1;
-    AAsset *asset = assets != NULL ? AAssetManager_open(assets, path, AASSET_MODE_BUFFER) : NULL;
-    unsigned char *data = NULL;
-    size_t length = 0;
-    if (asset != NULL) {
-        const off_t asset_length = AAsset_getLength(asset);
-        if (asset_length <= 0 || asset_length > MAX_FONT_ASSET_BYTES) { AAsset_close(asset); return -1; }
-        length = (size_t)asset_length;
-        data = (unsigned char *)malloc(length);
-        if (data == NULL) { AAsset_close(asset); return -1; }
-        const off_t read_bytes = (off_t)AAsset_read(asset, data, length);
-        AAsset_close(asset);
-        if (read_bytes != asset_length) { free(data); return -1; }
-    } else if (strcmp(path, "system/Roboto-Regular.ttf") == 0) {
-        FILE *file = fopen("/system/fonts/Roboto-Regular.ttf", "rb");
-        if (file == NULL || fseek(file, 0, SEEK_END) != 0) { if (file != NULL) fclose(file); return -1; }
-        const long file_length = ftell(file);
-        if (file_length <= 0 || file_length > MAX_FONT_ASSET_BYTES || fseek(file, 0, SEEK_SET) != 0) { fclose(file); return -1; }
-        length = (size_t)file_length;
-        data = (unsigned char *)malloc(length);
-        if (data == NULL) { fclose(file); return -1; }
-        const size_t read_bytes = fread(data, 1, length, file);
-        fclose(file);
-        if (read_bytes != length) { free(data); return -1; }
-    } else return -1;
-
+static int load_embedded_font(void) {
+    unsigned char *data = (unsigned char *)malloc(cgui_roboto_font_data_size);
+    if (data == NULL) return -1;
+    memcpy(data, cgui_roboto_font_data, cgui_roboto_font_data_size);
     stbtt_fontinfo font;
     const int offset = stbtt_GetFontOffsetForIndex(data, 0);
     if (offset < 0 || !stbtt_InitFont(&font, data, offset)) { free(data); return -1; }
     const float scale = stbtt_ScaleForPixelHeight(&font, 28.0f);
     uint8_t *atlas = (uint8_t *)calloc((size_t)ATLAS_WIDTH * ATLAS_HEIGHT, 1);
     if (atlas == NULL) { free(data); return -1; }
+    memset(glyph_advances, 0, sizeof(glyph_advances));
+    memset(glyph_bitmap_x, 0, sizeof(glyph_bitmap_x));
+    memset(glyph_bitmap_y, 0, sizeof(glyph_bitmap_y));
+    memset(glyph_bitmap_width, 0, sizeof(glyph_bitmap_width));
+    memset(glyph_bitmap_height, 0, sizeof(glyph_bitmap_height));
+    memset(glyph_x_offsets, 0, sizeof(glyph_x_offsets));
+    memset(glyph_y_offsets, 0, sizeof(glyph_y_offsets));
     for (unsigned index = 0; index < 703; ++index) {
         const unsigned cp = codepoint_for_glyph(index);
         int advance_width = 0, left_side_bearing = 0;
@@ -198,6 +199,12 @@ static int load_font_asset(AAssetManager *assets, const char *path) {
         const int dest_x = cell_x + (ATLAS_CELL_W - glyph_width) / 2;
         const int baseline = cell_y + 31;
         const int dest_y = baseline + y_offset;
+        glyph_bitmap_x[index] = (uint8_t)(dest_x - cell_x);
+        glyph_bitmap_y[index] = (uint8_t)(dest_y - cell_y);
+        glyph_bitmap_width[index] = (uint8_t)glyph_width;
+        glyph_bitmap_height[index] = (uint8_t)glyph_height;
+        glyph_x_offsets[index] = (int16_t)x_offset;
+        glyph_y_offsets[index] = (int16_t)y_offset;
         for (int gy = 0; gy < glyph_height; ++gy) {
             const int dy = dest_y + gy;
             if (dy < cell_y || dy >= cell_y + ATLAS_CELL_H) continue;
@@ -228,13 +235,21 @@ static GLuint compile_shader(GLenum kind, const char *source) {
     return shader;
 }
 
-int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) {
+int cgui_gl_surface_created(AAssetManager *assets) {
     memset(game_images, 0, sizeof(game_images));
     game_image_count = 0;
-    brand_logo_texture = 0;
-    brand_logo_width = 0;
-    brand_logo_height = 0;
-    if (load_font_asset(assets, font_asset_path) != 0) return -1;
+    if (load_embedded_font() != 0) return -1;
+    if (assets != NULL) {
+        AConfiguration *configuration = AConfiguration_new();
+        if (configuration != NULL) {
+            AConfiguration_fromAssetManager(configuration, assets);
+            const int32_t dpi = AConfiguration_getDensity(configuration);
+            if (dpi > 0 && dpi != ACONFIGURATION_DENSITY_ANY && dpi != ACONFIGURATION_DENSITY_NONE)
+                display_density = (float)dpi / 160.0f;
+            AConfiguration_delete(configuration);
+        }
+    }
+    if (display_density < 0.5f || display_density > 8.0f) display_density = 1.0f;
     GLuint vertex = compile_shader(GL_VERTEX_SHADER, vertex_shader_source);
     GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_source);
     if (vertex == 0 || fragment == 0) return -1;
@@ -254,6 +269,8 @@ int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) 
     texture_uniform = glGetUniformLocation(program, "uFont");
     text_mode_uniform = glGetUniformLocation(program, "uTextMode");
     image_mode_uniform = glGetUniformLocation(program, "uImageMode");
+    icon_mode_uniform = glGetUniformLocation(program, "uIconMode");
+    icon_type_uniform = glGetUniformLocation(program, "uIconType");
     glGenTextures(1, &font_texture);
     glBindTexture(GL_TEXTURE_2D, font_texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -268,17 +285,11 @@ int cgui_gl_surface_created(AAssetManager *assets, const char *font_asset_path) 
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jobject java_assets, jstring font_path) {
+Java_dev_cplus_playground_GlBridge_nativeSurfaceCreated(JNIEnv *env, jclass type, jobject java_assets) {
     (void)type;
     AAssetManager *assets = AAssetManager_fromJava(env, java_assets);
-    char *path = copy_jstring(env, font_path);
-    int result = cgui_gl_surface_created(assets, path);
-    if (result != 0 && (path == NULL || strcmp(path, "fonts/DejaVuSans.ttf") != 0)) {
-        __android_log_print(ANDROID_LOG_WARN, "CpH26NY", "Unable to load configured font %s; falling back to DejaVu Sans", path != NULL ? path : "(null)");
-        result = cgui_gl_surface_created(assets, "fonts/DejaVuSans.ttf");
-    }
-    if (result != 0) __android_log_print(ANDROID_LOG_ERROR, "CpH26NY", "Failed to load bundled OpenGL fallback font");
-    free(path);
+    if (cgui_gl_surface_created(assets) != 0)
+        __android_log_print(ANDROID_LOG_ERROR, "Змейка", "Failed to initialize embedded Roboto / OpenGL renderer");
 }
 
 static uint64_t monotonic_milliseconds(void) {
@@ -347,6 +358,30 @@ void cgui_gl_set_game_mode(int enabled) {
     pthread_mutex_unlock(&state_mutex);
 }
 
+void cgui_gl_set_new_year(const int settings[14]) {
+    pthread_mutex_lock(&state_mutex);
+    new_year_enabled = settings[0] != 0;
+    new_year_tree_x = settings[1]; new_year_tree_y = settings[2];
+    new_year_tree_width = settings[3]; new_year_tree_height = settings[4];
+    new_year_tree_tiers = settings[5]; new_year_branch_snow = settings[6] != 0;
+    new_year_star = settings[7] != 0; new_year_light_count = settings[8];
+    new_year_blink_lights = settings[9] != 0; new_year_snow_count = settings[10];
+    new_year_snow_speed = settings[11]; new_year_draw_tree = settings[12] != 0;
+    new_year_draw_snow = settings[13] != 0;
+    new_year_start_ms = monotonic_milliseconds();
+    pthread_mutex_unlock(&state_mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetNewYear(JNIEnv *env, jclass type, jintArray settings) {
+    (void)type;
+    if (settings == NULL || (*env)->GetArrayLength(env, settings) < 14) return;
+    jint values[14];
+    (*env)->GetIntArrayRegion(env, settings, 0, 14, values);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return; }
+    cgui_gl_set_new_year((const int *)values);
+}
+
 int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
     if (width <= 0 || height <= 0) return 0;
     pthread_mutex_lock(&state_mutex);
@@ -363,11 +398,6 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
     if (action == 3) { snake_touch_active = 0; pthread_mutex_unlock(&state_mutex); return 1; }
     if (action != 1 || !snake_touch_active) { pthread_mutex_unlock(&state_mutex); return 1; }
     snake_touch_active = 0;
-    if (logical_x >= snake_menu_bounds.left && logical_x <= snake_menu_bounds.right &&
-        logical_y >= snake_menu_bounds.top && logical_y <= snake_menu_bounds.bottom) {
-        pthread_mutex_unlock(&state_mutex);
-        return -2;
-    }
     for (int direction = 0; direction < 4; ++direction) {
         const UiRect bounds = snake_dpad_bounds[direction];
         if (logical_x >= bounds.left && logical_x <= bounds.right && logical_y >= bounds.top && logical_y <= bounds.bottom) {
@@ -424,11 +454,7 @@ void cgui_gl_set_tab(int tab) {
 
 void cgui_gl_scroll(float delta_pixels, int width, int height) {
     if (width <= 0 || height <= 0) return;
-    const int landscape = width > height * 1.1f;
-    const float sx = (float)width / (landscape ? 820.0f : 400.0f);
-    const float sy = (float)height / (landscape ? 400.0f : 820.0f);
-    const float scale = sx < sy ? sx : sy;
-    if (scale <= 0.0f) return;
+    const float scale = display_density > 0.0f ? display_density : 1.0f;
     pthread_mutex_lock(&state_mutex);
     ui_scroll_y += delta_pixels / scale;
     if (ui_scroll_y < 0.0f) ui_scroll_y = 0.0f;
@@ -561,55 +587,6 @@ int cgui_gl_set_image(int x, int y, int width, int height, int bitmap_width, int
     return 0;
 }
 
-static int cgui_gl_set_brand_logo(int width, int height, const uint32_t *pixels) {
-    if (pixels == NULL || width <= 0 || height <= 0) return -1;
-    const size_t count = (size_t)width * (size_t)height;
-    if (count > 4u * 1024u * 1024u) return -1;
-    uint8_t *rgba = (uint8_t *)malloc(count * 4u);
-    if (rgba == NULL) return -1;
-    for (size_t i = 0; i < count; ++i) {
-        const uint32_t pixel = pixels[i];
-        rgba[i * 4u] = (uint8_t)((pixel >> 16) & 0xffu);
-        rgba[i * 4u + 1u] = (uint8_t)((pixel >> 8) & 0xffu);
-        rgba[i * 4u + 2u] = (uint8_t)(pixel & 0xffu);
-        rgba[i * 4u + 3u] = (uint8_t)((pixel >> 24) & 0xffu);
-    }
-    while (glGetError() != GL_NO_ERROR) { }
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    const GLenum upload_error = glGetError();
-    glBindTexture(GL_TEXTURE_2D, 0);
-    free(rgba);
-    if (texture == 0 || upload_error != GL_NO_ERROR) {
-        if (texture != 0) glDeleteTextures(1, &texture);
-        return -1;
-    }
-    if (brand_logo_texture != 0) glDeleteTextures(1, &brand_logo_texture);
-    brand_logo_texture = texture;
-    brand_logo_width = width;
-    brand_logo_height = height;
-    return 0;
-}
-
-JNIEXPORT jint JNICALL
-Java_dev_cplus_playground_GlBridge_nativeSetLogo(JNIEnv *env, jclass type, jint width, jint height, jintArray pixels) {
-    (void)type;
-    if (pixels == NULL) return -1;
-    jsize count = (*env)->GetArrayLength(env, pixels);
-    if ((int64_t)width * height != count || count <= 0) return -1;
-    jint *data = (*env)->GetIntArrayElements(env, pixels, NULL);
-    if (data == NULL) return -1;
-    const int result = cgui_gl_set_brand_logo(width, height, (const uint32_t *)data);
-    (*env)->ReleaseIntArrayElements(env, pixels, data, JNI_ABORT);
-    return (jint)result;
-}
-
 JNIEXPORT void JNICALL
 Java_dev_cplus_playground_GlBridge_nativeClearImages(JNIEnv *env, jclass type) {
     (void)env; (void)type;
@@ -654,7 +631,8 @@ static unsigned glyph_index(unsigned cp) {
     return (unsigned)'?' - 32;
 }
 
-static int append_text_glyph(float x, float y, float width, float height, unsigned index) {
+static int append_text_glyph(float pen_x, float line_top, float size, unsigned index) {
+    if (index >= 703 || glyph_bitmap_width[index] == 0 || glyph_bitmap_height[index] == 0) return 1;
     if (text_vertices_used + TEXT_VERTEX_FLOATS > text_vertices_capacity) {
         size_t capacity = text_vertices_capacity == 0 ? TEXT_VERTEX_FLOATS : text_vertices_capacity;
         while (capacity < text_vertices_used + TEXT_VERTEX_FLOATS) capacity *= 2;
@@ -663,16 +641,22 @@ static int append_text_glyph(float x, float y, float width, float height, unsign
         text_vertices = grown;
         text_vertices_capacity = capacity;
     }
+    const float font_ratio = size / 28.0f;
+    const float x = pen_x + (float)glyph_x_offsets[index] * font_ratio;
+    const float baseline_y = line_top + 31.0f * font_ratio;
+    const float y = baseline_y + (float)glyph_y_offsets[index] * font_ratio;
+    const float width = (float)glyph_bitmap_width[index] * font_ratio;
+    const float height = (float)glyph_bitmap_height[index] * font_ratio;
     const GLfloat x0 = 2.0f * x / (float)screen_width - 1.0f;
     const GLfloat x1 = 2.0f * (x + width) / (float)screen_width - 1.0f;
     const GLfloat y0 = 1.0f - 2.0f * y / (float)screen_height;
     const GLfloat y1 = 1.0f - 2.0f * (y + height) / (float)screen_height;
     const float cell_x = (float)((index % ATLAS_COLUMNS) * ATLAS_CELL_W);
     const float cell_y = (float)((index / ATLAS_COLUMNS) * ATLAS_CELL_H);
-    const float u0 = (cell_x + 0.5f) / ATLAS_WIDTH;
-    const float u1 = (cell_x + ATLAS_CELL_W - 0.5f) / ATLAS_WIDTH;
-    const float v0 = (cell_y + 0.5f) / ATLAS_HEIGHT;
-    const float v1 = (cell_y + ATLAS_CELL_H - 0.5f) / ATLAS_HEIGHT;
+    const float u0 = (cell_x + glyph_bitmap_x[index] + 0.5f) / ATLAS_WIDTH;
+    const float u1 = (cell_x + glyph_bitmap_x[index] + glyph_bitmap_width[index] - 0.5f) / ATLAS_WIDTH;
+    const float v0 = (cell_y + glyph_bitmap_y[index] + 0.5f) / ATLAS_HEIGHT;
+    const float v1 = (cell_y + glyph_bitmap_y[index] + glyph_bitmap_height[index] - 0.5f) / ATLAS_HEIGHT;
     const GLfloat quad[] = {
         x0,y0,u0,v0,1, x0,y1,u0,v1,1, x1,y1,u1,v1,1,
         x0,y0,u0,v0,1, x1,y1,u1,v1,1, x1,y0,u1,v0,1
@@ -720,8 +704,6 @@ static void text_line(const char *text, float x, float y, float size, float max_
     size *= NATIVE_TEXT_SCALE;
     color = themed_color(color);
     const unsigned char *cursor = (const unsigned char *)text;
-    const float glyph_width = size * 0.86f;
-    const float glyph_height = size * 1.12f;
     const float origin_x = x;
     unsigned previous = 0;
     text_vertices_used = 0;
@@ -736,7 +718,7 @@ static void text_line(const char *text, float x, float y, float size, float max_
             previous = 0;
         }
         x += previous != 0 ? kerning : 0.0f;
-        if (!append_text_glyph(x, y, glyph_width, glyph_height, glyph_index(cp))) break;
+        if (!append_text_glyph(x, y, size, glyph_index(cp))) break;
         x += advance;
         previous = cp;
     }
@@ -847,9 +829,8 @@ static void draw_centered_text(const char *text, float center_x, float baseline_
     if (text == NULL) return;
     float width = measure_text_width(text, size);
     if (width > max_width) width = max_width;
-    // Glyph atlas cells place their baseline at 31/40 of the 1.12-em quad.
-    // Convert a requested baseline into text_line's top-left y coordinate.
-    const float text_top = baseline_y - size * NATIVE_TEXT_SCALE * 0.868f;
+    // The source glyph atlas uses a baseline at 31px for a 28px font.
+    const float text_top = baseline_y - size * NATIVE_TEXT_SCALE * (31.0f / 28.0f);
     text_line(text, center_x - width / 2.0f, text_top, size, max_width, color);
 }
 
@@ -898,13 +879,8 @@ static void render_snake(float width, float height, float scale) {
 
     const float pad = 16.0f;
     rectangle(0, 0, width, 64.0f * scale, surface_container);
-    text_line("C+", pad * scale, 20.0f * scale, 23.0f * scale, 42.0f * scale, primary);
-    text_line("Змейка", 66.0f * scale, 20.0f * scale, 21.0f * scale, (logical_width - 170.0f) * scale, on_surface);
-    snake_menu_bounds = (UiRect){logical_width - 88.0f, 13.0f, logical_width - 14.0f, 51.0f};
-    rounded_rectangle(snake_menu_bounds.left * scale, snake_menu_bounds.top * scale,
-                      (snake_menu_bounds.right - snake_menu_bounds.left) * scale,
-                      (snake_menu_bounds.bottom - snake_menu_bounds.top) * scale, 19.0f * scale, primary_container);
-    draw_centered_text("ИГРЫ", (snake_menu_bounds.left + snake_menu_bounds.right) * 0.5f * scale, 37.0f * scale, 12.0f * scale, 70.0f * scale, on_primary_container);
+    text_line("Змейка", pad * scale, 20.0f * scale, 21.0f * scale,
+              (logical_width - 2.0f * pad) * scale, on_surface);
 
     rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 60.0f * scale, 20.0f * scale, surface_container);
     text_line("СЧЁТ", (pad + 16.0f) * scale, 91.0f * scale, 11.0f * scale, 72.0f * scale, on_variant);
@@ -951,13 +927,16 @@ static void render_snake(float width, float height, float scale) {
     const float cy = logical_height - 76.0f;
     const float button_x[] = {cx - button/2, cx + gap, cx - button/2, cx - button - gap};
     const float button_y[] = {cy - button - gap, cy - button/2, cy, cy - button/2};
-    const char *arrows[] = {"^", ">", "v", "<"};
+    const int arrow_icons[] = {CGUI_ICON_CHEVRON_UP, CGUI_ICON_CHEVRON_RIGHT,
+                               CGUI_ICON_CHEVRON_DOWN, CGUI_ICON_CHEVRON_LEFT};
     for (int direction = 0; direction < 4; ++direction) {
         snake_dpad_bounds[direction] = (UiRect){button_x[direction], button_y[direction], button_x[direction] + button, button_y[direction] + button};
         const uint32_t fill = direction == snake_next_direction && !snake_game_over ? primary_container : surface_high;
         const uint32_t ink = direction == snake_next_direction && !snake_game_over ? on_primary_container : primary;
         rounded_rectangle(button_x[direction] * scale, button_y[direction] * scale, button * scale, button * scale, 18.0f * scale, fill);
-        draw_centered_text(arrows[direction], (button_x[direction] + button/2) * scale, (button_y[direction] + 34.0f) * scale, 27.0f * scale, button * scale, ink);
+        draw_sdf_icon((button_x[direction] + button * 0.5f) * scale,
+                      (button_y[direction] + button * 0.5f) * scale,
+                      26.0f * scale, arrow_icons[direction], ink);
     }
 
     if (snake_game_over || snake_waiting) {
@@ -994,41 +973,43 @@ static unsigned wrapped_line_count(const char *text, float size, float max_width
     const unsigned char *cursor = (const unsigned char *)text;
     unsigned lines = 1;
     float line_width = 0.0f;
+    unsigned previous = 0;
     while (*cursor != 0) {
         const unsigned cp = utf8_next(&cursor);
-        if (cp == '\n') { ++lines; line_width = 0.0f; continue; }
+        if (cp == '\n') { ++lines; line_width = 0.0f; previous = 0; continue; }
+        const float kern = glyph_pair_kerning(previous, cp, size);
         const float advance = glyph_advance_for_codepoint(cp, size);
-        if (line_width > 0.0f && line_width + advance > max_width) { ++lines; line_width = 0.0f; }
+        if (line_width > 0.0f && line_width + kern + advance > max_width) {
+            ++lines;
+            line_width = 0.0f;
+            previous = 0;
+        } else {
+            line_width += kern;
+        }
         line_width += advance;
+        previous = cp;
     }
     return lines;
 }
 
-static void draw_brand_logo(float x, float y, float width, float height) {
-    if (width <= 0.0f || height <= 0.0f) return;
-    if (brand_logo_texture == 0 || brand_logo_width <= 0 || brand_logo_height <= 0) {
-        rounded_rectangle(x, y, width, height, 10.0f * width / 40.0f, 0xff5b35b1u);
-        draw_centered_text("C+", x + width * 0.5f, y + height * 0.67f,
-                           height * 0.36f, width * 0.85f, 0xffffffffu);
-        return;
-    }
-    const float aspect = (float)brand_logo_width / (float)brand_logo_height;
-    if (width / height > aspect) width = height * aspect;
-    else height = width / aspect;
+static void draw_sdf_icon(float center_x, float center_y, float size, int icon_type, uint32_t color) {
+    if (size <= 0.0f || screen_width <= 0 || screen_height <= 0) return;
+    const float x = center_x - size * 0.5f;
+    const float y = center_y - size * 0.5f;
     const GLfloat x0 = 2.0f * x / (float)screen_width - 1.0f;
-    const GLfloat x1 = 2.0f * (x + width) / (float)screen_width - 1.0f;
+    const GLfloat x1 = 2.0f * (x + size) / (float)screen_width - 1.0f;
     const GLfloat y0 = 1.0f - 2.0f * y / (float)screen_height;
-    const GLfloat y1 = 1.0f - 2.0f * (y + height) / (float)screen_height;
-    const GLfloat vertices[] = {
-        x0,y0,0,0,1, x0,y1,0,1,1, x1,y1,1,1,1,
-        x0,y0,0,0,1, x1,y1,1,1,1, x1,y0,1,0,1
-    };
-    const GLfloat white[] = {1,1,1,1};
-    glUniform4fv(color_uniform, 1, white);
+    const GLfloat y1 = 1.0f - 2.0f * (y + size) / (float)screen_height;
+    const GLfloat vertices[] = {x0,y0,0,0,1, x0,y1,0,1,1, x1,y1,1,1,1,
+                                x0,y0,0,0,1, x1,y1,1,1,1, x1,y0,1,0,1};
+    color = themed_color(color);
+    const GLfloat rgba[] = {((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+                            (color & 255) / 255.0f, ((color >> 24) & 255) / 255.0f};
+    glUniform4fv(color_uniform, 1, rgba);
     glUniform1f(text_mode_uniform, 0.0f);
-    glUniform1f(image_mode_uniform, 1.0f);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, brand_logo_texture);
+    glUniform1f(image_mode_uniform, 0.0f);
+    glUniform1f(icon_mode_uniform, 1.0f);
+    glUniform1f(icon_type_uniform, (float)icon_type);
     const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
     glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices);
     glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices + 2);
@@ -1037,35 +1018,103 @@ static void draw_brand_logo(float x, float y, float width, float height) {
     glEnableVertexAttribArray((GLuint)uv_attribute);
     glEnableVertexAttribArray((GLuint)coverage_attribute);
     glDrawArrays(GL_TRIANGLES, 0, 6);
-    glUniform1f(image_mode_uniform, 0.0f);
-    glBindTexture(GL_TEXTURE_2D, font_texture);
+    glUniform1f(icon_mode_uniform, 0.0f);
+}
+
+static void draw_triangle(float top_x, float top_y, float left_x, float base_y,
+                          float right_x, uint32_t color) {
+    const GLfloat vertices[] = {
+        2.0f * top_x / (float)screen_width - 1.0f, 1.0f - 2.0f * top_y / (float)screen_height, 0, 0, 1,
+        2.0f * left_x / (float)screen_width - 1.0f, 1.0f - 2.0f * base_y / (float)screen_height, 0, 0, 1,
+        2.0f * right_x / (float)screen_width - 1.0f, 1.0f - 2.0f * base_y / (float)screen_height, 0, 0, 1,
+    };
+    const GLfloat rgba[] = {((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+                            (color & 255) / 255.0f, ((color >> 24) & 255) / 255.0f};
+    glUniform4fv(color_uniform, 1, rgba);
+    glUniform1f(text_mode_uniform, 0.0f); glUniform1f(image_mode_uniform, 0.0f);
+    glUniform1f(icon_mode_uniform, 0.0f);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, font_texture);
+    const GLsizei stride = 5 * (GLsizei)sizeof(GLfloat);
+    glVertexAttribPointer((GLuint)position_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices);
+    glVertexAttribPointer((GLuint)uv_attribute, 2, GL_FLOAT, GL_FALSE, stride, vertices + 2);
+    glVertexAttribPointer((GLuint)coverage_attribute, 1, GL_FLOAT, GL_FALSE, stride, vertices + 4);
+    glEnableVertexAttribArray((GLuint)position_attribute); glEnableVertexAttribArray((GLuint)uv_attribute);
+    glEnableVertexAttribArray((GLuint)coverage_attribute);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+static void render_new_year_scene(float width, float height, float scale) {
+    const float logical_width = width / scale;
+    const float logical_height = height / scale;
+    const uint64_t elapsed = monotonic_milliseconds() - new_year_start_ms;
+    glClearColor(0.025f, 0.055f, 0.105f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform1f(text_mode_uniform, 0.0f); glUniform1f(image_mode_uniform, 0.0f);
+    glUniform1f(icon_mode_uniform, 0.0f);
+
+    if (new_year_draw_tree) {
+        const float x = (float)new_year_tree_x * scale;
+        const float y = (float)new_year_tree_y * scale;
+        const float tree_width = (float)new_year_tree_width * scale;
+        const float tree_height = (float)new_year_tree_height * scale;
+        const float center = x + tree_width * 0.5f;
+        const int tiers = new_year_tree_tiers < 1 ? 1 : (new_year_tree_tiers > 12 ? 12 : new_year_tree_tiers);
+        for (int tier = 0; tier < tiers; ++tier) {
+            const float top = y + tree_height * ((float)tier / (float)tiers) * 0.58f;
+            const float base = y + tree_height * (float)(tier + 1) / (float)tiers;
+            const float tier_width = tree_width * (0.44f + 0.56f * (float)(tier + 1) / (float)tiers);
+            draw_triangle(center, top, center - tier_width * 0.5f, base,
+                          center + tier_width * 0.5f, tier % 2 == 0 ? 0xff167447u : 0xff0e6840u);
+            if (new_year_branch_snow && tier < tiers - 1) {
+                const float snow_width = tier_width * 0.72f;
+                rounded_rectangle(center - snow_width * 0.5f, base - 3.0f * scale,
+                                  snow_width, 6.0f * scale, 3.0f * scale, 0xffeaf6ffu);
+            }
+        }
+        rounded_rectangle(center - tree_width * 0.075f, y + tree_height * 0.86f,
+                          tree_width * 0.15f, tree_height * 0.14f, 4.0f * scale, 0xff80502du);
+        if (new_year_star) draw_sdf_icon(center, y - 5.0f * scale, 28.0f * scale, CGUI_ICON_SUN, 0xffffd45eu);
+        for (int light = 0; light < new_year_light_count; ++light) {
+            if (new_year_blink_lights && ((elapsed / 450u + (uint64_t)light) & 1u) != 0u) continue;
+            const float t = (float)(light + 1) / (float)(new_year_light_count + 1);
+            const float light_y = y + tree_height * (0.18f + 0.64f * t);
+            const float half_width = tree_width * (0.14f + 0.31f * t);
+            const uint32_t colors[] = {0xffff5168u, 0xffffd45eu, 0xff73e4ffu, 0xfffff2d0u};
+            const float zig = ((float)((light * 37) % 101) / 100.0f) * 2.0f - 1.0f;
+            const float diameter = 8.0f * scale;
+            rounded_rectangle(center + zig * half_width - diameter * 0.5f, light_y - diameter * 0.5f,
+                              diameter, diameter, diameter * 0.5f, colors[light % 4]);
+        }
+    }
+
+    if (new_year_draw_snow && new_year_snow_count > 0) {
+        const int count = new_year_snow_count > 1500 ? 1500 : new_year_snow_count;
+        const float seconds = (float)elapsed / 1000.0f;
+        for (int i = 0; i < count; ++i) {
+            const float phase = (float)((i * 73 + 19) % 997) / 997.0f;
+            const float x_phase = (float)((i * 193 + 41) % 991) / 991.0f;
+            const float logical_y = fmodf(phase * logical_height + seconds * (float)new_year_snow_speed, logical_height);
+            const float sway = sinf(seconds * 0.8f + (float)i * 1.7f) * 13.0f;
+            const float size = (3.0f + (float)(i % 4)) * scale;
+            rounded_rectangle(fmodf(x_phase * logical_width + sway + logical_width, logical_width) * scale,
+                              logical_y * scale, size, size, size * 0.5f, 0xffedf6ffu);
+        }
+    }
 }
 
 static void draw_brand_bar(float scale, float width) {
     const float bar_height = 64.0f * scale;
     rectangle(0.0f, 0.0f, width, bar_height, 0xfff3edf7);
-    draw_brand_logo(34.0f * scale, 8.0f * scale, 40.0f * scale, 44.0f * scale);
-    text_line("CpH26NY", 78.0f * scale, 16.0f * scale, 18.0f * scale, 220.0f * scale, 0xff343238);
     const float toggle_x = width - 176.0f * scale;
     rounded_rectangle(toggle_x, 6.0f * scale, 100.0f * scale, 54.0f * scale, 27.0f * scale, 0xffeadffc);
     const float active_x = toggle_x + (dark_theme ? 52.0f : 4.0f) * scale;
     rounded_rectangle(active_x, 11.0f * scale, 44.0f * scale, 44.0f * scale, 22.0f * scale, 0xffd9c1ff);
     const float sun_x = toggle_x + 26.0f * scale;
     const float sun_y = 33.0f * scale;
-    rounded_rectangle(sun_x - 4.0f * scale, sun_y - 4.0f * scale, 8.0f * scale, 8.0f * scale, 4.0f * scale, 0xff17151b);
-    for (int ray = 0; ray < 8; ++ray) {
-        const float angle = (float)ray * 0.785398163f;
-        const float cx = sun_x + cosf(angle) * 9.0f * scale;
-        const float cy = sun_y + sinf(angle) * 9.0f * scale;
-        rounded_rectangle(cx - scale, cy - scale, 2.0f * scale, 2.0f * scale, scale, 0xff17151b);
-    }
+    draw_sdf_icon(sun_x, sun_y, 28.0f * scale, CGUI_ICON_SUN, 0xff17151b);
     const float moon_x = toggle_x + 74.0f * scale;
     const float moon_y = 33.0f * scale;
-    const uint32_t moon_cutout = dark_theme ? 0xffd9c1ffu : 0xffeadffc;
-    rounded_rectangle(moon_x - 7.0f * scale, moon_y - 7.0f * scale, 14.0f * scale, 14.0f * scale,
-                      7.0f * scale, 0xff92909au);
-    rounded_rectangle(moon_x - 1.0f * scale, moon_y - 9.0f * scale, 14.0f * scale, 14.0f * scale,
-                      7.0f * scale, moon_cutout);
+    draw_sdf_icon(moon_x, moon_y, 28.0f * scale, CGUI_ICON_MOON, 0xff51465fu);
 }
 
 static void draw_bottom_navigation(float scale, float width, float height) {
@@ -1079,7 +1128,7 @@ static void draw_bottom_navigation(float scale, float width, float height) {
         if (item == ui_tab)
             rounded_rectangle(center - 42.0f * scale, top + 5.0f * scale, 84.0f * scale, 30.0f * scale,
                               15.0f * scale, 0xffe8def8);
-        const char *icon = item == 0 ? "C+" : (item == 1 ? "···" : "i");
+        const char *icon = item == 0 ? "•" : (item == 1 ? "···" : "i");
         const char *label = item == 0 ? "Каталог" : (item == 1 ? "Журнал" : "О проекте");
         draw_centered_text(icon, center, top + 25.0f * scale, 13.0f * scale, 44.0f * scale, ink);
         draw_centered_text(label, center, top + 50.0f * scale, 10.0f * scale, item_width - 4.0f * scale, ink);
@@ -1088,11 +1137,11 @@ static void draw_bottom_navigation(float scale, float width, float height) {
 
 static void draw_fab(float scale, float width, float height) {
     const float nav_top = height - 64.0f * scale;
-    const float size = 54.0f * scale;
+    const float size = 56.0f * scale;
     const float x = width - 20.0f * scale - size;
-    const float y = nav_top - 66.0f * scale;
-    rounded_rectangle(x, y, size, size, 18.0f * scale, 0xffeaddff);
-    draw_centered_text(">", x + size * 0.5f, y + 35.0f * scale, 17.0f * scale, size, 0xff21005d);
+    const float y = nav_top - 68.0f * scale;
+    rounded_rectangle(x, y, size, size, 16.0f * scale, 0xffeaddff);
+    draw_sdf_icon(x + size * 0.5f, y + size * 0.5f, 24.0f * scale, CGUI_ICON_CHEVRON_RIGHT, 0xff21005d);
 }
 
 static void draw_filter_chips(float x, float y, float scale, float max_width) {
@@ -1102,11 +1151,15 @@ static void draw_filter_chips(float x, float y, float scale, float max_width) {
     for (int i = 0; i < 3; ++i) {
         const float chip_width = widths[i] * scale;
         if (cursor + chip_width > x + max_width) break;
-        const uint32_t fill = i == ui_filter ? 0xffe8def8u : 0xfffef7ffu;
-        rounded_rectangle(cursor, y, chip_width, 30.0f * scale, 15.0f * scale, 0xff79747eu);
-        rounded_rectangle(cursor + scale, y + scale, chip_width - 2.0f * scale, 28.0f * scale,
-                          14.0f * scale, fill);
-        draw_centered_text(labels[i], cursor + chip_width * 0.5f, y + 20.0f * scale,
+        const float chip_height = 40.0f * scale;
+        if (i == ui_filter) {
+            rounded_rectangle(cursor, y, chip_width, chip_height, 20.0f * scale, 0xffe8def8u);
+        } else {
+            rounded_rectangle(cursor, y, chip_width, chip_height, 20.0f * scale, 0xff79747eu);
+            rounded_rectangle(cursor + scale, y + scale, chip_width - 2.0f * scale, chip_height - 2.0f * scale,
+                              19.0f * scale, 0xfffef7ffu);
+        }
+        draw_centered_text(labels[i], cursor + chip_width * 0.5f, y + 25.0f * scale,
                            11.0f * scale, chip_width - 8.0f * scale,
                            i == ui_filter ? 0xff1d192bu : 0xff49454fu);
         cursor += (chip_width + 8.0f * scale);
@@ -1132,23 +1185,24 @@ static void draw_project_rows(const char *titles, float x, float y, float width,
         if (!project_matches_filter(line, description)) continue;
         const float row_y = y + (float)shown * row_step;
         if (description == NULL) {
-            rounded_rectangle(x, row_y, width, row_height, 18.0f * scale, 0xffe8def8);
+            rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffe8def8);
             const float label_size = 15.0f * scale;
             const float baseline = row_y + row_height * 0.5f + label_size * NATIVE_TEXT_SCALE * 0.308f;
             draw_centered_text(line, x + width * 0.5f, baseline, label_size, width - 28.0f * scale, 0xff1d192b);
         } else {
-            rounded_rectangle(x, row_y, width, row_height, 20.0f * scale, 0xffece6f0);
+            rounded_rectangle(x, row_y, width, row_height, 16.0f * scale, 0xffece6f0);
             rounded_rectangle(x + 10.0f * scale, row_y + (row_height - 40.0f * scale) * 0.5f,
                               40.0f * scale, 40.0f * scale, 14.0f * scale, 0xffeaddff);
-            draw_centered_text("C+", x + 30.0f * scale,
+            draw_centered_text("", x + 30.0f * scale,
                                row_y + row_height * 0.5f + 5.0f * scale, 17.0f * scale,
                                36.0f * scale, 0xff6750a4);
             text_line(line, x + 62.0f * scale, row_y + 10.0f * scale,
                       15.0f * scale, width - 106.0f * scale, 0xff1d1b20);
             text_line(description, x + 62.0f * scale, row_y + 35.0f * scale, 10.0f * scale,
                       width - 108.0f * scale, 0xff625b71);
-            text_line(">", x + width - 28.0f * scale, row_y + (row_height - 22.0f * scale) * 0.5f,
-                      20.0f * scale, 20.0f * scale, 0xff6750a4);
+            draw_sdf_icon(x + width - 20.0f * scale,
+                          row_y + row_height * 0.5f, 20.0f * scale,
+                          CGUI_ICON_CHEVRON_RIGHT, 0xff6750a4);
         }
         if (shown < 12) visible_entry_indices[shown] = source_index;
         ++shown;
@@ -1165,7 +1219,7 @@ static float draw_output_card(const char *output, float x, float y, float width,
     float height = 2.0f * inset + (float)lines * text_size * NATIVE_TEXT_SCALE * 1.42f;
     if (height < 76.0f * scale) height = 76.0f * scale;
     if (height > max_height) height = max_height;
-    rounded_rectangle(x, y, width, height, 18.0f * scale, 0xffece6f0);
+    rounded_rectangle(x, y, width, height, 16.0f * scale, 0xffece6f0);
     if (output != NULL && *output != 0)
         text_line(output, x + inset, y + inset, text_size, text_width, 0xff1d1b20);
     return height;
@@ -1202,7 +1256,7 @@ static void gradient_round_rect(float x, float y, float width, float height, flo
 
 static void draw_mod_action(const char *label, float x, float y, float width, float height,
                             float scale, int primary) {
-    const float radius = height * 0.34f;
+    const float radius = 16.0f * scale;
     if (primary) {
         gradient_round_rect(x, y, width, height, radius, 0xffa93bd0u, 0xffdf69b8u);
         const float size = 16.0f * scale;
@@ -1221,7 +1275,7 @@ static void draw_mod_action(const char *label, float x, float y, float width, fl
 static void render_cplus_portrait(const char *titles, const char *output, float scale) {
     const float width = (float)screen_width;
     const float height = (float)screen_height;
-    const float pad = 18.0f * scale;
+    const float pad = 16.0f * scale;
     const float scroll = ui_scroll_y * scale;
     const float nav_top = height - 64.0f * scale;
     draw_brand_bar(scale, width);
@@ -1231,7 +1285,7 @@ static void render_cplus_portrait(const char *titles, const char *output, float 
               (ui_tab == 1 ? "Журнал выполнения" : "О приложении"),
               pad, 78.0f * scale - scroll, 23.0f * scale, width - pad * 2.0f, 0xff1d1b20u);
     if (ui_tab == 0) {
-        float rows_y = (ui_controls_mode ? 142.0f : 164.0f) * scale - scroll;
+        float rows_y = (ui_controls_mode ? 142.0f : 174.0f) * scale - scroll;
         if (!ui_controls_mode) {
             draw_filter_chips(pad, 126.0f * scale - scroll, scale, width - pad * 2.0f);
         }
@@ -1270,7 +1324,7 @@ static void render_landscape(const char *titles, const char *output, float scale
     const float width = (float)screen_width;
     const float height = (float)screen_height;
     const float logical_height = height / scale;
-    const float pad = 22.0f * scale;
+    const float pad = 16.0f * scale;
     const float nav_top = height - 64.0f * scale;
     const float left_width = width * 0.47f;
     const float right_x = width * 0.51f;
@@ -1282,7 +1336,7 @@ static void render_landscape(const char *titles, const char *output, float scale
     text_line(left_title, pad, 80.0f * scale, 22.0f * scale, left_width - pad * 2.0f, 0xff1d1b20);
 
     if (ui_tab == 0 && !ui_controls_mode) draw_filter_chips(pad, 126.0f * scale, scale, left_width - pad * 2.0f);
-    const float logical_row_y = ui_controls_mode ? 142.0f : 164.0f;
+    const float logical_row_y = ui_controls_mode ? 142.0f : 174.0f;
     const float row_y = logical_row_y * scale;
     const float row_step = 68.0f * scale;
     const float row_height = 60.0f * scale;
@@ -1296,29 +1350,29 @@ static void render_landscape(const char *titles, const char *output, float scale
         draw_project_rows(titles, pad, row_y, left_width - pad * 2.0f, scale, limit, row_step, row_height);
     } else {
         visible_item_count = 0;
-        rounded_rectangle(pad, row_y, left_width - pad * 2.0f, 82.0f * scale, 18.0f * scale,
+        rounded_rectangle(pad, row_y, left_width - pad * 2.0f, 82.0f * scale, 16.0f * scale,
                           ui_tab == 1 ? 0xffe8def8 : 0xffeaddff);
-        text_line(ui_tab == 1 ? "Журнал C+" : "CpH26NY", pad + 16.0f * scale, row_y + 16.0f * scale,
+        text_line(ui_tab == 1 ? "Журнал" : "Змейка", pad + 16.0f * scale, row_y + 16.0f * scale,
                   17.0f * scale, left_width - pad * 2.0f - 32.0f * scale, 0xff21005d);
         text_line(ui_tab == 1 ? "Текущий результат программы" : "Нативный Material 3 UI",
                   pad + 16.0f * scale, row_y + 47.0f * scale, 11.0f * scale,
                   left_width - pad * 2.0f - 32.0f * scale, 0xff49454f);
         if (ui_tab == 2) {
-            text_line("C+ проекты запускаются через общий runtime.", pad, row_y + 105.0f * scale,
+            text_line("Проекты запускаются через общий runtime.", pad, row_y + 105.0f * scale,
                       12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
             text_line("Каталог управляется файлом main.cp.", pad, row_y + 132.0f * scale,
                       12.0f * scale, left_width - pad * 2.0f, 0xff49454f);
         }
     }
 
-    const char *right_title = ui_tab == 0 ? "ВЫВОД C+" : (ui_tab == 1 ? "ПОСЛЕДНИЙ ВЫВОД" : "О ПРИЛОЖЕНИИ");
+    const char *right_title = ui_tab == 0 ? "ВЫВОД" : (ui_tab == 1 ? "ПОСЛЕДНИЙ ВЫВОД" : "О ПРИЛОЖЕНИИ");
     text_line(right_title, right_x, 80.0f * scale, 12.0f * scale, right_width, 0xff625b71);
     const float hero_y = 104.0f * scale;
     const float hero_height = ui_tab == 0 && !ui_controls_mode ? 80.0f * scale : 60.0f * scale;
-    rounded_rectangle(right_x, hero_y, right_width, hero_height, 18.0f * scale,
+    rounded_rectangle(right_x, hero_y, right_width, hero_height, 16.0f * scale,
                       ui_tab == 2 ? 0xffeaddff : 0xffe8def8);
-    const char *hero_title = ui_tab == 2 ? "C+ Playground" : (ui_controls_mode ? "Программа запущена" : "Привет! Выбирай проект");
-    const char *hero_subtitle = ui_tab == 2 ? "Android · C+ · native UI" :
+    const char *hero_title = ui_tab == 2 ? "Playground" : (ui_controls_mode ? "Программа запущена" : "Привет! Выбирай проект");
+    const char *hero_subtitle = ui_tab == 2 ? "Android · OpenGL ES" :
                                 (ui_controls_mode ? "Доступны действия из исходного кода" : "Интерфейс Material 3 · работает офлайн");
     text_line(hero_title, right_x + 17.0f * scale, hero_y + 14.0f * scale, 17.0f * scale,
               right_width - 34.0f * scale, 0xff21005d);
@@ -1334,8 +1388,8 @@ static void render_landscape(const char *titles, const char *output, float scale
         float remaining = nav_top - output_y - 12.0f * scale;
         if (remaining > 0.0f) (void)draw_output_card(visible_output, right_x, output_y, right_width, scale, remaining);
     } else {
-        rounded_rectangle(right_x, output_y, right_width, 74.0f * scale, 18.0f * scale, 0xfff3edf7);
-        draw_centered_text("NATIVE · C+ RUNTIME", right_x + right_width * 0.5f,
+        rounded_rectangle(right_x, output_y, right_width, 74.0f * scale, 16.0f * scale, 0xfff3edf7);
+        draw_centered_text("NATIVE RUNTIME", right_x + right_width * 0.5f,
                            output_y + 42.0f * scale, 13.0f * scale, right_width - 24.0f * scale, 0xff6750a4);
     }
 
@@ -1347,20 +1401,20 @@ static void render_landscape(const char *titles, const char *output, float scale
 static void render_portrait(const char *titles, const char *output, float scale) {
     const float width = (float)screen_width;
     const float height = (float)screen_height;
-    const float pad = 18.0f * scale;
+    const float pad = 16.0f * scale;
     const float nav_top = height - 64.0f * scale;
     draw_brand_bar(scale, width);
     text_line(ui_tab == 0 ? (ui_controls_mode ? "Действия программы" : "Каталог проектов") :
-              (ui_tab == 1 ? "Журнал C+" : "О проекте"), pad, 78.0f * scale, 23.0f * scale,
+              (ui_tab == 1 ? "Журнал" : "О проекте"), pad, 78.0f * scale, 23.0f * scale,
               width - pad * 2.0f, 0xff1d1b20);
     text_line(ui_tab == 0 ? "Проекты из корневого main.cp" :
-              (ui_tab == 1 ? "Последний запуск и вывод" : "C+ Playground · Android"),
+              (ui_tab == 1 ? "Последний запуск и вывод" : "Android · Playground"),
               pad, 110.0f * scale, 12.0f * scale, width - pad * 2.0f, 0xff49454f);
 
     float content_y = 136.0f * scale;
     if (ui_tab == 0) {
-        rounded_rectangle(pad, content_y, width - 2.0f * pad, 78.0f * scale, 18.0f * scale, 0xffeaddff);
-        text_line("C+ Playground", pad + 16.0f * scale, content_y + 14.0f * scale,
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 78.0f * scale, 16.0f * scale, 0xffeaddff);
+        text_line("Playground", pad + 16.0f * scale, content_y + 14.0f * scale,
                   18.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff21005d);
         text_line("Material 3 · нативный интерфейс", pad + 16.0f * scale, content_y + 45.0f * scale,
                   11.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
@@ -1370,7 +1424,7 @@ static void render_portrait(const char *titles, const char *output, float scale)
         content_y += 18.0f * scale;
         if (!ui_controls_mode) {
             draw_filter_chips(pad, content_y, scale, width - 2.0f * pad);
-            content_y += 38.0f * scale;
+            content_y += 48.0f * scale;
         }
         const float row_y = content_y;
         const float row_step = 66.0f * scale;
@@ -1384,26 +1438,26 @@ static void render_portrait(const char *titles, const char *output, float scale)
         content_y = row_y + (float)limit * row_step + 5.0f * scale;
     } else {
         visible_item_count = 0;
-        rounded_rectangle(pad, content_y, width - 2.0f * pad, 82.0f * scale, 18.0f * scale,
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 82.0f * scale, 16.0f * scale,
                           ui_tab == 1 ? 0xffe8def8 : 0xffeaddff);
         text_line(ui_tab == 1 ? "Журнал выполнения" : "О приложении",
                   pad + 16.0f * scale, content_y + 16.0f * scale, 17.0f * scale,
                   width - 2.0f * pad - 32.0f * scale, 0xff21005d);
-        text_line(ui_tab == 1 ? "Последний результат C+" : "C+ · Android · Material 3",
+        text_line(ui_tab == 1 ? "Последний результат" : "Android · Material 3",
                   pad + 16.0f * scale, content_y + 47.0f * scale, 11.0f * scale,
                   width - 2.0f * pad - 32.0f * scale, 0xff49454f);
         content_y += 98.0f * scale;
     }
 
     if (ui_tab != 2) {
-        text_line(ui_tab == 0 ? "ВЫВОД C+" : "ПОСЛЕДНИЙ ВЫВОД", pad, content_y,
+        text_line(ui_tab == 0 ? "ВЫВОД" : "ПОСЛЕДНИЙ ВЫВОД", pad, content_y,
                   10.0f * scale, width - 2.0f * pad, 0xff625b71);
         content_y += 18.0f * scale;
         const char *visible_output = output != NULL && *output != 0 ? output : "Выбери проект, чтобы увидеть результат.";
         const float remaining = nav_top - content_y - 10.0f * scale;
         if (remaining > 0.0f) (void)draw_output_card(visible_output, pad, content_y, width - 2.0f * pad, scale, remaining);
     } else {
-        rounded_rectangle(pad, content_y, width - 2.0f * pad, 76.0f * scale, 18.0f * scale, 0xfff3edf7);
+        rounded_rectangle(pad, content_y, width - 2.0f * pad, 76.0f * scale, 16.0f * scale, 0xfff3edf7);
         text_line("Проекты загружаются из main.cp.", pad + 16.0f * scale,
                   content_y + 19.0f * scale, 12.0f * scale, width - 2.0f * pad - 32.0f * scale, 0xff49454f);
         text_line("Все экраны нарисованы в C / GLES.", pad + 16.0f * scale,
@@ -1427,31 +1481,25 @@ void cgui_gl_render(int width, int height) {
                  ((background >> 8) & 255u) / 255.0f,
                  (background & 255u) / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    const float scale = display_density > 0.0f ? display_density : 1.0f;
     if (snake_mode) {
-        const float horizontal_scale = (float)width / 400.0f;
-        const float vertical_scale = (float)height / 780.0f;
-        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-        render_snake((float)width, (float)height, scale > 0.0f ? scale : 1.0f);
+        render_snake((float)width, (float)height, scale);
+        pthread_mutex_unlock(&state_mutex);
+        return;
+    }
+    if (new_year_enabled && (new_year_draw_tree || new_year_draw_snow)) {
+        render_new_year_scene((float)width, (float)height, scale);
         pthread_mutex_unlock(&state_mutex);
         return;
     }
     const char *titles = menu_titles != NULL ? menu_titles : "";
     const char *output = program_output != NULL ? program_output : "";
     if (width > height * 1.1f) {
-        const float horizontal_scale = (float)width / 820.0f;
-        const float vertical_scale = (float)height / 400.0f;
-        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-        render_landscape(titles, output, scale > 0.0f ? scale : 1.0f);
+        render_landscape(titles, output, scale);
     } else if (ui_tab >= 0 && ui_tab <= 2) {
-        const float sx = (float)width / 400.0f;
-        const float sy = (float)height / 820.0f;
-        const float scale = sx < sy ? sx : sy;
-        render_cplus_portrait(titles, output, scale > 0.0f ? scale : 1.0f);
+        render_cplus_portrait(titles, output, scale);
     } else {
-        const float horizontal_scale = (float)width / 400.0f;
-        const float vertical_scale = (float)height / 820.0f;
-        const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-        render_portrait(titles, output, scale > 0.0f ? scale : 1.0f);
+        render_portrait(titles, output, scale);
     }
     pthread_mutex_unlock(&state_mutex);
 }
@@ -1465,10 +1513,7 @@ Java_dev_cplus_playground_GlBridge_nativeRender(JNIEnv *env, jclass type, jint w
 int cgui_gl_touch(float x, float y, int width, int height) {
     if (width <= 0 || height <= 0) return -1;
     const int landscape = width > height * 1.1f;
-    const float horizontal_scale = landscape ? (float)width / 820.0f : (float)width / 400.0f;
-    const float vertical_scale = landscape ? (float)height / 400.0f : (float)height / 820.0f;
-    const float scale = horizontal_scale < vertical_scale ? horizontal_scale : vertical_scale;
-    if (scale <= 0.0f) return -1;
+    const float scale = display_density > 0.0f ? display_density : 1.0f;
     pthread_mutex_lock(&state_mutex);
     const int tab = ui_tab;
     const int controls = ui_controls_mode;
@@ -1491,7 +1536,7 @@ int cgui_gl_touch(float x, float y, int width, int height) {
         if (tab != 0) return screen_y >= logical_height - 190.0f ? 100 : -1;
         if (!controls) {
             const float chip_widths[] = {52.0f, 64.0f, 74.0f};
-            if (ly >= 126.0f && ly <= 156.0f && lx >= page_x) {
+            if (ly >= 126.0f && ly <= 166.0f && lx >= page_x) {
                 float cursor = page_x;
                 for (int item = 0; item < 3; ++item) {
                     const float next = cursor + chip_widths[item];
@@ -1500,7 +1545,7 @@ int cgui_gl_touch(float x, float y, int width, int height) {
                 }
             }
         }
-        const float rows_y = controls ? 142.0f : 164.0f;
+        const float rows_y = controls ? 142.0f : 174.0f;
         const float row_step = 68.0f;
         const float row_height = 60.0f;
         if (ly >= rows_y && ly < rows_y + (float)count * row_step) {
@@ -1527,14 +1572,14 @@ int cgui_gl_touch(float x, float y, int width, int height) {
     if (!landscape && y <= 48.0f * scale && x >= (float)width - 110.0f * scale &&
         x <= (float)width - 60.0f * scale) return 102;
     if (tab == 0 && !controls && filter == 0 && count > 0 && x >= (float)width - 82.0f * scale &&
-        y >= nav_top - 66.0f * scale) return 200;
+        y >= nav_top - 68.0f * scale) return 200;
     if (tab != 0 || x > (landscape ? (float)width * 0.49f : (float)width)) return -1;
 
     if (!controls) {
         const float chip_y = (landscape ? 126.0f : 250.0f) * scale;
         const float chip_x = (landscape ? 22.0f : 18.0f) * scale;
         const float chip_widths[] = {52.0f, 64.0f, 74.0f};
-        if (y >= chip_y && y <= chip_y + 30.0f * scale) {
+        if (y >= chip_y && y <= chip_y + 40.0f * scale) {
             float cursor = chip_x;
             for (int item = 0; item < 3; ++item) {
                 const float next = cursor + chip_widths[item] * scale;
@@ -1544,8 +1589,8 @@ int cgui_gl_touch(float x, float y, int width, int height) {
         }
     }
 
-    const float row_top = landscape ? (controls ? 142.0f : 164.0f) * scale
-                                    : (controls ? 250.0f : 288.0f) * scale;
+    const float row_top = landscape ? (controls ? 142.0f : 174.0f) * scale
+                                    : (controls ? 250.0f : 298.0f) * scale;
     const float row_step = (landscape ? 68.0f : 66.0f) * scale;
     const float row_height = (landscape ? 60.0f : 58.0f) * scale;
     if (y < row_top || row_step <= 0.0f) return -1;

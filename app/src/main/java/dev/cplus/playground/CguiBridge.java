@@ -34,7 +34,7 @@ final class CguiBridge {
     }
 
     private static void requireNativeRuntime() {
-        if (nativeLoadError != null) throw new IllegalStateException("Не загрузился C+ runtime: " + nativeLoadError);
+        if (nativeLoadError != null) throw new IllegalStateException("Не загрузился runtime: " + nativeLoadError);
     }
 
     static final class GameEntry {
@@ -67,6 +67,12 @@ final class CguiBridge {
         AudioCommand(String kind, String path) { this.kind = kind; this.path = path; }
     }
 
+    static final class NewYearScene {
+        int treeX, treeY, treeWidth = 220, treeHeight = 340, treeTiers = 4;
+        int lightCount, snowCount, snowSpeed = 1;
+        boolean branchSnow, star = true, blinkLights, drawTree, drawSnow;
+    }
+
     static final class ProgramResult {
         final String text;
         final List<String> labels;
@@ -74,8 +80,12 @@ final class CguiBridge {
         final List<ImageCommand> images;
         final List<AudioCommand> audio;
         final boolean launchSnake;
+        final NewYearScene newYearScene;
         ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio, boolean launchSnake) {
-            this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.audio = audio; this.launchSnake = launchSnake;
+            this(text, labels, buttons, images, audio, launchSnake, null);
+        }
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio, boolean launchSnake, NewYearScene newYearScene) {
+            this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.audio = audio; this.launchSnake = launchSnake; this.newYearScene = newYearScene;
         }
     }
 
@@ -86,7 +96,7 @@ final class CguiBridge {
             output = nativeListGamesUtf8(mainSource.getBytes(StandardCharsets.UTF_8));
         } catch (LinkageError error) {
             nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
-            throw new IllegalStateException("Не удалось вызвать C+ runtime: " + nativeLoadError, error);
+            throw new IllegalStateException("Не удалось вызвать runtime: " + nativeLoadError, error);
         }
         if (output == null) throw new IllegalStateException("Не удалось прочитать меню main.cp.");
         String encoded = new String(output, StandardCharsets.UTF_8);
@@ -120,11 +130,11 @@ final class CguiBridge {
             requireNativeRuntime();
             byte[] event = eventId == null ? null : eventId.getBytes(StandardCharsets.UTF_8);
             byte[] output = nativeRunUtf8(source.getBytes(StandardCharsets.UTF_8), event);
-            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с C+ runtime.", new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
+            if (output == null) return new ProgramResult("Ошибка: не удалось связаться с runtime.", new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
             return parseProgramResult(new String(output, StandardCharsets.UTF_8));
         } catch (LinkageError | IllegalStateException error) {
             nativeLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
-            return new ProgramResult("Ошибка загрузки C+ runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
+            return new ProgramResult("Ошибка загрузки runtime: " + nativeLoadError, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
         }
     }
 
@@ -134,6 +144,8 @@ final class CguiBridge {
         List<ImageCommand> images = new ArrayList<>();
         List<AudioCommand> audio = new ArrayList<>();
         boolean launchSnake = false;
+        NewYearScene newYearScene = new NewYearScene();
+        boolean hasNewYearScene = false;
         StringBuilder text = new StringBuilder();
         for (String line : raw.split("\\n", -1)) {
             if (line.startsWith(UI_SEPARATOR + "LABEL\t")) {
@@ -155,13 +167,47 @@ final class CguiBridge {
                 audio.add(new AudioCommand(music ? "MUSIC" : "SOUND", path));
             } else if (line.equals(UI_SEPARATOR + "STOP_MUSIC")) {
                 audio.add(new AudioCommand("STOP_MUSIC", null));
+            } else if (line.startsWith(UI_SEPARATOR + "TREE_POS\t")) {
+                int[] values = parseSceneInts(line, "TREE_POS", 2);
+                newYearScene.treeX = values[0]; newYearScene.treeY = values[1]; hasNewYearScene = true;
+            } else if (line.startsWith(UI_SEPARATOR + "TREE_SIZE\t")) {
+                int[] values = parseSceneInts(line, "TREE_SIZE", 2);
+                newYearScene.treeWidth = values[0]; newYearScene.treeHeight = values[1]; hasNewYearScene = true;
+            } else if (line.startsWith(UI_SEPARATOR + "TREE_TIERS\t")) {
+                newYearScene.treeTiers = parseSceneInts(line, "TREE_TIERS", 1)[0]; hasNewYearScene = true;
+            } else if (line.startsWith(UI_SEPARATOR + "TREE_STYLE\t")) {
+                String[] values = sceneFields(line, "TREE_STYLE", 2);
+                newYearScene.branchSnow = Boolean.parseBoolean(values[0]); newYearScene.star = Boolean.parseBoolean(values[1]); hasNewYearScene = true;
+            } else if (line.startsWith(UI_SEPARATOR + "TREE_LIGHTS\t")) {
+                String[] values = sceneFields(line, "TREE_LIGHTS", 2);
+                newYearScene.lightCount = Integer.parseInt(values[0]); newYearScene.blinkLights = "blink".equals(values[1]); hasNewYearScene = true;
+            } else if (line.equals(UI_SEPARATOR + "TREE_DRAW")) {
+                newYearScene.drawTree = true; hasNewYearScene = true;
+            } else if (line.startsWith(UI_SEPARATOR + "SNOW_CONFIG\t")) {
+                int[] values = parseSceneInts(line, "SNOW_CONFIG", 2);
+                newYearScene.snowCount = values[0]; newYearScene.snowSpeed = values[1]; hasNewYearScene = true;
+            } else if (line.equals(UI_SEPARATOR + "SNOW_DRAW")) {
+                newYearScene.drawSnow = true; hasNewYearScene = true;
             } else if (line.equals(UI_SEPARATOR + "SNAKE")) {
                 launchSnake = true;
             } else if (!line.isEmpty()) {
                 text.append(line).append('\n');
             }
         }
-        return new ProgramResult(text.toString(), labels, buttons, images, audio, launchSnake);
+        return new ProgramResult(text.toString(), labels, buttons, images, audio, launchSnake, hasNewYearScene ? newYearScene : null);
+    }
+
+    private static String[] sceneFields(String line, String command, int count) {
+        String[] fields = line.substring(UI_SEPARATOR.length() + command.length() + 1).split("\\t", -1);
+        if (fields.length != count) throw new IllegalArgumentException("Повреждена команда " + command + " новогодней сцены.");
+        return fields;
+    }
+
+    private static int[] parseSceneInts(String line, String command, int count) {
+        String[] fields = sceneFields(line, command, count);
+        int[] values = new int[count];
+        for (int i = 0; i < count; i++) values[i] = Integer.parseInt(fields[i]);
+        return values;
     }
 
     private static boolean isSafeAssetPath(String path) {

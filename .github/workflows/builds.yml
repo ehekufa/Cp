@@ -74,12 +74,18 @@ jobs:
           cmake --build build/test --parallel
           ctest --test-dir build/test --output-on-failure
 
-      - name: Smoke-test interpreter control flow
+      - name: Smoke-test interpreter control flow and new-year renderer API
         shell: bash
         run: |
           loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"
           printf '%s\n' "$loop_log"
           grep -q 'Старт!' <<< "$loop_log"
+          new_year_log="$(cargo run ${{ matrix.target_args }} -- run test/new_year_demo.cp 2>&1)"
+          printf '%s\n' "$new_year_log"
+          grep -q 'TREE_POS' <<< "$new_year_log"
+          grep -q 'TREE_DRAW' <<< "$new_year_log"
+          grep -q 'SNOW_CONFIG' <<< "$new_year_log"
+          grep -q 'SNOW_DRAW' <<< "$new_year_log"
           ffi_log="$(cargo run ${{ matrix.target_args }} -- run examples/ffi_strlen.cp 2>&1)"
           printf '%s\n' "$ffi_log"
           grep -q '^6$' <<< "$ffi_log"

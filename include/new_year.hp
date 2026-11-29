@@ -1,0 +1,12 @@
+// Новогодняя OpenGL ES-библиотека C+.
+let __new_year_library = 1;
+// Функции ниже — встроенный пошаговый API: задайте параметры отдельными вызовами,
+// затем вызовите tree_draw() и/или snow_draw(). Все координаты и размеры — dp.
+// tree_set_pos(x, y);                     // координаты верхнего левого угла
+// tree_set_size(width, height);            // размеры ёлки
+// tree_set_tiers(count);                   // число ярусов: 1..12 (обычно 3..5)
+// tree_set_style(snow, has_star);          // два bool-параметра
+// tree_set_lights(count, "static|blink");  // количество огоньков и режим
+// tree_draw();
+// snow_config(count, speed);               // снежинок: 0..5000, скорость: 1..1000 dp/s
+// snow_draw();

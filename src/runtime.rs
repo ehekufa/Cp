@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use super::{compile, FfiFunction, FfiParam};
 
 #[derive(Clone, Debug)]
-enum RuntimeValue { Int(i64), Bool(bool), Str(String) }
+enum RuntimeValue { Int(i64), Bool(bool), Str(String), IntArray(Vec<i64>) }
 
 #[derive(Default)]
 struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, media: Vec<String> }
@@ -153,6 +153,16 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
     for token in postfix.split_whitespace() {
         if let Some(value) = token.strip_prefix('N') {
             stack.push(RuntimeValue::Int(value.parse().map_err(|_| format!("неверное целое в IR: {value}"))?));
+        } else if let Some(value) = token.strip_prefix('A') {
+            let count: usize = value.parse().map_err(|_| format!("неверный размер массива в IR: {value}"))?;
+            if count > 4096 || stack.len() < count { return Err("недопустимый размер массива в IR".into()); }
+            let start = stack.len() - count;
+            let values = stack.drain(start..).map(|item| match item { RuntimeValue::Int(value) => Ok(value), _ => Err("массив C+ содержит только целые числа".to_owned()) }).collect::<Result<Vec<_>, _>>()?;
+            stack.push(RuntimeValue::IntArray(values));
+        } else if let Some(name) = token.strip_prefix("IX") {
+            let index = match stack.pop() { Some(RuntimeValue::Int(value)) if value >= 0 => value as usize, _ => return Err("индекс массива должен быть неотрицательным целым".into()) };
+            let array = match variables.get(name) { Some(RuntimeValue::IntArray(values)) => values, _ => return Err(format!("{name} не является массивом чисел")) };
+            stack.push(RuntimeValue::Int(*array.get(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?));
         } else if token == "Btrue" {
             stack.push(RuntimeValue::Bool(true));
         } else if token == "Bfalse" {
@@ -228,10 +238,32 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
     Ok(stack.pop().unwrap())
 }
 
+fn bind_variable(name: &str, value: RuntimeValue, variables: &mut HashMap<String, RuntimeValue>, scopes: &mut [HashMap<String, Option<RuntimeValue>>]) {
+    let scope = scopes.last_mut().expect("runtime always has a root scope");
+    if !scope.contains_key(name) { scope.insert(name.to_owned(), variables.get(name).cloned()); }
+    variables.insert(name.to_owned(), value);
+}
+
+fn leave_scope(variables: &mut HashMap<String, RuntimeValue>, scopes: &mut Vec<HashMap<String, Option<RuntimeValue>>>) -> Result<(), String> {
+    if scopes.len() <= 1 { return Err("SCOPE_END без соответствующего SCOPE_BEGIN".into()); }
+    for (name, previous) in scopes.pop().unwrap() {
+        if let Some(value) = previous { variables.insert(name, value); }
+        else { variables.remove(&name); }
+    }
+    Ok(())
+}
+
+fn eval_integer_expr(expr: &str, variables: &HashMap<String, RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<i64, String> {
+    match eval_postfix(expr, variables, ffi_functions, ui, clicked_id)? {
+        RuntimeValue::Int(value) => Ok(value),
+        _ => Err("ожидалось целое значение в API новогодней библиотеки".into()),
+    }
+}
+
 fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<String, String> {
     const STEP_LIMIT: usize = 10_000_000;
     let mut variables = HashMap::new();
-    let mut scopes: Vec<std::collections::HashSet<String>> = vec![std::collections::HashSet::new()];
+    let mut scopes: Vec<HashMap<String, Option<RuntimeValue>>> = vec![HashMap::new()];
     let mut labels = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
         let fields: Vec<&str> = line.split('\t').collect();
@@ -242,29 +274,51 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
     let mut output = String::new();
     let mut pc = 0usize;
     let mut steps = 0usize;
+    let mut call_frames: Vec<(usize, String)> = Vec::new();
     while pc < lines.len() {
         steps += 1;
         if steps > STEP_LIMIT { return Err("превышен лимит выполнения 10 миллионов инструкций".into()); }
         let fields: Vec<&str> = lines[pc].split('\t').collect();
         match fields.as_slice() {
             ["LET_I", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Int(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
+                value @ RuntimeValue::Int(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалось целое значение для {name}")),
             },
             ["LET_B", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Bool(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
+                value @ RuntimeValue::Bool(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалось логическое значение для {name}")),
             },
             ["LET_S", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
-                value @ RuntimeValue::Str(_) => { variables.insert((*name).to_owned(), value); scopes.last_mut().unwrap().insert((*name).to_owned()); }
+                value @ RuntimeValue::Str(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалась строка для {name}")),
             },
-            ["SET_I", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] => {
+            ["LET_A", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::IntArray(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+                _ => return Err(format!("ожидался целочисленный массив для {name}")),
+            },
+            ["SET_I", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] | ["SET_A", name, expr] => {
                 let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
                 let old = variables.get(*name).ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?;
-                let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)));
+                let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)) | (RuntimeValue::IntArray(_), RuntimeValue::IntArray(_)));
                 if !same_type { return Err(format!("несовпадение типов при присваивании {name}")); }
                 variables.insert((*name).to_owned(), value);
+            }
+            ["ARRAY_SET", name, index_expr, value_expr] => {
+                let index = match eval_postfix(index_expr, &variables, ffi_functions, ui, clicked_id)? {
+                    RuntimeValue::Int(value) if value >= 0 => value as usize,
+                    _ => return Err("индекс массива должен быть неотрицательным целым".into()),
+                };
+                let value = match eval_postfix(value_expr, &variables, ffi_functions, ui, clicked_id)? {
+                    RuntimeValue::Int(value) => value,
+                    _ => return Err("массив C+ содержит только целые числа".into()),
+                };
+                match variables.get_mut(*name) {
+                    Some(RuntimeValue::IntArray(values)) => {
+                        let slot = values.get_mut(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?;
+                        *slot = value;
+                    }
+                    _ => return Err(format!("{name} не является массивом чисел")),
+                }
             }
             ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
@@ -299,11 +353,53 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
             }
             ["UI_STOP_MUSIC"] => ui.add_media("STOP_MUSIC".to_owned())?,
             ["UI_SNAKE"] => ui.add_media("SNAKE".to_owned())?,
-            ["SCOPE_BEGIN"] => scopes.push(std::collections::HashSet::new()),
-            ["SCOPE_END"] => {
-                if scopes.len() <= 1 { return Err("SCOPE_END без соответствующего SCOPE_BEGIN".into()); }
-                for name in scopes.pop().unwrap() { variables.remove(&name); }
+            ["NEW_YEAR_POS", x_expr, y_expr] => {
+                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !(-100000..=100000).contains(&x) || !(-100000..=100000).contains(&y) { return Err("координаты ёлки ограничены ±100000 dp".into()); }
+                ui.add_media(format!("TREE_POS\t{x}\t{y}"))?;
             }
+            ["NEW_YEAR_SIZE", width_expr, height_expr] => {
+                let width = eval_integer_expr(width_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !(1..=100000).contains(&width) || !(1..=100000).contains(&height) { return Err("размер ёлки должен быть в диапазоне 1..100000 dp".into()); }
+                ui.add_media(format!("TREE_SIZE\t{width}\t{height}"))?;
+            }
+            ["NEW_YEAR_TIERS", count_expr] => {
+                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !(1..=12).contains(&count) { return Err("число ярусов ёлки должно быть в диапазоне 1..12".into()); }
+                ui.add_media(format!("TREE_TIERS\t{count}"))?;
+            }
+            ["NEW_YEAR_STYLE", snow_expr, star_expr] => {
+                let snow = match eval_postfix(snow_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: snow должен быть bool".into()) };
+                let star = match eval_postfix(star_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Bool(value) => value, _ => return Err("tree_set_style: has_star должен быть bool".into()) };
+                ui.add_media(format!("TREE_STYLE\t{}\t{}", snow, star))?;
+            }
+            ["NEW_YEAR_LIGHTS", count_expr, mode_expr] => {
+                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !(0..=512).contains(&count) { return Err("количество огоньков должно быть в диапазоне 0..512".into()); }
+                let mode = match eval_postfix(mode_expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::Str(value) if value == "static" || value == "blink" => value, _ => return Err("режим огоньков должен быть static или blink".into()) };
+                ui.add_media(format!("TREE_LIGHTS\t{count}\t{mode}"))?;
+            }
+            ["NEW_YEAR_TREE_DRAW"] => ui.add_media("TREE_DRAW".to_owned())?,
+            ["NEW_YEAR_SNOW_CONFIG", count_expr, speed_expr] => {
+                let count = eval_integer_expr(count_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let speed = eval_integer_expr(speed_expr, &variables, ffi_functions, ui, clicked_id)?;
+                if !(0..=5000).contains(&count) || !(1..=1000).contains(&speed) { return Err("snow_config: count должен быть 0..5000, speed — 1..1000".into()); }
+                ui.add_media(format!("SNOW_CONFIG\t{count}\t{speed}"))?;
+            }
+            ["NEW_YEAR_SNOW_DRAW"] => ui.add_media("SNOW_DRAW".to_owned())?,
+            ["SCOPE_BEGIN"] => scopes.push(HashMap::new()),
+            ["SCOPE_END"] => leave_scope(&mut variables, &mut scopes)?,
+            ["CALL_FRAME_BEGIN", return_label] => call_frames.push((scopes.len(), (*return_label).to_owned())),
+            ["FUNCTION_RETURN", return_label] => {
+                let (scope_depth, expected_label) = call_frames.last().ok_or_else(|| "FUNCTION_RETURN вне вызова функции".to_owned())?;
+                if expected_label.as_str() != *return_label { return Err("метка возврата функции не совпадает".into()); }
+                while scopes.len() > *scope_depth { leave_scope(&mut variables, &mut scopes)?; }
+                pc = *labels.get(*return_label).ok_or_else(|| format!("неизвестная метка возврата функции: {return_label}"))?;
+                continue;
+            }
+            ["CALL_FRAME_END"] => { call_frames.pop().ok_or_else(|| "CALL_FRAME_END без CALL_FRAME_BEGIN".to_owned())?; }
             ["JUMP", label] => {
                 pc = *labels.get(label).ok_or_else(|| format!("неизвестная метка в IR: {label}"))?;
                 continue;
@@ -324,6 +420,54 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
         pc += 1;
     }
     Ok(output)
+}
+
+fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<String>>, function_params: &HashMap<String, Vec<String>>, stack: &mut Vec<String>, next_inline_id: &mut usize) -> Result<Vec<String>, String> {
+    let mut expanded = Vec::new();
+    for line in lines {
+        if line.starts_with("CALL\t") {
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() < 2 { return Err("неверный CALL в IR".into()); }
+            let name = fields[1];
+            if stack.len() >= 64 { return Err("глубина вызовов функций превышает 64".into()); }
+            if stack.iter().any(|active| active == name) { return Err(format!("рекурсивный вызов функции пока не поддерживается: {name}")); }
+            let body = functions.get(name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
+            let params = function_params.get(name).ok_or_else(|| format!("нет сигнатуры функции: {name}"))?;
+            let args = &fields[2..];
+            if args.len() != params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
+            let inline_id = *next_inline_id;
+            *next_inline_id = (*next_inline_id).checked_add(1).ok_or_else(|| "слишком много вызовов функций".to_owned())?;
+            let return_label = format!("__inline_{inline_id}_return");
+            let mut label_map = HashMap::new();
+            for body_line in body {
+                let fields: Vec<&str> = body_line.split('\t').collect();
+                if fields.len() == 2 && fields[0] == "LABEL" {
+                    label_map.insert(fields[1].to_owned(), format!("__inline_{inline_id}_{}", fields[1]));
+                }
+            }
+            let renamed_body: Vec<String> = body.iter().map(|body_line| {
+                let fields: Vec<&str> = body_line.split('\t').collect();
+                match fields.as_slice() {
+                    ["LABEL", label] | ["JUMP", label] => format!("{}\t{}", fields[0], label_map.get(*label).map(String::as_str).unwrap_or(*label)),
+                    ["JUMP_IF_FALSE", expr, label] => format!("JUMP_IF_FALSE\t{expr}\t{}", label_map.get(*label).map(String::as_str).unwrap_or(*label)),
+                    ["RETURN"] => format!("FUNCTION_RETURN\t{return_label}"),
+                    _ => body_line.clone(),
+                }
+            }).collect();
+            stack.push(name.to_owned());
+            expanded.push(format!("CALL_FRAME_BEGIN\t{return_label}"));
+            expanded.push("SCOPE_BEGIN".to_owned());
+            for (param, arg) in params.iter().zip(args) { expanded.push(format!("LET_I\t{param}\t{arg}")); }
+            expanded.extend(expand_function_calls(&renamed_body, functions, function_params, stack, next_inline_id)?);
+            expanded.push("SCOPE_END".to_owned());
+            expanded.push(format!("LABEL\t{return_label}"));
+            expanded.push("CALL_FRAME_END".to_owned());
+            stack.pop();
+        } else {
+            expanded.push(line.clone());
+        }
+    }
+    Ok(expanded)
 }
 
 pub fn run_source(src: &str) -> Result<String, String> {
@@ -349,28 +493,69 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
             return Err(format!("повторное FFI имя в IR: {}", fields[1]));
         }
     }
-    let mut operations = Vec::new();
+    let mut functions: HashMap<String, Vec<String>> = HashMap::new();
+    let mut function_params: HashMap<String, Vec<String>> = HashMap::new();
+    let mut global_lines = Vec::new();
     let mut main_lines = Vec::new();
-    let mut active_task: Option<Vec<String>> = None;
+    let mut active_function: Option<(String, Vec<String>, Vec<String>)> = None;
+    let mut in_main = false;
     for line in ir.lines().skip(1) {
+        if line.starts_with("FUNC_BEGIN\t") {
+            if active_function.is_some() { return Err("вложенное объявление функции в IR".into()); }
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() != 3 || fields[0] != "FUNC_BEGIN" { return Err("поврежденное объявление FUNC_BEGIN в IR".into()); }
+            let name = fields[1].to_owned();
+            let params = if fields[2].is_empty() || fields[2] == "-" { Vec::new() } else { fields[2].split(',').map(str::to_owned).collect() };
+            active_function = Some((name, params, Vec::new()));
+        } else if let Some(name) = line.strip_prefix("FUNC_END\t") {
+            let (active_name, params, body) = active_function.take().ok_or_else(|| "FUNC_END без FUNC_BEGIN".to_owned())?;
+            if active_name != name || functions.insert(name.to_owned(), body).is_some() { return Err(format!("повторная или несогласованная функция в IR: {name}")); }
+            function_params.insert(name.to_owned(), params);
+        } else if line == "MAIN_BEGIN" {
+            if in_main { return Err("повторный MAIN_BEGIN в IR".into()); }
+            in_main = true;
+        } else if line == "MAIN_END" {
+            if !in_main { return Err("MAIN_END без MAIN_BEGIN в IR".into()); }
+            in_main = false;
+        } else if line.starts_with("FFI_DECL\t") {
+            // Declaration metadata was consumed above.
+        } else if !in_main && active_function.is_none() && line.starts_with("GLOBAL_") {
+            global_lines.push(line.to_owned());
+        } else if in_main {
+            main_lines.push(line.to_owned());
+        } else if let Some((_, _, body)) = active_function.as_mut() {
+            body.push(line.to_owned());
+        } else if line.starts_with("GAME\t") {
+            // `game(...)` declarations are menu metadata, not runtime code.
+        } else if !line.is_empty() {
+            return Err(format!("инструкция вне main или функции в IR: {line}"));
+        }
+    }
+    if active_function.is_some() || in_main { return Err("незакрытое объявление функции в IR".into()); }
+    let mut inline_counter = 0usize;
+    main_lines = expand_function_calls(&main_lines, &functions, &function_params, &mut Vec::new(), &mut inline_counter)?;
+    let mut executable_lines: Vec<String> = global_lines.into_iter().map(|line| line.replacen("GLOBAL_", "LET_", 1)).collect();
+    executable_lines.extend(main_lines);
+    let mut operations = Vec::new();
+    let mut active_task: Option<Vec<String>> = None;
+    let mut current_main = Vec::new();
+    for line in executable_lines {
         if line.starts_with("TASK_BEGIN\t") {
             if active_task.is_some() { return Err("вложенные задачи в IR не поддерживаются".into()); }
-            if !main_lines.is_empty() { operations.push(Operation::Main(std::mem::take(&mut main_lines))); }
+            if !current_main.is_empty() { operations.push(Operation::Main(std::mem::take(&mut current_main))); }
             active_task = Some(Vec::new());
         } else if line.starts_with("TASK_END\t") {
             operations.push(Operation::Spawn(active_task.take().ok_or_else(|| "TASK_END без TASK_BEGIN".to_owned())?));
-        } else if line.starts_with("FFI_DECL\t") {
-            // Declaration metadata is consumed above; it is not an executable instruction.
-        } else if line.starts_with("GAME\t") && active_task.is_none() {
-            // `game(...)` declares a project menu entry; execution happens after selection.
+        } else if line.starts_with("GAME\t") {
+            // Menu declaration only.
         } else if let Some(task) = active_task.as_mut() {
-            task.push(line.to_owned());
+            task.push(line);
         } else {
-            main_lines.push(line.to_owned());
+            current_main.push(line);
         }
     }
     if active_task.is_some() { return Err("не завершённая задача в IR".into()); }
-    if !main_lines.is_empty() { operations.push(Operation::Main(main_lines)); }
+    if !current_main.is_empty() { operations.push(Operation::Main(current_main)); }
     let mut output = String::new();
     let mut ui = UiState::default();
     let mut workers = Vec::new();

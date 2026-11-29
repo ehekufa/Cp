@@ -9,10 +9,8 @@ import android.media.MediaPlayer;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.MotionEvent;
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -23,16 +21,14 @@ import java.util.concurrent.Executors;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-/** Android host for the C+ catalog, native UI bridge, media assets, and reference Snake game. */
+/** Android host for the Snake game and the native OpenGL ES renderer. */
 public final class MainActivity extends Activity {
-    private static final String UI_FONT_CONFIG = "fonts/ui-font.txt";
     private static final int MAX_SOURCE_BYTES = 16 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<CguiBridge.GameEntry> entries = new ArrayList<>();
     private final List<CguiBridge.UiButton> activeButtons = new ArrayList<>();
     private NativeSurface surface;
-    private volatile String mainSource;
     private volatile boolean snakeMode;
     private MediaPlayer musicPlayer;
     private final List<MediaPlayer> soundPlayers = new ArrayList<>();
@@ -50,33 +46,17 @@ public final class MainActivity extends Activity {
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         surface = new NativeSurface();
         setContentView(surface);
-        loadMenu();
+        launchSnakeAtStartup();
     }
 
-    private void loadMenu() {
+    private void launchSnakeAtStartup() {
         worker.execute(() -> {
             try {
-                String rootSource = readProjectSource("main.cp");
-                List<CguiBridge.GameEntry> loaded = CguiBridge.listGames(rootSource);
-                synchronized (entries) {
-                    entries.clear();
-                    entries.addAll(loaded);
-                }
-                activePath = "main.cp";
-                activeSource = rootSource;
-                mainSource = rootSource;
-                if (!loaded.isEmpty()) {
-                    runOnUiThread(() -> {
-                        GlBridge.nativeSetTab(0);
-                        GlBridge.nativeSetFilter(0);
-                        publish(currentTitles(), "Каталог main.cp. Выбери программу.", false);
-                    });
-                    return;
-                }
-                CguiBridge.ProgramResult mainResult = CguiBridge.runProgram(rootSource, null);
-                showProgramResult(mainResult);
+                activePath = "test/snake.cp";
+                activeSource = readProjectSource(activePath);
+                showProgramResult(CguiBridge.runProgram(activeSource, null));
             } catch (Exception error) {
-                publish("", "Ошибка запуска main.cp: " + error.getMessage(), false);
+                publish("", "Ошибка запуска змейки: " + error.getMessage(), false);
             }
         });
     }
@@ -104,16 +84,15 @@ public final class MainActivity extends Activity {
             runOnUiThread(this::showSnakeGame);
             return;
         }
-        runOnUiThread(this::showNativeSurface);
+        runOnUiThread(() -> {
+            showNativeSurface();
+            surface.setNewYearScene(result.newYearScene);
+        });
         StringBuilder display = new StringBuilder();
         for (String label : result.labels) display.append(label).append('\n');
         display.append(result.text);
         if (display.length() > 6000) display.setLength(6000);
         final List<CguiBridge.UiButton> buttons = new ArrayList<>(result.buttons);
-        if (activePath != null) {
-            if ("main.cp".equals(activePath) && !buttons.isEmpty() && !entries.isEmpty()) buttons.add(new CguiBridge.UiButton("__cplus_games", "Список игр"));
-            else if (!"main.cp".equals(activePath)) buttons.add(new CguiBridge.UiButton("__cplus_back", "← Все игры"));
-        }
         synchronized (activeButtons) {
             activeButtons.clear();
             activeButtons.addAll(buttons);
@@ -144,17 +123,6 @@ public final class MainActivity extends Activity {
         GlBridge.nativeSetGameMode(false);
         surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
         surface.requestRender();
-    }
-
-    private void openGameList() {
-        if (mainSource == null) return;
-        showNativeSurface();
-        activePath = "main.cp";
-        activeSource = mainSource;
-        synchronized (activeButtons) { activeButtons.clear(); }
-        GlBridge.nativeSetTab(0);
-        GlBridge.nativeSetFilter(0);
-        publish(currentTitles(), "Каталог main.cp. Выбери программу.", false);
     }
 
     private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
@@ -317,7 +285,7 @@ public final class MainActivity extends Activity {
                 if (close < 0 || !declaration.substring(close + 1).trim().equals(";")) throw new IllegalArgumentException("ожидался import \"path\";");
                 String relative = declaration.substring(1, close);
                 if (relative.isEmpty() || relative.startsWith("/") || relative.contains("\\") || relative.contains(":") || relative.matches("(^|/)\\.\\.(/|$)")) throw new IllegalArgumentException("путь import должен оставаться внутри проекта");
-                String imported = normalizeAssetPath(parent + relative);
+                String imported = normalizeAssetPath(relative.startsWith("include/") ? relative : parent + relative);
                 if (!imported.endsWith(".cp") && !imported.endsWith(".hp")) throw new IllegalArgumentException("импортируются только .cp и .hp файлы: " + imported);
                 expanded.append(expandProjectSource(imported, visited, visiting, totalBytes));
             } else {
@@ -377,18 +345,6 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private static String loadFontPath(AssetManager assets) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(assets.open(UI_FONT_CONFIG), StandardCharsets.UTF_8))) {
-            String path = reader.readLine();
-            if (path != null) {
-                path = path.trim();
-                if ("system/Roboto-Regular.ttf".equals(path)) return path;
-                if (path.startsWith("fonts/") && !path.contains("..") && (path.endsWith(".ttf") || path.endsWith(".otf"))) return path;
-            }
-        } catch (Exception ignored) { }
-        return "fonts/DejaVuSans.ttf";
-    }
-
     private final class NativeSurface extends GLSurfaceView {
         private final NativeRenderer renderer;
         private float touchStartX;
@@ -411,14 +367,31 @@ public final class MainActivity extends Activity {
             requestRender();
         }
 
+        void setNewYearScene(CguiBridge.NewYearScene scene) {
+            int[] config = new int[14];
+            boolean animate = false;
+            if (scene != null) {
+                config[0] = 1; config[1] = scene.treeX; config[2] = scene.treeY;
+                config[3] = scene.treeWidth; config[4] = scene.treeHeight; config[5] = scene.treeTiers;
+                config[6] = scene.branchSnow ? 1 : 0; config[7] = scene.star ? 1 : 0;
+                config[8] = scene.lightCount; config[9] = scene.blinkLights ? 1 : 0;
+                config[10] = scene.snowCount; config[11] = scene.snowSpeed;
+                config[12] = scene.drawTree ? 1 : 0; config[13] = scene.drawSnow ? 1 : 0;
+                animate = scene.drawSnow && scene.snowCount > 0 || scene.drawTree && scene.blinkLights && scene.lightCount > 0;
+            }
+            final int[] settings = config;
+            queueEvent(() -> GlBridge.nativeSetNewYear(settings));
+            setRenderMode(animate ? GLSurfaceView.RENDERMODE_CONTINUOUSLY : GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+            requestRender();
+        }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 touchStartX = event.getX();
                 touchStartY = event.getY();
             }
             if (snakeMode) {
-                int result = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
-                if (result == -2) openGameList();
+                GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
                 requestRender();
                 return true;
             }
@@ -474,19 +447,7 @@ public final class MainActivity extends Activity {
         }
 
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-            GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
-            try (InputStream iconStream = assets.open("Icon.png")) {
-                Bitmap icon = BitmapFactory.decodeStream(iconStream);
-                if (icon != null) {
-                    int[] argb = new int[icon.getWidth() * icon.getHeight()];
-                    icon.getPixels(argb, 0, icon.getWidth(), 0, 0, icon.getWidth(), icon.getHeight());
-                    int logoResult = GlBridge.nativeSetLogo(icon.getWidth(), icon.getHeight(), argb);
-                    if (logoResult != 0) android.util.Log.e("CpH26NY", "Native renderer rejected Icon.png: " + logoResult);
-                    icon.recycle();
-                }
-            } catch (Exception error) {
-                android.util.Log.w("CpH26NY", "Unable to load app logo asset", error);
-            }
+            GlBridge.nativeSurfaceCreated(assets);
             uploadImages();
         }
 
