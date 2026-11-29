@@ -388,6 +388,8 @@ public final class MainActivity extends Activity {
 
     private final class NativeSurface extends GLSurfaceView {
         private final NativeRenderer renderer;
+        private float touchStartX;
+        private float touchStartY;
 
         NativeSurface() {
             super(MainActivity.this);
@@ -407,6 +409,10 @@ public final class MainActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                touchStartX = event.getX();
+                touchStartY = event.getY();
+            }
             if (snakeMode) {
                 int result = GlBridge.nativeGameTouch(event.getActionMasked(), event.getX(), event.getY(), getWidth(), getHeight());
                 if (result == -2) openGameList();
@@ -414,6 +420,13 @@ public final class MainActivity extends Activity {
                 return true;
             }
             if (event.getAction() == MotionEvent.ACTION_UP) {
+                float deltaY = touchStartY - event.getY();
+                float deltaX = touchStartX - event.getX();
+                if (Math.abs(deltaY) > 28f && Math.abs(deltaY) > Math.abs(deltaX)) {
+                    GlBridge.nativeScroll(deltaY, getWidth(), getHeight());
+                    requestRender();
+                    return true;
+                }
                 int selected = GlBridge.nativeTouch(event.getX(), event.getY(), getWidth(), getHeight());
                 if (selected >= 100 && selected <= 102) {
                     GlBridge.nativeSetTab(selected - 100);
@@ -459,6 +472,17 @@ public final class MainActivity extends Activity {
 
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
             GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
+            try (InputStream iconStream = assets.open("images/cplus-icon.png")) {
+                Bitmap icon = BitmapFactory.decodeStream(iconStream);
+                if (icon != null) {
+                    int[] argb = new int[icon.getWidth() * icon.getHeight()];
+                    icon.getPixels(argb, 0, icon.getWidth(), 0, 0, icon.getWidth(), icon.getHeight());
+                    GlBridge.nativeSetLogo(icon.getWidth(), icon.getHeight(), argb);
+                    icon.recycle();
+                }
+            } catch (Exception error) {
+                android.util.Log.w("CpH26NY", "Unable to load app logo asset", error);
+            }
             uploadImages();
         }
 
