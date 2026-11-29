@@ -252,7 +252,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
     for token in postfix.split_whitespace() {
         if let Some(value) = token.strip_prefix('N') {
             stack.push(RuntimeValue::Int(value.parse().map_err(|_| format!("неверное целое в IR: {value}"))?));
-        } else if let Some(value) = token.strip_prefix('A') {
+        } else if let Some(value) = token.strip_prefix('A').filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())) {
             let count: usize = value.parse().map_err(|_| format!("неверный размер массива в IR: {value}"))?;
             if count > 4096 || stack.len() < count { return Err("недопустимый размер массива в IR".into()); }
             let start = stack.len() - count;

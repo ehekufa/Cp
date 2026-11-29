@@ -2,6 +2,7 @@
 // Import with: import "box3d";
 import "aabb";
 
+struct Box3D { x: i64, y: i64, z: i64, w: i64, h: i64, d: i64 };
 struct Box3DWorld { id: i64 };
 struct Box3DBody { id: i64 };
 let BOX3D_STATIC = 0;
