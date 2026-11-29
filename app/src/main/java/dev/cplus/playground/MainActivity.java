@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
                 bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
             }
             GlBridge.nativeSetSafeInsets(top, bottom);
-            view.requestRender();
+            surface.requestRender();
             return insets;
         });
         surface.requestApplyInsets();
