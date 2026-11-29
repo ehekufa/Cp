@@ -289,7 +289,11 @@ jobs:
           grep -q 'capsule_shooter.cp' <<< "$run_log"
           default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
           printf '%s\n' "$default_log"
-          grep -q 'CAPSULE CLASH' <<< "$default_log"
+          grep -q 'C+ MINI FPS' <<< "$default_log"
+          fps_log="$(cargo run ${{ matrix.target_args }} -- run examples/capsule_shooter.cp 2>&1)"
+          printf '%s\n' "$fps_log"
+          grep -q 'объём 16×5×16' <<< "$fps_log"
+          grep -q 'CAMERA3D' <<< "$fps_log"
 
       - name: Test C+ frontend and public C ABI header
         shell: bash
