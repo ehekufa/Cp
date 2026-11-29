@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(CpH26NYAndroid LANGUAGES C CXX)
+
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
+set(BUILD_TESTING OFF CACHE BOOL "Disable desktop-only cgui tests for Android" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build bundled physics libraries statically" FORCE)
+set(BOX2D_UNIT_TESTS OFF CACHE BOOL "Do not build Box2D tests in the app" FORCE)
+set(BOX2D_SAMPLES OFF CACHE BOOL "Do not build Box2D samples in the app" FORCE)
+set(BOX3D_UNIT_TESTS OFF CACHE BOOL "Do not build Box3D tests in the app" FORCE)
+set(BOX3D_SAMPLES OFF CACHE BOOL "Do not build Box3D samples in the app" FORCE)
+add_subdirectory("${REPO_ROOT}/cgui" "${CMAKE_CURRENT_BINARY_DIR}/cgui-build")
+add_subdirectory("${REPO_ROOT}/third_party/box2d" "${CMAKE_CURRENT_BINARY_DIR}/box2d-build")
+add_subdirectory("${REPO_ROOT}/third_party/box3d" "${CMAKE_CURRENT_BINARY_DIR}/box3d-build")
+add_library(cplus_physics SHARED "${REPO_ROOT}/runtime/physics_bridge.c")
+target_include_directories(cplus_physics PRIVATE "${REPO_ROOT}/runtime")
+target_link_libraries(cplus_physics PRIVATE box2d box3d)
+set_target_properties(cplus_physics PROPERTIES OUTPUT_NAME cplus_physics)
+
+add_library(cgui_jni SHARED cgui_jni.c cgui_gl.c)
+target_include_directories(cgui_jni PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${REPO_ROOT}/cgui/include" "${REPO_ROOT}/include" "${REPO_ROOT}/third_party/stb")
+set(CPLUS_COMPILER_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/generated/rustJniLibs/${ANDROID_ABI}/libcplus.so")
+if(NOT EXISTS "${CPLUS_COMPILER_LIBRARY}")
+    message(FATAL_ERROR "Rust C+ runtime library not built: ${CPLUS_COMPILER_LIBRARY}")
+endif()
+add_library(cplus SHARED IMPORTED)
+set_target_properties(cplus PROPERTIES
+    IMPORTED_LOCATION "${CPLUS_COMPILER_LIBRARY}"
+    IMPORTED_NO_SONAME TRUE
+)
+target_link_libraries(cgui_jni PRIVATE cgui cplus_physics cplus log android GLESv3 m)

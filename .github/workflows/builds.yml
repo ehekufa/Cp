@@ -1,0 +1,443 @@
+name: CpH26NY Cross-platform builds
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  raylib-host:
+    name: Raylib 3D desktop host · Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Install Raylib desktop build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libxxf86vm-dev libasound2-dev
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build C+ runtime shared library
+        run: cargo build --release --lib
+      - name: Build Raylib host
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/raylib-host-build.log"
+          if ! cmake -S desktop -B build/raylib -DCMAKE_BUILD_TYPE=Release -DCPLUS_LIBRARY="$GITHUB_WORKSPACE/target/release/libcplus.so" >"$log" 2>&1; then
+            cat "$log"
+            echo "::error title=Raylib configure diagnostics (base64)::$(base64 -w0 "$log")"
+            exit 1
+          fi
+          if ! cmake --build build/raylib --parallel >>"$log" 2>&1; then
+            cat "$log"
+            echo "::error title=Raylib build diagnostics (base64)::$(base64 -w0 "$log")"
+            exit 1
+          fi
+          cat "$log"
+
+  desktop:
+    name: Desktop · ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux x86-64
+            artifact: cph26ny-linux
+            rust_target: x86_64-unknown-linux-gnu
+            target_args: --target x86_64-unknown-linux-gnu
+            binary_path: target/x86_64-unknown-linux-gnu/release/cp
+            suffix: ""
+          - os: macos-latest
+            label: macOS
+            artifact: cph26ny-macos
+            rust_target: ""
+            target_args: ""
+            binary_path: target/release/cp
+            suffix: ""
+          - os: windows-latest
+            label: Windows x86-64
+            artifact: cph26ny-windows
+            rust_target: x86_64-pc-windows-gnu
+            target_args: --target x86_64-pc-windows-gnu
+            binary_path: target/x86_64-pc-windows-gnu/release/cp.exe
+            suffix: .exe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up MinGW
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+
+      - name: Configure MinGW tools
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          echo 'CC=gcc' >> "$GITHUB_ENV"
+          echo 'CXX=g++' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc' >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.rust_target }}
+
+      - name: Build cgui and test/ demo
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cmake -S test -B build/test -G "MinGW Makefiles" -DCMAKE_C_COMPILER=gcc -DCMAKE_MAKE_PROGRAM=mingw32-make -DCMAKE_BUILD_TYPE=Release
+          else
+            cmake -S test -B build/test -DCMAKE_BUILD_TYPE=Release
+          fi
+          cmake --build build/test --parallel
+          ctest --test-dir build/test --output-on-failure
+
+      - name: Smoke-test CLI version and interpreter control flow
+        shell: bash
+        run: |
+          version_log="$(cargo run ${{ matrix.target_args }} -- --version 2>&1)"
+          printf '%s\n' "$version_log"
+          grep -Fq 'C+ 1.0.0' <<< "$version_log"
+          if ! loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"; then
+            printf '%s\n' "$loop_log"
+            detail="$(printf '%s' "$loop_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Countdown interpreter diagnostics (base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$loop_log"
+          grep -q 'Старт!' <<< "$loop_log"
+          if ! new_year_log="$(cargo run ${{ matrix.target_args }} -- run test/new_year_demo.cp 2>&1)"; then
+            printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
+            detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
+            echo "::error title=New-year interpreter error (base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$new_year_log"
+          for token in TREE_POS TREE_DRAW SNOW_CONFIG SNOW_DRAW; do
+            if ! grep -q "$token" <<< "$new_year_log"; then
+              printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
+              detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
+              echo "::error title=New-year protocol missing $token (base64)::$detail"
+              exit 1
+            fi
+          done
+          ffi_log="$(cargo run ${{ matrix.target_args }} -- run examples/ffi_strlen.cp 2>&1)"
+          printf '%s\n' "$ffi_log"
+          grep -q '^6$' <<< "$ffi_log"
+          snake3d_log="$(cargo run ${{ matrix.target_args }} -- run examples/snake_3d.cp 2>&1)"
+          printf '%s\n' "$snake3d_log"
+          grep -q '\[3D-СЦЕНА\] объём 8×6×8' <<< "$snake3d_log"
+          grep -q '\[3D-КУБ\]' <<< "$snake3d_log"
+
+      - name: Smoke-test f64 math and time
+        shell: bash
+        run: |
+          output="$(cargo run ${{ matrix.target_args }} -- run examples/float_math.cp)"
+          printf '%s\n' "$output"
+          FLOAT_OUTPUT="$output" python3 - <<'PY'
+          import math, os
+          lines = os.environ['FLOAT_OUTPUT'].splitlines()
+          assert lines[:3] == ['3', '0', '1'], lines
+          assert abs(float(lines[3]) - math.pi / 4) < 1e-12, lines
+          assert lines[4:] == ['true', 'true', 'true'], lines
+          PY
+
+      - name: Smoke-test for, break, and continue
+        shell: bash
+        run: |
+          output="$(cargo run ${{ matrix.target_args }} -- run examples/control_flow.cp)"
+          printf '%s\n' "$output"
+          test "$output" = "19"
+
+      - name: Smoke-test JSON and filesystem standard modules
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          output="$(cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" ${{ matrix.target_args }} -- run "$GITHUB_WORKSPACE/examples/json_fs.cp")"
+          printf '%s\n' "$output"
+          expected="$(printf 'Ada\n42\ntrue\ntrue')"
+          test "$output" = "$expected"
+          test -f "$RUNNER_TEMP/player-save.json"
+
+      - name: Smoke-test interpreter and native backend parity
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
+          expected="$(printf '3\nmiddle\n1\ntrue\n6')"
+          if ! interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>"$RUNNER_TEMP/parity-interpreter.stderr")"; then
+            cat "$RUNNER_TEMP/parity-interpreter.stderr" >&2
+            printf '%s\n' "$interpreter" "$(<"$RUNNER_TEMP/parity-interpreter.stderr")" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
+            echo "::error title=Interpreter parity execution failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
+            exit 1
+          fi
+          printf '%s\n' "$interpreter"
+          if [ "$interpreter" != "$expected" ]; then
+            actual_b64="$(printf '%s' "$interpreter" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Interpreter output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
+            exit 1
+          fi
+          binary="$RUNNER_TEMP/cph26ny-backend-parity${{ matrix.suffix }}"
+          if ! build_log="$(cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary" 2>&1)"; then
+            printf '%s\n' "$build_log"
+            printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
+            echo "::error title=Native backend build failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
+            exit 1
+          fi
+          printf '%s\n' "$build_log"
+          if ! actual="$("$binary" 2>&1 | tr -d '\r')"; then
+            echo "::error title=Native backend executable failed::${actual}"
+            exit 1
+          fi
+          printf '%s\n' "$actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error title=Native backend output mismatch::expected=[$expected] actual=[$actual]"
+            exit 1
+          fi
+
+      - name: Smoke-test generated C backend parity
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
+          expected="$(printf '3\nmiddle\n1\ntrue\n6')"
+          generated_c="$RUNNER_TEMP/cph26ny-backend-parity.c"
+          c_binary="$RUNNER_TEMP/cph26ny-backend-c${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -o "$c_binary"
+          else
+            cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -pthread -o "$c_binary"
+          fi
+          c_actual="$("$c_binary" | tr -d '\r')"
+          printf '%s\n' "$c_actual"
+          test "$c_actual" = "$expected"
+
+      - name: Build C ABI test library
+        shell: bash
+        run: |
+          ${CC:-cc} -std=c11 -c tests/ffi_test_library.c -o "$RUNNER_TEMP/cplus-ffi-test.o"
+          ${AR:-ar} rcs "$RUNNER_TEMP/libcplus_ffi_test.a" "$RUNNER_TEMP/cplus-ffi-test.o"
+
+      - name: Build C+ program against C ABI library
+        shell: bash
+        run: |
+          linked_binary="$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}"
+          if ! cargo run ${{ matrix.target_args }} -- build examples/ffi_linked.cp -o "$linked_binary" --link-search "$RUNNER_TEMP" --link-lib cplus_ffi_test > "$RUNNER_TEMP/ffi-link-build.log" 2>&1; then
+            cat "$RUNNER_TEMP/ffi-link-build.log"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/ffi-link-build.log")"
+            echo "::error title=FFI linked build log (base64)::${detail}"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ffi-link-build.log"
+
+      - name: Run C+ program against C ABI library
+        shell: bash
+        run: |
+          linked_output="$("$RUNNER_TEMP/cph26ny-ffi-linked${{ matrix.suffix }}" | tr -d '\r')"
+          printf '%s\n' "$linked_output"
+          test "$linked_output" = "42"
+
+      - name: Emit and compile C backend against C ABI library
+        shell: bash
+        run: |
+          generated_c="$RUNNER_TEMP/cph26ny-ffi-linked.c"
+          c_binary="$RUNNER_TEMP/cph26ny-ffi-linked-c${{ matrix.suffix }}"
+          cargo run ${{ matrix.target_args }} -- emit-c examples/ffi_linked.cp -o "$generated_c"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -L "$RUNNER_TEMP" -lcplus_ffi_test -o "$c_binary"
+          else
+            cc -std=c11 -O2 -I runtime "$generated_c" runtime/cplus_runtime.c -L "$RUNNER_TEMP" -lcplus_ffi_test -pthread -o "$c_binary"
+          fi
+
+      - name: Run C backend against C ABI library
+        shell: bash
+        run: |
+          output="$("$RUNNER_TEMP/cph26ny-ffi-linked-c${{ matrix.suffix }}" | tr -d '\r')"
+          printf '%s\n' "$output"
+          test "$output" = "42"
+
+      - name: Smoke-test native and C fallback compilers
+        shell: bash
+        run: |
+          native_log="$(cargo run ${{ matrix.target_args }} -- build examples/hello.cp -o "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$native_log"
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            grep -q 'Singularity' <<< "$native_log"
+          else
+            grep -q 'C backend' <<< "$native_log"
+          fi
+          "$RUNNER_TEMP/cph26ny-hello${{ matrix.suffix }}"
+          fallback_log="$(cargo run ${{ matrix.target_args }} -- build examples/concurrency.cp -o "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$fallback_log"
+          grep -q 'C backend' <<< "$fallback_log"
+          "$RUNNER_TEMP/cph26ny-concurrency${{ matrix.suffix }}"
+          test_log="$(cargo run ${{ matrix.target_args }} -- build test/CpH26NY.cp -o "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}" 2>&1)"
+          printf '%s\n' "$test_log"
+          "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}"
+          run_log="$(cargo run ${{ matrix.target_args }} -- run test/ 2>&1)"
+          printf '%s\n' "$run_log"
+          grep -q 'capsule_shooter.cp' <<< "$run_log"
+          default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
+          printf '%s\n' "$default_log"
+          grep -q 'C+ MINI FPS' <<< "$default_log"
+          fps_log="$(cargo run ${{ matrix.target_args }} -- run examples/capsule_shooter.cp 2>&1)"
+          printf '%s\n' "$fps_log"
+          grep -q 'объём 16×5×16' <<< "$fps_log"
+          grep -q 'CAMERA3D' <<< "$fps_log"
+
+      - name: Test C+ frontend and public C ABI header
+        shell: bash
+        run: |
+          if ! cargo test ${{ matrix.target_args }} > "$RUNNER_TEMP/cargo-test.log" 2>&1; then
+            cat "$RUNNER_TEMP/cargo-test.log"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/cargo-test.log")"
+            for ((offset=0, part=1; offset<${#detail}; offset+=2000, part++)); do
+              echo "::error title=C+ test output chunk ${part} (base64)::${detail:offset:2000}"
+            done
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/cargo-test.log"
+          ${CC:-cc} -std=c11 -I include -fsyntax-only tests/cplus_abi_header.c
+
+
+      - name: Build compiler release binary
+        shell: bash
+        run: cargo build --release ${{ matrix.target_args }}
+
+      - name: Upload desktop compiler and cgui library
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.binary_path }}
+            build/test/cgui/*cgui*
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android signed release APK + cgui JNI
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+      - name: Install Android SDK, NDK, and CMake
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Set up Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: aarch64-linux-android,x86_64-linux-android
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build CpH26NY APK with cgui
+        shell: bash
+        run: |
+          set +e
+          gradle --no-daemon --stacktrace :app:assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
+            tail -n 70 "$RUNNER_TEMP/android-build.log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-tail.b64"
+            android_detail="$(cat "$RUNNER_TEMP/android-build-tail.b64")"
+            echo "::error title=Android build tail (base64)::$android_detail"
+            details="$(tail -n 35 "$RUNNER_TEMP/android-build.log")"
+            details="${details//'%'/'%25'}"
+            details="${details//$'\\r'/'%0D'}"
+            details="${details//$'\\n'/'%0A'}"
+            echo "::error title=Android build diagnostics::${details}"
+            grep -iE '(\.java:[0-9]+: error:|error:|error\[|^e: |^FAILURE:|Caused by:|compilation failed)' "$RUNNER_TEMP/android-build.log" | tail -n 20 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-errors.b64"
+            echo "::error title=Android compiler diagnostics (base64)::$(cat "$RUNNER_TEMP/android-build-errors.b64")"
+            exit "$result"
+          fi
+          cat "$RUNNER_TEMP/android-build.log"
+          set -e
+      - name: Verify Android JNI dependency names
+        shell: bash
+        run: |
+          set -euo pipefail
+          jni_library="$(find app/build/intermediates -path '*merged_native_libs*' -name libcgui_jni.so -print -quit)"
+          if [ -z "$jni_library" ]; then
+            echo "libcgui_jni.so was not found in merged APK libraries" >&2
+            exit 1
+          fi
+          readelf -d "$jni_library" | tee "$RUNNER_TEMP/android-jni-dependencies.txt"
+          if grep -F "Shared library: [$GITHUB_WORKSPACE/" "$RUNNER_TEMP/android-jni-dependencies.txt"; then
+            echo "JNI library contains an absolute build path in DT_NEEDED" >&2
+            exit 1
+          fi
+          grep -Fq 'Shared library: [libcplus.so]' "$RUNNER_TEMP/android-jni-dependencies.txt"
+      - name: Build persistently signed release APK
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
+        shell: bash
+        run: |
+          gradle --no-daemon --stacktrace :app:assembleRelease > "$RUNNER_TEMP/android-release-build.log" 2>&1 || {
+            tail -n 60 "$RUNNER_TEMP/android-release-build.log" >&2
+            exit 1
+          }
+          cat "$RUNNER_TEMP/android-release-build.log"
+      - name: Explain unsigned release fallback
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 == '' || env.ANDROID_KEYSTORE_PASSWORD == '' || env.ANDROID_KEY_ALIAS == '' || env.ANDROID_KEY_PASSWORD == '' }}
+        run: echo "::warning::Persistent release signing secrets are not configured; only the debug-signed APK will be uploaded. Add ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to repository Actions secrets."
+      - name: Upload debug APK (fallback)
+        uses: actions/upload-artifact@v6
+        with:
+          name: cph26ny-android-apk-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload persistently signed release APK
+        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: cph26ny-android-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-cgui:
+    name: iOS cgui XCFramework
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Build iPhoneOS and simulator slices
+        run: |
+          mkdir -p build/ios/device build/ios/simulator
+          xcrun --sdk iphoneos clang -std=c11 -O2 -target arm64-apple-ios13.0 -I cgui/include -c cgui/src/cgui.c -o build/ios/device/cgui.o
+          xcrun --sdk iphoneos ar rcs build/ios/device/libcgui.a build/ios/device/cgui.o
+          xcrun --sdk iphonesimulator clang -std=c11 -O2 -target arm64-apple-ios13.0-simulator -I cgui/include -c cgui/src/cgui.c -o build/ios/simulator/cgui-arm64.o
+          xcrun --sdk iphonesimulator ar rcs build/ios/simulator/libcgui.a build/ios/simulator/cgui-arm64.o
+          xcodebuild -create-xcframework \
+            -library build/ios/device/libcgui.a -headers cgui/include \
+            -library build/ios/simulator/libcgui.a -headers cgui/include \
+            -output build/ios/cgui.xcframework
+      - name: Upload iOS cgui framework
+        uses: actions/upload-artifact@v6
+        with:
+          name: cph26ny-ios-cgui-xcframework
+          path: build/ios/cgui.xcframework
+          if-no-files-found: error
+          retention-days: 14

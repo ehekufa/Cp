@@ -1,0 +1,62 @@
+// Box3D v0.1 C engine facade plus lightweight AABB helpers.
+// Import with: import "box3d";
+import "aabb";
+
+struct Box3D { x: i64, y: i64, z: i64, w: i64, h: i64, d: i64 };
+struct Box3DWorld { id: i64 };
+struct Box3DBody { id: i64 };
+let BOX3D_STATIC = 0;
+let BOX3D_KINEMATIC = 1;
+let BOX3D_DYNAMIC = 2;
+
+unsafe extern "C" from "cplus_physics" {
+    fn cp_box3d_world_create(gx_milli: i64, gy_milli: i64, gz_milli: i64) -> i64;
+    fn cp_box3d_world_destroy(world: i64) -> i64;
+    fn cp_box3d_world_set_gravity(world: i64, gx_milli: i64, gy_milli: i64, gz_milli: i64) -> i64;
+    fn cp_box3d_world_step(world: i64, dt_microseconds: i64, substeps: i64) -> i64;
+    fn cp_box3d_body_create(world: i64, kind: i64, x_milli: i64, y_milli: i64, z_milli: i64) -> i64;
+    fn cp_box3d_body_add_box(body: i64, half_width_milli: i64, half_height_milli: i64, half_depth_milli: i64, density_milli: i64, friction_milli: i64) -> i64;
+    fn cp_box3d_body_add_sphere(body: i64, radius_milli: i64, density_milli: i64, friction_milli: i64) -> i64;
+    fn cp_box3d_body_destroy(body: i64) -> i64;
+    fn cp_box3d_body_set_type(body: i64, kind: i64) -> i64;
+    fn cp_box3d_body_set_velocity(body: i64, vx_milli: i64, vy_milli: i64, vz_milli: i64) -> i64;
+    fn cp_box3d_body_apply_force(body: i64, fx_milli: i64, fy_milli: i64, fz_milli: i64) -> i64;
+    fn cp_box3d_body_x(body: i64) -> i64;
+    fn cp_box3d_body_y(body: i64) -> i64;
+    fn cp_box3d_body_z(body: i64) -> i64;
+    fn cp_box3d_body_vx(body: i64) -> i64;
+    fn cp_box3d_body_vy(body: i64) -> i64;
+    fn cp_box3d_body_vz(body: i64) -> i64;
+}
+
+fn box3d_world_create(gx_milli: i64, gy_milli: i64, gz_milli: i64) -> i64 { return unsafe { cp_box3d_world_create(gx_milli, gy_milli, gz_milli) }; }
+fn box3d_world_destroy(world: i64) -> i64 { return unsafe { cp_box3d_world_destroy(world) }; }
+fn box3d_world_set_gravity(world: i64, gx_milli: i64, gy_milli: i64, gz_milli: i64) -> i64 { return unsafe { cp_box3d_world_set_gravity(world, gx_milli, gy_milli, gz_milli) }; }
+fn box3d_world_step(world: i64, dt_microseconds: i64, substeps: i64) -> i64 { return unsafe { cp_box3d_world_step(world, dt_microseconds, substeps) }; }
+fn box3d_body_create(world: i64, kind: i64, x_milli: i64, y_milli: i64, z_milli: i64) -> i64 { return unsafe { cp_box3d_body_create(world, kind, x_milli, y_milli, z_milli) }; }
+fn box3d_body_add_box(body: i64, half_width_milli: i64, half_height_milli: i64, half_depth_milli: i64, density_milli: i64, friction_milli: i64) -> i64 { return unsafe { cp_box3d_body_add_box(body, half_width_milli, half_height_milli, half_depth_milli, density_milli, friction_milli) }; }
+fn box3d_body_add_sphere(body: i64, radius_milli: i64, density_milli: i64, friction_milli: i64) -> i64 { return unsafe { cp_box3d_body_add_sphere(body, radius_milli, density_milli, friction_milli) }; }
+fn box3d_body_destroy(body: i64) -> i64 { return unsafe { cp_box3d_body_destroy(body) }; }
+fn box3d_body_set_type(body: i64, kind: i64) -> i64 { return unsafe { cp_box3d_body_set_type(body, kind) }; }
+fn box3d_body_set_velocity(body: i64, vx_milli: i64, vy_milli: i64, vz_milli: i64) -> i64 { return unsafe { cp_box3d_body_set_velocity(body, vx_milli, vy_milli, vz_milli) }; }
+fn box3d_body_apply_force(body: i64, fx_milli: i64, fy_milli: i64, fz_milli: i64) -> i64 { return unsafe { cp_box3d_body_apply_force(body, fx_milli, fy_milli, fz_milli) }; }
+fn box3d_body_x(body: i64) -> i64 { return unsafe { cp_box3d_body_x(body) }; }
+fn box3d_body_y(body: i64) -> i64 { return unsafe { cp_box3d_body_y(body) }; }
+fn box3d_body_z(body: i64) -> i64 { return unsafe { cp_box3d_body_z(body) }; }
+fn box3d_body_vx(body: i64) -> i64 { return unsafe { cp_box3d_body_vx(body) }; }
+fn box3d_body_vy(body: i64) -> i64 { return unsafe { cp_box3d_body_vy(body) }; }
+fn box3d_body_vz(body: i64) -> i64 { return unsafe { cp_box3d_body_vz(body) }; }
+
+fn box3d_overlaps(ax: i64, ay: i64, az: i64, aw: i64, ah: i64, ad: i64, bx: i64, by: i64, bz: i64, bw: i64, bh: i64, bd: i64) -> bool {
+    return aabb3d_overlaps(ax, ay, az, aw, ah, ad, bx, by, bz, bw, bh, bd);
+}
+fn box3d_move_x(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64, wall_x: i64, wall_y: i64, wall_z: i64, wall_w: i64, wall_h: i64, wall_d: i64) -> i64 {
+    return aabb3d_resolve_x(x, y, z, w, h, d, amount, wall_x, wall_y, wall_z, wall_w, wall_h, wall_d);
+}
+fn box3d_move_y(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64, wall_x: i64, wall_y: i64, wall_z: i64, wall_w: i64, wall_h: i64, wall_d: i64) -> i64 {
+    return aabb3d_resolve_y(x, y, z, w, h, d, amount, wall_x, wall_y, wall_z, wall_w, wall_h, wall_d);
+}
+fn box3d_move_z(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64, wall_x: i64, wall_y: i64, wall_z: i64, wall_w: i64, wall_h: i64, wall_d: i64) -> i64 {
+    return aabb3d_resolve_z(x, y, z, w, h, d, amount, wall_x, wall_y, wall_z, wall_w, wall_h, wall_d);
+}
+fn box3d_draw(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, color: i64) { box3d(x, y, z, w, h, d, color); }

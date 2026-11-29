@@ -1,0 +1,19 @@
+[package]
+name = "cplus"
+version = "1.0.0"
+edition = "2021"
+description = "C+ 1.0 compiler and interpreter with deterministic hybrid array memory"
+license = "MIT"
+
+[lib]
+name = "cplus"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cp"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
