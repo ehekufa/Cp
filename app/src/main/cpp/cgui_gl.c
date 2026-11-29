@@ -89,6 +89,8 @@ typedef struct { float left; float top; float right; float bottom; } UiRect;
 static int snake_mode;
 static int scene3d_enabled, scene3d_width, scene3d_height, scene3d_depth;
 static int fps_camera_enabled, fps_camera_x, fps_camera_y, fps_camera_z, fps_camera_yaw;
+static float fps_camera_smooth_x, fps_camera_smooth_y, fps_camera_smooth_z, fps_camera_smooth_yaw;
+static int fps_camera_smooth_initialized;
 typedef struct { int x, y, z, width, height, depth; uint32_t color; } CguiBox3D;
 static CguiBox3D scene3d_boxes[1024];
 static int scene3d_box_count;
@@ -446,8 +448,11 @@ JNIEXPORT void JNICALL
 Java_dev_cplus_playground_GlBridge_nativeSetCamera3d(JNIEnv *env, jclass type, jint enabled, jint x, jint y, jint z, jint yaw) {
     (void)env; (void)type;
     pthread_mutex_lock(&state_mutex);
-    fps_camera_enabled = enabled != 0 && scene3d_enabled;
+    const int next_enabled = enabled != 0 && scene3d_enabled;
+    if (next_enabled && !fps_camera_enabled) fps_camera_smooth_initialized = 0;
+    fps_camera_enabled = next_enabled;
     fps_camera_x = x; fps_camera_y = y; fps_camera_z = z; fps_camera_yaw = yaw;
+    if (!next_enabled) fps_camera_smooth_initialized = 0;
     pthread_mutex_unlock(&state_mutex);
 }
 
@@ -736,8 +741,21 @@ static int fps_project(float x, float y, float z, float cam_x, float cam_y, floa
 }
 
 static void render_scene3d_fps(float width, float height, float scale) {
-    const float cam_x = (float)fps_camera_x, cam_y = (float)fps_camera_y, cam_z = (float)fps_camera_z;
-    const float angle = (float)fps_camera_yaw * 0.01745329251994329577f;
+    if (!fps_camera_smooth_initialized) {
+        fps_camera_smooth_x = (float)fps_camera_x; fps_camera_smooth_y = (float)fps_camera_y;
+        fps_camera_smooth_z = (float)fps_camera_z; fps_camera_smooth_yaw = (float)fps_camera_yaw;
+        fps_camera_smooth_initialized = 1;
+    } else {
+        const float yaw_delta = fmodf((float)fps_camera_yaw - fps_camera_smooth_yaw + 540.0f, 360.0f) - 180.0f;
+        fps_camera_smooth_x += ((float)fps_camera_x - fps_camera_smooth_x) * 0.12f;
+        fps_camera_smooth_y += ((float)fps_camera_y - fps_camera_smooth_y) * 0.12f;
+        fps_camera_smooth_z += ((float)fps_camera_z - fps_camera_smooth_z) * 0.12f;
+        fps_camera_smooth_yaw += yaw_delta * 0.12f;
+        if (fps_camera_smooth_yaw < 0.0f) fps_camera_smooth_yaw += 360.0f;
+        if (fps_camera_smooth_yaw >= 360.0f) fps_camera_smooth_yaw -= 360.0f;
+    }
+    const float cam_x = fps_camera_smooth_x, cam_y = fps_camera_smooth_y, cam_z = fps_camera_smooth_z;
+    const float angle = fps_camera_smooth_yaw * 0.01745329251994329577f;
     const float sin_yaw = sinf(angle), cos_yaw = cosf(angle);
     const float focal = fminf(width, height) * 0.92f;
     const float center_x = width * 0.5f, center_y = height * 0.46f;
@@ -758,29 +776,6 @@ static void render_scene3d_fps(float width, float height, float scale) {
     };
     const float normals[6][3] = {{0,1,0},{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
     const float shades[6] = {1.18f,0.42f,0.72f,0.78f,0.88f,0.62f};
-    // Split a full arena floor into cells so its far side remains visible past the near plane.
-    for (int box_index = 0; box_index < scene3d_box_count; ++box_index) {
-        const CguiBox3D *box = &scene3d_boxes[box_index];
-        if (box->y != 0 || box->height != 1 || box->width < scene3d_width || box->depth < scene3d_depth) continue;
-        for (int gx = box->x; gx < box->x + box->width && fps_face_count < MAX_FPS_FACES; ++gx) {
-            for (int gz = box->z; gz < box->z + box->depth && fps_face_count < MAX_FPS_FACES; ++gz) {
-                FpsFace tile = {0}; float depth_sum = 0.0f; int visible = 1;
-                for (int corner = 0; corner < 4; ++corner) {
-                    const float px = (float)gx + face_points[0][corner][0];
-                    const float py = 1.0f;
-                    const float pz = (float)gz + face_points[0][corner][2];
-                    float point_depth = 0.0f;
-                    if (!fps_project(px,py,pz,cam_x,cam_y,cam_z,sin_yaw,cos_yaw,focal,center_x,center_y,
-                                     &tile.points[corner][0],&tile.points[corner][1],&point_depth)) { visible = 0; break; }
-                    depth_sum += point_depth;
-                }
-                if (!visible) continue;
-                tile.depth = depth_sum * 0.25f;
-                tile.color = fps_shade(box->color, ((gx + gz) & 1) ? 1.55f : 1.35f);
-                fps_faces[fps_face_count++] = tile;
-            }
-        }
-    }
     for (int box_index = 0; box_index < scene3d_box_count; ++box_index) {
         const CguiBox3D *box = &scene3d_boxes[box_index];
         if (box->y == 0 && box->height == 1 && box->width >= scene3d_width && box->depth >= scene3d_depth) continue;
@@ -808,6 +803,18 @@ static void render_scene3d_fps(float width, float height, float scale) {
     }
     qsort(fps_faces, (size_t)fps_face_count, sizeof(fps_faces[0]), compare_fps_faces);
     for (int i = 0; i < fps_face_count; ++i) submit_face(fps_faces[i].points, fps_faces[i].color);
+
+    // A few converging ground lines suggest depth without hundreds of per-tile draw calls.
+    const uint32_t ground_grid = 0xff77766du;
+    for (int row = 1; row <= 4; ++row) {
+        const float t = (float)row / 4.0f;
+        const float y = center_y + (height - center_y) * t * t;
+        submit_scene3d_line(0.0f, y, width, y, 1.0f * scale, ground_grid);
+    }
+    for (int ray = -3; ray <= 3; ++ray) {
+        const float bottom_x = center_x + (float)ray * width * 0.17f;
+        submit_scene3d_line(center_x, center_y + height * 0.07f, bottom_x, height, 1.0f * scale, ground_grid);
+    }
 
     const float crosshair_x = center_x, crosshair_y = center_y;
     submit_scene3d_line(crosshair_x-7.0f*scale,crosshair_y,crosshair_x-2.0f*scale,crosshair_y,2.0f*scale,0xffe8f3ffu);

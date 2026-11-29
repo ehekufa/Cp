@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             showNativeSurface();
             if (scene3dActive) {
-                surface.setNewYearScene(null);
+                if (!had3dScene) surface.setNewYearScene(null);
                 surface.set3dScene(result.sceneWidth, result.sceneHeight, result.sceneDepth, result.boxes3d, result.hasCamera3d, result.cameraX, result.cameraY, result.cameraZ, result.cameraYaw);
                 configure3dControls(result.buttons);
                 configureJoysticks(result.joysticks);
@@ -628,6 +628,7 @@ public final class MainActivity extends Activity {
                 GlBridge.nativeSetScene3d(width, height, depth, packed);
                 GlBridge.nativeSetCamera3d(hasCamera ? 1 : 0, cameraX, cameraY, cameraZ, cameraYaw);
             });
+            if (hasCamera) setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
             requestRender();
         }
 
