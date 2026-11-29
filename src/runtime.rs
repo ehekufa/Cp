@@ -296,8 +296,13 @@ fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<Run
             let mut state = STATE.load(Ordering::Relaxed);
             loop {
                 if state == 0 {
-                    state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default().as_nanos() as u64 | 1;
+                    state = match STATE.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed) {
+                        Ok(_) => seed,
+                        Err(actual) => actual,
+                    };
+                    continue;
                 }
                 let mut next = state;
                 next ^= next << 13;
