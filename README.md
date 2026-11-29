@@ -16,3 +16,6 @@ cargo run -- build examples/hello.cp -o hello
 ```
 
 В комплекте есть базовый 3D-рендер через Raylib, физика Box2D/Box3D, GUI-библиотека на C11 и поддержка Android (JNI + OpenGL ES 3.0). Проект в активной разработке, поэтому пока нет рекурсии, вложенных структур, `enum`/`match` и `defer`.
+
+## где скачать? 
+Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/Cplang/releases)
