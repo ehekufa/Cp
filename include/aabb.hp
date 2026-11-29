@@ -21,10 +21,10 @@ fn aabb2d_resolve_x(x: i64, y: i64, w: i64, h: i64, amount: i64,
                      wall_x: i64, wall_y: i64, wall_w: i64, wall_h: i64) -> i64 {
     let next_x = x + amount;
     let overlap_y = y < wall_y + wall_h && y + h > wall_y;
-    if amount > 0 && overlap_y && x + w <= wall_x && next_x + w > wall_x {
+    if (amount > 0 && overlap_y && x + w <= wall_x && next_x + w > wall_x) {
         return wall_x - w;
     }
-    if amount < 0 && overlap_y && x >= wall_x + wall_w && next_x < wall_x + wall_w {
+    if (amount < 0 && overlap_y && x >= wall_x + wall_w && next_x < wall_x + wall_w) {
         return wall_x + wall_w;
     }
     return next_x;
@@ -34,10 +34,10 @@ fn aabb2d_resolve_y(x: i64, y: i64, w: i64, h: i64, amount: i64,
                      wall_x: i64, wall_y: i64, wall_w: i64, wall_h: i64) -> i64 {
     let next_y = y + amount;
     let overlap_x = x < wall_x + wall_w && x + w > wall_x;
-    if amount > 0 && overlap_x && y + h <= wall_y && next_y + h > wall_y {
+    if (amount > 0 && overlap_x && y + h <= wall_y && next_y + h > wall_y) {
         return wall_y - h;
     }
-    if amount < 0 && overlap_x && y >= wall_y + wall_h && next_y < wall_y + wall_h {
+    if (amount < 0 && overlap_x && y >= wall_y + wall_h && next_y < wall_y + wall_h) {
         return wall_y + wall_h;
     }
     return next_y;
@@ -48,8 +48,8 @@ fn aabb3d_resolve_x(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64,
     let overlap_y = y < wall_y + wall_h && y + h > wall_y;
     let overlap_z = z < wall_z + wall_d && z + d > wall_z;
     let next_x = x + amount;
-    if amount > 0 && overlap_y && overlap_z && x + w <= wall_x && next_x + w > wall_x { return wall_x - w; }
-    if amount < 0 && overlap_y && overlap_z && x >= wall_x + wall_w && next_x < wall_x + wall_w { return wall_x + wall_w; }
+    if (amount > 0 && overlap_y && overlap_z && x + w <= wall_x && next_x + w > wall_x) { return wall_x - w; }
+    if (amount < 0 && overlap_y && overlap_z && x >= wall_x + wall_w && next_x < wall_x + wall_w) { return wall_x + wall_w; }
     return next_x;
 }
 
@@ -58,8 +58,8 @@ fn aabb3d_resolve_y(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64,
     let overlap_x = x < wall_x + wall_w && x + w > wall_x;
     let overlap_z = z < wall_z + wall_d && z + d > wall_z;
     let next_y = y + amount;
-    if amount > 0 && overlap_x && overlap_z && y + h <= wall_y && next_y + h > wall_y { return wall_y - h; }
-    if amount < 0 && overlap_x && overlap_z && y >= wall_y + wall_h && next_y < wall_y + wall_h { return wall_y + wall_h; }
+    if (amount > 0 && overlap_x && overlap_z && y + h <= wall_y && next_y + h > wall_y) { return wall_y - h; }
+    if (amount < 0 && overlap_x && overlap_z && y >= wall_y + wall_h && next_y < wall_y + wall_h) { return wall_y + wall_h; }
     return next_y;
 }
 
@@ -68,7 +68,7 @@ fn aabb3d_resolve_z(x: i64, y: i64, z: i64, w: i64, h: i64, d: i64, amount: i64,
     let overlap_x = x < wall_x + wall_w && x + w > wall_x;
     let overlap_y = y < wall_y + wall_h && y + h > wall_y;
     let next_z = z + amount;
-    if amount > 0 && overlap_x && overlap_y && z + d <= wall_z && next_z + d > wall_z { return wall_z - d; }
-    if amount < 0 && overlap_x && overlap_y && z >= wall_z + wall_d && next_z < wall_z + wall_d { return wall_z + wall_d; }
+    if (amount > 0 && overlap_x && overlap_y && z + d <= wall_z && next_z + d > wall_z) { return wall_z - d; }
+    if (amount < 0 && overlap_x && overlap_y && z >= wall_z + wall_d && next_z < wall_z + wall_d) { return wall_z + wall_d; }
     return next_z;
 }
