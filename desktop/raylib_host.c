@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         if (IsKeyPressed(KEY_S)) execute(source,"z_plus");
         if (IsKeyPressed(KEY_Q)) execute(source,"y_plus");
         if (IsKeyPressed(KEY_E)) execute(source,"y_minus");
-        if (grid_w>0 && GetTime()-last_tick>=0.5) { execute(source,"__cplus_tick"); last_tick=GetTime(); }
+        if (grid_w>0 && GetTime()-last_tick>=0.8) { execute(source,"__cplus_tick"); last_tick=GetTime(); }
         BeginDrawing(); ClearBackground((Color){18,22,32,255});
         if (grid_w>0) {
             BeginMode3D(camera);

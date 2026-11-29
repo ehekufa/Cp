@@ -670,16 +670,57 @@ static void submit_face(const float points[4][2], uint32_t color) {
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
+static void project_scene3d(float x, float y, float z, float ox, float oy, float sx, float cell, float sy, float *screen_x, float *screen_y) {
+    *screen_x = ox + (x - z) * sx;
+    *screen_y = oy + (x + z) * cell * 0.25f - y * sy;
+}
+
+static void submit_scene3d_line(float x1, float y1, float x2, float y2, float thickness, uint32_t color) {
+    const float dx = x2 - x1, dy = y2 - y1;
+    const float length = sqrtf(dx * dx + dy * dy);
+    if (length < 0.01f) return;
+    const float px = -dy * thickness * 0.5f / length;
+    const float py = dx * thickness * 0.5f / length;
+    const float points[4][2] = {{x1 + px, y1 + py}, {x2 + px, y2 + py}, {x2 - px, y2 - py}, {x1 - px, y1 - py}};
+    submit_face(points, color);
+}
+
+static void draw_scene3d_edge(float x1, float y1, float z1, float x2, float y2, float z2,
+                              float ox, float oy, float sx, float cell, float sy, float thickness, uint32_t color) {
+    float px1, py1, px2, py2;
+    project_scene3d(x1, y1, z1, ox, oy, sx, cell, sy, &px1, &py1);
+    project_scene3d(x2, y2, z2, ox, oy, sx, cell, sy, &px2, &py2);
+    submit_scene3d_line(px1, py1, px2, py2, thickness, color);
+}
+
 static void render_scene3d(float width, float height, float scale) {
-    const float cell = fminf(width / (scene3d_width + scene3d_depth + 3.0f), height / (scene3d_height * 0.72f + (scene3d_width + scene3d_depth) * 0.38f + 4.0f * scale));
-    const float sx = cell * 0.48f, sz = cell * 0.48f, sy = cell * 0.58f;
+    const float cell = fminf(width / (scene3d_width + scene3d_depth + 2.0f), height * 0.60f / (scene3d_height * 0.58f + (scene3d_width + scene3d_depth) * 0.25f + 2.0f));
+    const float sx = cell * 0.48f, sy = cell * 0.58f;
     const float ox = width * 0.5f - (scene3d_width - scene3d_depth) * sx * 0.5f;
-    const float oy = height * 0.52f + (scene3d_width + scene3d_depth) * cell * 0.12f;
-    rounded_rectangle(width * 0.06f, height * 0.08f, width * 0.88f, height * 0.78f, 22.0f * scale, dark_theme ? 0xff211b2a : 0xfff7f2fa);
+    const float center_y = height * 0.28f;
+    const float oy = center_y + scene3d_height * sy * 0.5f - (scene3d_width + scene3d_depth) * cell * 0.125f;
+    const uint32_t grid_color = dark_theme ? 0xff697487u : 0xffb5bfccu;
+    const uint32_t edge_color = dark_theme ? 0xffc1caddu : 0xff667487u;
+    rounded_rectangle(width * 0.06f, height * 0.06f, width * 0.88f, height * 0.78f, 22.0f * scale, dark_theme ? 0xff211b2a : 0xfff7f2fa);
+
+    // An explicit floor grid and a wireframe ceiling show all three scene bounds.
+    for (int x = 0; x <= scene3d_width; ++x)
+        draw_scene3d_edge((float)x, 0, 0, (float)x, 0, (float)scene3d_depth, ox, oy, sx, cell, sy, 1.35f * scale, grid_color);
+    for (int z = 0; z <= scene3d_depth; ++z)
+        draw_scene3d_edge(0, 0, (float)z, (float)scene3d_width, 0, (float)z, ox, oy, sx, cell, sy, 1.35f * scale, grid_color);
+    draw_scene3d_edge(0, (float)scene3d_height, 0, (float)scene3d_width, (float)scene3d_height, 0, ox, oy, sx, cell, sy, 2.2f * scale, edge_color);
+    draw_scene3d_edge((float)scene3d_width, (float)scene3d_height, 0, (float)scene3d_width, (float)scene3d_height, (float)scene3d_depth, ox, oy, sx, cell, sy, 2.2f * scale, edge_color);
+    draw_scene3d_edge((float)scene3d_width, (float)scene3d_height, (float)scene3d_depth, 0, (float)scene3d_height, (float)scene3d_depth, ox, oy, sx, cell, sy, 2.2f * scale, edge_color);
+    draw_scene3d_edge(0, (float)scene3d_height, (float)scene3d_depth, 0, (float)scene3d_height, 0, ox, oy, sx, cell, sy, 2.2f * scale, edge_color);
+    for (int corner = 0; corner < 4; ++corner) {
+        const float x = (corner & 1) ? (float)scene3d_width : 0.0f;
+        const float z = (corner & 2) ? (float)scene3d_depth : 0.0f;
+        draw_scene3d_edge(x, 0, z, x, (float)scene3d_height, z, ox, oy, sx, cell, sy, 2.2f * scale, edge_color);
+    }
     for (int i = 0; i < scene3d_box_count; ++i) {
         const CguiBox3D *b = &scene3d_boxes[i];
         float x0 = ox + (b->x - b->z) * sx, y0 = oy + (b->x + b->z) * cell * 0.25f - b->y * sy;
-        float dx = b->width * sx, dz = b->depth * sz, dy = b->height * sy;
+        float dx = b->width * sx, dz = b->depth * sx, dy = b->height * sy;
         float top[4][2] = {{x0, y0-dy}, {x0+dx, y0-dy+dx*0.52f}, {x0+dx-dz, y0-dy+(dx+dz)*0.52f}, {x0-dz, y0-dy+dz*0.52f}};
         float right[4][2] = {{x0+dx, y0-dy+dx*0.52f}, {x0+dx-dz, y0-dy+(dx+dz)*0.52f}, {x0+dx-dz, y0+(dx+dz)*0.52f}, {x0+dx, y0+dx*0.52f}};
         float left[4][2] = {{x0-dz, y0-dy+dz*0.52f}, {x0+dx-dz, y0-dy+(dx+dz)*0.52f}, {x0+dx-dz, y0+(dx+dz)*0.52f}, {x0-dz, y0+dz*0.52f}};
@@ -687,7 +728,7 @@ static void render_scene3d(float width, float height, float scale) {
         uint32_t top_c = 0xff000000u | ((((c >> 16) & 255u) * 11u / 10u > 255u ? 255u : ((c >> 16) & 255u) * 11u / 10u) << 16) | ((((c >> 8) & 255u) * 11u / 10u > 255u ? 255u : ((c >> 8) & 255u) * 11u / 10u) << 8) | ((c & 255u) * 11u / 10u > 255u ? 255u : (c & 255u) * 11u / 10u);
         submit_face(left, c); submit_face(right, (c & 0xff000000u) | ((c & 0xfefefeu) >> 1)); submit_face(top, top_c);
     }
-    text_line("3D GRID", width * 0.11f, height * 0.13f, 11.0f * scale, width * 0.7f, 0xff716879);
+    text_line("3D GRID", width * 0.10f, height * 0.10f, 12.0f * scale, width * 0.7f, 0xffaeb8c8);
 }
 
 void cgui_gl_clear_images(void) {

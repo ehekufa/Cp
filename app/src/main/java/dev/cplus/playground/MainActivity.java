@@ -52,7 +52,7 @@ public final class MainActivity extends Activity {
                 if (!scene3dActive || !activityVisible || destroyed) return;
                 CguiBridge.ProgramResult result = CguiBridge.runProgram(activeSource, "__cplus_tick");
                 showProgramResult(result);
-                if (scene3dActive && activityVisible && !destroyed) mainHandler.postDelayed(this, 500);
+                if (scene3dActive && activityVisible && !destroyed) mainHandler.postDelayed(this, 800);
             });
         }
     };
@@ -175,7 +175,7 @@ public final class MainActivity extends Activity {
         boolean had3dScene = scene3dActive;
         scene3dActive = result.sceneWidth > 0 && result.sceneHeight > 0 && result.sceneDepth > 0;
         if (!scene3dActive) mainHandler.removeCallbacks(scene3dTicker);
-        else if (!had3dScene && activityVisible) mainHandler.postDelayed(scene3dTicker, 500);
+        else if (!had3dScene && activityVisible) mainHandler.postDelayed(scene3dTicker, 800);
         if (result.launchSnake) {
             runOnUiThread(this::showSnakeGame);
             return;
@@ -499,7 +499,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityVisible = true;
-        if (scene3dActive) mainHandler.postDelayed(scene3dTicker, 500);
+        if (scene3dActive) mainHandler.postDelayed(scene3dTicker, 800);
         if (surface != null) surface.onResume();
     }
 

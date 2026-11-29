@@ -13,7 +13,7 @@ fn main() {
 }
 ```
 
-`scene3d(width, height, depth)` starts a bounded scene; `box3d(...)` emits a solid RGB box within those dimensions. A call replaces the previous frame's geometry, so draw the full scene every run. `tick()` is a hidden host event (not a visible button) emitted on a 500 ms cadence by the 3D hosts. Globals persist between button/tick events. The `examples/snake_3d.cp` sample demonstrates a complete 3-axis game, six direction controls, collision checks, food, score, and restart.
+`scene3d(width, height, depth)` starts a bounded scene; `box3d(...)` emits a solid RGB box within those dimensions. A call replaces the previous frame's geometry, so draw the full scene every run. `tick()` is a hidden host event (not a visible button) emitted on a 800 ms cadence by the 3D hosts. Globals persist between button/tick events. The `examples/snake_3d.cp` sample demonstrates a complete 3-axis game, six direction controls, collision checks, food, score, and restart.
 
 Coordinates use an integer grid with positive X, Y, and Z. RGB colors are `0xRRGGBB`; dimensions and boxes are validated before rendering. Scene volume is capped at 4096 cells and a frame at 1024 boxes.
 
