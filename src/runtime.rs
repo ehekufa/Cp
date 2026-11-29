@@ -1,10 +1,10 @@
-use std::{cell::RefCell, collections::HashMap, ffi::CString, sync::{Arc, Mutex, OnceLock}};
+use std::{cell::RefCell, collections::HashMap, ffi::CString, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}, time::Instant};
 use std::ffi::c_void;
 
 use super::{compile, FfiFunction, FfiParam};
 
 #[derive(Clone, Debug)]
-enum RuntimeValue { Int(i64), Bool(bool), Str(String), IntArray(Arc<Mutex<ArrayStorage>>) }
+enum RuntimeValue { Int(i64), F64(f64), Bool(bool), Str(String), IntArray(Arc<Mutex<ArrayStorage>>) }
 
 #[derive(Debug)]
 struct ArrayStorage { values: Vec<i64>, manual: bool, freed: bool }
@@ -200,12 +200,23 @@ unsafe fn invoke_ffi_i64(address: *mut c_void, args: &[usize]) -> Result<i64, St
     Ok(result)
 }
 
+fn monotonic_millis() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis().min(i64::MAX as u128) as i64
+}
+
 fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<RuntimeValue, String>> {
     const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
     let fail = |message: String| -> Option<Result<RuntimeValue, String>> { Some(Err(message)) };
     let string_arg = |index: usize| -> Result<String, String> {
         match args.get(index) {
             Some(RuntimeValue::Str(value)) => Ok(value.clone()),
+            _ => Err(format!("неверный тип аргумента {} функции {name}", index + 1)),
+        }
+    };
+    let float_arg = |index: usize| -> Result<f64, String> {
+        match args.get(index) {
+            Some(RuntimeValue::F64(value)) => Ok(*value),
             _ => Err(format!("неверный тип аргумента {} функции {name}", index + 1)),
         }
     };
@@ -269,6 +280,47 @@ fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<Run
             [RuntimeValue::Bool(value)] => Ok(RuntimeValue::Str(value.to_string())),
             _ => Err(format!("неверный тип аргумента функции {name}")),
         },
+        "sin" | "cos" | "sqrt" | "abs_f64" => match float_arg(0) {
+            Ok(value) if args.len() == 1 => Ok(RuntimeValue::F64(match name { "sin" => value.sin(), "cos" => value.cos(), "sqrt" => value.sqrt(), _ => value.abs() })),
+            Ok(_) => Err(format!("{name} ожидает один аргумент")),
+            Err(error) => Err(error),
+        },
+        "atan2" => match (float_arg(0), float_arg(1)) {
+            (Ok(y), Ok(x)) if args.len() == 2 => Ok(RuntimeValue::F64(y.atan2(x))),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            _ => Err("atan2 ожидает два аргумента f64".into()),
+        },
+        "rand" => {
+            if !args.is_empty() { return fail("rand не принимает аргументы".into()); }
+            static STATE: AtomicU64 = AtomicU64::new(0);
+            let mut state = STATE.load(Ordering::Relaxed);
+            loop {
+                if state == 0 {
+                    state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default().as_nanos() as u64 | 1;
+                }
+                let mut next = state;
+                next ^= next << 13;
+                next ^= next >> 7;
+                next ^= next << 17;
+                match STATE.compare_exchange_weak(state, next, Ordering::Relaxed, Ordering::Relaxed) {
+                    Ok(_) => break Ok(RuntimeValue::F64((next >> 11) as f64 / ((1u64 << 53) as f64))),
+                    Err(actual) => state = actual,
+                }
+            }
+        }
+        "now_ms" => {
+            if !args.is_empty() { return fail("now_ms не принимает аргументы".into()); }
+            Ok(RuntimeValue::Int(monotonic_millis()))
+        }
+        "elapsed_ms" => match args {
+            [RuntimeValue::Int(start)] => Ok(RuntimeValue::Int(monotonic_millis().saturating_sub(*start))),
+            _ => Err("elapsed_ms ожидает одну отметку времени i64".into()),
+        },
+        "delta_seconds" => match args {
+            [RuntimeValue::Int(start)] => Ok(RuntimeValue::F64(monotonic_millis().saturating_sub(*start) as f64 / 1000.0)),
+            _ => Err("delta_seconds ожидает одну отметку времени i64".into()),
+        },
         _ => return None,
     };
     Some(result)
@@ -326,6 +378,9 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
     for token in postfix.split_whitespace() {
         if let Some(value) = token.strip_prefix('N') {
             stack.push(RuntimeValue::Int(value.parse().map_err(|_| format!("неверное целое в IR: {value}"))?));
+        } else if let Some(value) = token.strip_prefix('D') {
+            let bits = u64::from_str_radix(value, 16).map_err(|_| format!("неверный f64 в IR: {value}"))?;
+            stack.push(RuntimeValue::F64(f64::from_bits(bits)));
         } else if let Some(value) = token.strip_prefix('A').filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())) {
             let count: usize = value.parse().map_err(|_| format!("неверный размер массива в IR: {value}"))?;
             if count > 4096 || stack.len() < count { return Err("недопустимый размер массива в IR".into()); }
@@ -393,6 +448,7 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let value = stack.pop().ok_or_else(|| "неполное унарное выражение в IR".to_owned())?;
             match (token, value) {
                 ("UNARY_NEG", RuntimeValue::Int(value)) => stack.push(RuntimeValue::Int(value.checked_neg().ok_or_else(|| "переполнение унарного минуса".to_owned())?)),
+                ("UNARY_NEG", RuntimeValue::F64(value)) => stack.push(RuntimeValue::F64(-value)),
                 ("LOGICAL_NOT", RuntimeValue::Bool(value)) => stack.push(RuntimeValue::Bool(!value)),
                 _ => return Err(format!("неверный тип для унарного оператора {token}")),
             }
@@ -412,7 +468,11 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
                     }.ok_or_else(|| format!("ошибка целочисленной операции: {left} {operator} {right}"))?;
                     stack.push(RuntimeValue::Int(value));
                 }
-                _ => return Err("+ объединяет две строки или арифметику целых чисел".into()),
+                ("+", RuntimeValue::F64(left), RuntimeValue::F64(right)) => stack.push(RuntimeValue::F64(left + right)),
+                ("-", RuntimeValue::F64(left), RuntimeValue::F64(right)) => stack.push(RuntimeValue::F64(left - right)),
+                ("*", RuntimeValue::F64(left), RuntimeValue::F64(right)) => stack.push(RuntimeValue::F64(left * right)),
+                ("/", RuntimeValue::F64(left), RuntimeValue::F64(right)) => stack.push(RuntimeValue::F64(left / right)),
+                _ => return Err("оператор + объединяет строки; арифметика требует двух чисел одного типа".into()),
             }
         } else if matches!(token, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||") {
             let right = stack.pop().ok_or_else(|| "неполное сравнение в IR".to_owned())?;
@@ -420,6 +480,12 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let result = match (token, left, right) {
                 ("==", RuntimeValue::Int(a), RuntimeValue::Int(b)) => a == b,
                 ("!=", RuntimeValue::Int(a), RuntimeValue::Int(b)) => a != b,
+                ("==", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a == b,
+                ("!=", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a != b,
+                ("<", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a < b,
+                ("<=", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a <= b,
+                (">", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a > b,
+                (">=", RuntimeValue::F64(a), RuntimeValue::F64(b)) => a >= b,
                 ("<", RuntimeValue::Int(a), RuntimeValue::Int(b)) => a < b,
                 ("<=", RuntimeValue::Int(a), RuntimeValue::Int(b)) => a <= b,
                 (">", RuntimeValue::Int(a), RuntimeValue::Int(b)) => a > b,
@@ -485,11 +551,12 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
         if steps > STEP_LIMIT { return Err("превышен лимит выполнения 10 миллионов инструкций".into()); }
         let fields: Vec<&str> = lines[pc].split('\t').collect();
         match fields.as_slice() {
-            [opcode @ ("PERSIST_I" | "PERSIST_B" | "PERSIST_S" | "PERSIST_A"), name, expr] => {
+            [opcode @ ("PERSIST_I" | "PERSIST_F" | "PERSIST_B" | "PERSIST_S" | "PERSIST_A"), name, expr] => {
                 if !variables.contains_key(*name) {
                     let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
                     let matches_opcode = match *opcode {
                         "PERSIST_I" => matches!(&value, RuntimeValue::Int(_)),
+                        "PERSIST_F" => matches!(&value, RuntimeValue::F64(_)),
                         "PERSIST_B" => matches!(&value, RuntimeValue::Bool(_)),
                         "PERSIST_S" => matches!(&value, RuntimeValue::Str(_)),
                         "PERSIST_A" => matches!(&value, RuntimeValue::IntArray(_)),
@@ -503,6 +570,10 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 value @ RuntimeValue::Int(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалось целое значение для {name}")),
             },
+            ["LET_F", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+                value @ RuntimeValue::F64(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
+                _ => return Err(format!("ожидалось значение f64 для {name}")),
+            },
             ["LET_B", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 value @ RuntimeValue::Bool(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалось логическое значение для {name}")),
@@ -515,10 +586,10 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 value @ RuntimeValue::IntArray(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидался целочисленный массив для {name}")),
             },
-            ["SET_I", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] | ["SET_A", name, expr] => {
+            ["SET_I", name, expr] | ["SET_F", name, expr] | ["SET_B", name, expr] | ["SET_S", name, expr] | ["SET_A", name, expr] => {
                 let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
                 let old = variables.get(*name).ok_or_else(|| format!("неизвестная переменная в IR: {name}"))?;
-                let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)) | (RuntimeValue::IntArray(_), RuntimeValue::IntArray(_)));
+                let same_type = matches!((old, &value), (RuntimeValue::Int(_), RuntimeValue::Int(_)) | (RuntimeValue::F64(_), RuntimeValue::F64(_)) | (RuntimeValue::Bool(_), RuntimeValue::Bool(_)) | (RuntimeValue::Str(_), RuntimeValue::Str(_)) | (RuntimeValue::IntArray(_), RuntimeValue::IntArray(_)));
                 if !same_type { return Err(format!("несовпадение типов при присваивании {name}")); }
                 variables.insert((*name).to_owned(), value);
             }
@@ -552,6 +623,10 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
             ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
                 _ => return Err("print ожидал целое значение".into()),
+            },
+            ["PRINT_F", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
+                RuntimeValue::F64(value) => { output.push_str(&value.to_string()); output.push('\n'); }
+                _ => return Err("print ожидал значение f64".into()),
             },
             ["PRINT_B", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Bool(value) => { output.push_str(if value { "true\n" } else { "false\n" }); }
@@ -695,7 +770,7 @@ fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<Strin
         let (name, target, args) = match fields.as_slice() {
             ["CALL", name] => (*name, None, &fields[2..]),
             ["CALL", name, rest @ ..] => (*name, None, rest),
-            [opcode, name, target, rest @ ..] if opcode.starts_with("CALL_RET_") => (*name, Some((*target, match *opcode { "CALL_RET_I" => "SET_I", "CALL_RET_B" => "SET_B", "CALL_RET_S" => "SET_S", _ => return Err(format!("неизвестный тип возврата в IR: {opcode}")) })), rest),
+            [opcode, name, target, rest @ ..] if opcode.starts_with("CALL_RET_") => (*name, Some((*target, match *opcode { "CALL_RET_I" => "SET_I", "CALL_RET_F" => "SET_F", "CALL_RET_B" => "SET_B", "CALL_RET_S" => "SET_S", _ => return Err(format!("неизвестный тип возврата в IR: {opcode}")) })), rest),
             _ => { expanded.push(line.clone()); continue; }
         };
         let args = if target.is_some() && args.last() == Some(&"") { &args[..args.len() - 1] } else { args };
@@ -720,7 +795,7 @@ fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<Strin
                 ["LABEL", label] | ["JUMP", label] => format!("{}\t{}", fields[0], label_map.get(*label).map(String::as_str).unwrap_or(*label)),
                 ["JUMP_IF_FALSE", expr, label] => format!("JUMP_IF_FALSE\t{expr}\t{}", label_map.get(*label).map(String::as_str).unwrap_or(*label)),
                 ["RETURN"] => format!("FUNCTION_RETURN\t{return_label}"),
-                ["RETURN_I" | "RETURN_B" | "RETURN_S", expr] => {
+                ["RETURN_I" | "RETURN_F" | "RETURN_B" | "RETURN_S", expr] => {
                     if let Some((target, set_opcode)) = target { format!("{set_opcode}\t{target}\t{expr}\nFUNCTION_RETURN\t{return_label}") }
                     else { format!("FUNCTION_RETURN\t{return_label}") }
                 }
@@ -732,7 +807,7 @@ fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<Strin
         expanded.push("SCOPE_BEGIN".to_owned());
         for (param, arg) in params.iter().zip(args) {
             let (param_name, param_type) = param.split_once(':').ok_or_else(|| format!("неверный тип параметра функции {name}"))?;
-            let opcode = match param_type { "i64" => "LET_I", "bool" => "LET_B", "str" => "LET_S", "i64[]" => "LET_A", _ => return Err(format!("неподдерживаемый тип параметра {param_type}")) };
+            let opcode = match param_type { "i64" => "LET_I", "f64" => "LET_F", "bool" => "LET_B", "str" => "LET_S", "i64[]" => "LET_A", _ => return Err(format!("неподдерживаемый тип параметра {param_type}")) };
             expanded.push(format!("{opcode}\t{param_name}\t{arg}"));
         }
         let renamed_body: Vec<String> = renamed_body.iter().flat_map(|line| line.split('\n').map(str::to_owned)).collect();

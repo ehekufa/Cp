@@ -45,6 +45,10 @@ fn main() {
 
 `import "json";` предоставляет проверяемые JSON-поля (`json_get_raw`, `json_get_string`, `json_get_i64`, `json_get_bool`, `json_has`) и экранирование/сборку scalar-значений. `import "fs";` предоставляет `read_file`, `write_file` и `file_exists` с лимитом файла 16 МиБ. Подробная семантика и пример — [`docs/stdlib-json-fs.md`](docs/stdlib-json-fs.md), полный пример — [`examples/json_fs.cp`](examples/json_fs.cp). На этом этапе API работает в IR-интерпретаторе; parity для C/Singularity backend ещё не заявлен.
 
+## Плавающая точка, math и time
+
+Добавлен scalar `f64` (литералы, арифметика, сравнения, функции и поля `struct`) и модули `import "math";` / `import "time";` для `sin`, `cos`, `sqrt`, `atan2`, `rand` и monotonic timer API. Эта реализация пока работает в IR-интерпретаторе; native C/Singularity parity ещё не готов. Точный список и ограничения — [`docs/stdlib-math-time.md`](docs/stdlib-math-time.md), запускаемый пример — [`examples/float_math.cp`](examples/float_math.cp).
+
 ## Raylib и 3D
 
 `scene3d`/`box3d` задают лёгкий C+ API общей 3D-сцены; `tick()` позволяет отделить пошаговую игровую логику от цикла host. `Joystick(x, y, size, "purpose")` создаёт аналоговый сенсорный/мышиный стик с нормализованным центром X/Y в диапазоне 0..1000 и диаметром Size в dp; строковый purpose — уникальное назначение/id, которое читается через `joystick_x`, `joystick_y` (ось от -100 до 100) и `joystick_active`. Для desktop добавлен Raylib 5.5 host: Raylib рендерит 3D-сцену и управляет одним окном/OpenGL-контекстом, а после `EndMode3D` поверх сцены рисуется 2D overlay через общий cgui widget core и desktop-renderer на Raylib. Кнопки и статусы идут через cgui; джойстики пока остаются специализированными игровыми контролами. Android-приложение не менялось и продолжает рисовать свой интерфейс через `app/src/main/cpp/cgui_gl.c`; общий renderer-файл GLES пока не переносился в desktop. Raylib исходники лежат в `third_party/raylib` и включают upstream LICENSE. На Android команда сцены идёт в GLES3 renderer, а стики и кнопки обрабатывает host. Полный twin-stick пример — `examples/capsule_shooter.cp` (Android запускает `test/capsule_shooter.cp`).

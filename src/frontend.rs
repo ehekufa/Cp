@@ -11,10 +11,10 @@ pub use runtime::{run_source, run_source_with_event};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Ty { Int, Bool, Str, IntArray, Struct(usize) }
+enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize) }
 
 fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
-    use Ty::{Bool, Int, Str};
+    use Ty::{Bool, F64, Int, Str};
     let signature = match name {
         "read_file" => ("fs", vec![Str], Str),
         "write_file" => ("fs", vec![Str, Str], Bool),
@@ -25,15 +25,21 @@ fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
         "json_quote" => ("json", vec![Str], Str),
         "json_number" => ("json", vec![Int], Str),
         "json_boolean" => ("json", vec![Bool], Str),
+        "sin" | "cos" | "sqrt" | "abs_f64" => ("math", vec![F64], F64),
+        "atan2" => ("math", vec![F64, F64], F64),
+        "rand" => ("math", vec![], F64),
+        "now_ms" => ("time", vec![], Int),
+        "elapsed_ms" => ("time", vec![Int], Int),
+        "delta_seconds" => ("time", vec![Int], F64),
         _ => return None,
     };
     Some(signature)
 }
-fn encode_ty(ty: Ty) -> &'static str { match ty { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct" } }
+fn encode_ty(ty: Ty) -> &'static str { match ty { Ty::Int => "i64", Ty::F64 => "f64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct" } }
 fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize) -> Option<Ty> {
     if let Some(Token::Ident(name)) = tokens.get(*cursor) {
         *cursor += 1;
-        return match name.as_str() { "i64" | "int" => Some(Ty::Int), "bool" => Some(Ty::Bool), "str" => Some(Ty::Str), _ => None };
+        return match name.as_str() { "i64" | "int" => Some(Ty::Int), "f64" => Some(Ty::F64), "bool" => Some(Ty::Bool), "str" => Some(Ty::Str), _ => None };
     }
     if tokens.get(*cursor) == Some(&Token::LBracket) && tokens.get(*cursor + 1) == Some(&Token::Ident("i64".into())) && tokens.get(*cursor + 2) == Some(&Token::RBracket) {
         *cursor += 3; return Some(Ty::IntArray);
@@ -45,7 +51,7 @@ pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
-enum Expr { Int(i64), Bool(bool), Str(String), Array(Vec<Expr>), StructInit(String, Vec<(String, Expr)>), Field(String, String), AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
+enum Expr { Int(i64), Float(f64), Bool(bool), Str(String), Array(Vec<Expr>), StructInit(String, Vec<(String, Expr)>), Field(String, String), AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
 #[derive(Clone)]
 struct LoopContext { continue_label: usize, break_label: usize, scope_depth: usize }
 struct Parser { tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>, scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
@@ -76,6 +82,7 @@ impl Parser {
         let name = self.ident(what)?;
         match name.as_str() {
             "i64" | "int" => Ok(Ty::Int),
+            "f64" => Ok(Ty::F64),
             "bool" => Ok(Ty::Bool),
             "str" => Ok(Ty::Str),
             _ => self.struct_names.get(&name).copied().map(Ty::Struct).ok_or_else(|| format!("неизвестный тип {name}")),
@@ -121,8 +128,8 @@ impl Parser {
             self.vars.insert(field_var.clone(), ty);
             if mutable { self.mutable_vars.insert(field_var.clone()); }
             let opcode = match (global, ty) {
-                (true, Ty::Int) => "GLOBAL_I", (true, Ty::Bool) => "GLOBAL_B", (true, Ty::Str) => "GLOBAL_S", (true, Ty::IntArray) => "GLOBAL_A",
-                (false, Ty::Int) => "LET_I", (false, Ty::Bool) => "LET_B", (false, Ty::Str) => "LET_S", (false, Ty::IntArray) => "LET_A",
+                (true, Ty::Int) => "GLOBAL_I", (true, Ty::F64) => "GLOBAL_F", (true, Ty::Bool) => "GLOBAL_B", (true, Ty::Str) => "GLOBAL_S", (true, Ty::IntArray) => "GLOBAL_A",
+                (false, Ty::Int) => "LET_I", (false, Ty::F64) => "LET_F", (false, Ty::Bool) => "LET_B", (false, Ty::Str) => "LET_S", (false, Ty::IntArray) => "LET_A",
                 (_, Ty::Struct(_)) => return Err("вложенные struct пока не поддерживаются".into()),
             };
             let encoded = self.lower_expr(value)?;
@@ -248,7 +255,7 @@ impl Parser {
                 if matches!(ty, Ty::Struct(_)) {
                     self.bind_struct_initializer(&name, is_mutable, &expr, true)?;
                 } else {
-                    let opcode = match ty { Ty::Int => "GLOBAL_I", Ty::Bool => "GLOBAL_B", Ty::Str => "GLOBAL_S", Ty::IntArray => "GLOBAL_A", Ty::Struct(_) => unreachable!() };
+                    let opcode = match ty { Ty::Int => "GLOBAL_I", Ty::F64 => "GLOBAL_F", Ty::Bool => "GLOBAL_B", Ty::Str => "GLOBAL_S", Ty::IntArray => "GLOBAL_A", Ty::Struct(_) => unreachable!() };
                     self.vars.insert(name.clone(), ty);
                     if is_mutable { self.mutable_vars.insert(name.clone()); }
                     let encoded = self.lower_expr(&expr)?;
@@ -269,7 +276,7 @@ impl Parser {
                     self.expect(Token::RBracket, "]")?;
                     Ty::IntArray
                 } else {
-                    match self.ident("тип параметра i64, bool или str")?.as_str() { "i64" | "int" => Ty::Int, "bool" => Ty::Bool, "str" => Ty::Str, other => return Err(format!("неподдерживаемый тип параметра {other}")) }
+                    match self.ident("тип параметра i64, f64, bool или str")?.as_str() { "i64" | "int" => Ty::Int, "f64" => Ty::F64, "bool" => Ty::Bool, "str" => Ty::Str, other => return Err(format!("неподдерживаемый тип параметра {other}")) }
                 };
                 if params.iter().any(|(existing, _)| existing == &param) { return Err(format!("параметр {param} объявлен повторно")); }
                 params.push((param, ty));
@@ -279,7 +286,7 @@ impl Parser {
             let return_type = if self.eat(Token::Minus) {
                 self.expect(Token::Greater, ">")?;
                 let ty = self.parse_type("тип возврата функции")?;
-                if !matches!(ty, Ty::Int | Ty::Bool | Ty::Str) { return Err("функции пока возвращают только i64, bool или str".into()); }
+                if !matches!(ty, Ty::Int | Ty::F64 | Ty::Bool | Ty::Str) { return Err("функции пока возвращают только i64, f64, bool или str".into()); }
                 Some(ty)
             } else { None };
             if name == "main" && return_type.is_some() { return Err("fn main пока не может возвращать значение".into()); }
@@ -665,7 +672,7 @@ impl Parser {
                 if matches!(ty, Ty::Struct(_)) {
                     self.bind_struct_initializer(&name, is_mutable, &expr, false)?;
                 } else {
-                    let opcode = match ty { Ty::Int => "LET_I", Ty::Bool => "LET_B", Ty::Str => "LET_S", Ty::IntArray => "LET_A", Ty::Struct(_) => unreachable!() };
+                    let opcode = match ty { Ty::Int => "LET_I", Ty::F64 => "LET_F", Ty::Bool => "LET_B", Ty::Str => "LET_S", Ty::IntArray => "LET_A", Ty::Struct(_) => unreachable!() };
                     self.vars.insert(name.clone(), ty);
                     if is_mutable { self.mutable_vars.insert(name.clone()); }
                     let encoded = self.lower_expr(&expr)?;
@@ -680,7 +687,7 @@ impl Parser {
                 if self.in_task && contains_variable(&expr) {
                     return Err("spawn-блоки пока не захватывают переменные из внешнего кода".into());
                 }
-                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) => return Err("печать этого типа C+ пока не поддерживается".into()) };
+                let opcode = match self.ty(&expr)? { Ty::Int => "PRINT_I", Ty::F64 => "PRINT_F", Ty::Bool => "PRINT_B", Ty::Str => "PRINT_S", Ty::IntArray | Ty::Struct(_) => return Err("печать этого типа C+ пока не поддерживается".into()) };
                 let encoded = self.lower_expr(&expr)?;
                 self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
             }
@@ -708,7 +715,7 @@ impl Parser {
                     let actual = self.ty(&value)?;
                     if Some(actual) != expected { return Err(format!("return функции ожидает {}, получен {:?}", encode_ty(expected.unwrap()), actual)); }
                     let encoded = self.lower_expr(&value)?;
-                    let opcode = match actual { Ty::Int => "RETURN_I", Ty::Bool => "RETURN_B", Ty::Str => "RETURN_S", _ => return Err("функции пока возвращают только i64, bool или str".into()) };
+                    let opcode = match actual { Ty::Int => "RETURN_I", Ty::F64 => "RETURN_F", Ty::Bool => "RETURN_B", Ty::Str => "RETURN_S", _ => return Err("функции пока возвращают только i64, f64, bool или str".into()) };
                     self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
                     self.function_return_count += 1;
                 }
@@ -725,7 +732,7 @@ impl Parser {
                     let value = self.expr(0)?;
                     self.expect(Token::Semicolon, ";")?;
                     if self.ty(&value)? != field_ty { return Err(format!("поле {keyword}.{field} получает значение неверного типа")); }
-                    let opcode = match field_ty { Ty::Int => "SET_I", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("вложенные struct пока не поддерживаются".into()) };
+                    let opcode = match field_ty { Ty::Int => "SET_I", Ty::F64 => "SET_F", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("вложенные struct пока не поддерживаются".into()) };
                     let encoded = self.lower_expr(&value)?;
                     self.ir.push_str(&format!("{opcode}\t{keyword}__{field}\t{encoded}\n"));
                     return Ok(());
@@ -750,7 +757,7 @@ impl Parser {
                 let actual = self.ty(&expr)?;
                 let expected = self.vars[&keyword];
                 if actual != expected { return Err(format!("нельзя присвоить {actual:?} переменной {keyword} типа {expected:?}")); }
-                let opcode = match expected { Ty::Int => "SET_I", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("присваивание struct целиком пока не поддерживается".into()) };
+                let opcode = match expected { Ty::Int => "SET_I", Ty::F64 => "SET_F", Ty::Bool => "SET_B", Ty::Str => "SET_S", Ty::IntArray => "SET_A", Ty::Struct(_) => return Err("присваивание struct целиком пока не поддерживается".into()) };
                 let encoded = self.lower_expr(&expr)?;
                 self.ir.push_str(&format!("{opcode}\t{keyword}\t{encoded}\n"));
             }
@@ -768,6 +775,7 @@ impl Parser {
     fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut left = match self.take() {
             Token::Number(value) => Expr::Int(value),
+            Token::Float(value) => Expr::Float(value),
             Token::String(value) => Expr::Str(value),
             Token::Ident(name) if name == "unsafe" => {
                 self.expect(Token::LBrace, "{")?;
@@ -880,6 +888,7 @@ impl Parser {
     fn ty(&self, expr: &Expr) -> Result<Ty, String> {
         match expr {
             Expr::Int(_) => Ok(Ty::Int),
+            Expr::Float(_) => Ok(Ty::F64),
             Expr::Array(values) => {
                 for value in values { if self.ty(value)? != Ty::Int { return Err("массивы C+ пока содержат только целые числа".into()); } }
                 Ok(Ty::IntArray)
@@ -940,9 +949,10 @@ impl Parser {
             }
             Expr::Unsafe(value) => self.ty(value),
             Expr::Unary(op, value) => {
-                let expected = if *op == "UNARY_NEG" { Ty::Int } else { Ty::Bool };
-                if self.ty(value)? == expected { Ok(expected) }
-                else { Err(format!("оператор {} требует тип {expected:?}", if *op == "UNARY_NEG" { "-" } else { "!" })) }
+                let actual = self.ty(value)?;
+                if *op == "UNARY_NEG" && matches!(actual, Ty::Int | Ty::F64) { Ok(actual) }
+                else if *op == "LOGICAL_NOT" && actual == Ty::Bool { Ok(Ty::Bool) }
+                else { Err(format!("оператор {} не поддерживает тип {}", if *op == "UNARY_NEG" { "-" } else { "!" }, encode_ty(actual))) }
             }
             Expr::Binary(left, op, right) => {
                 let left_type = self.ty(left)?;
@@ -954,10 +964,11 @@ impl Parser {
                     "&&" | "||" => Err(format!("оператор {op} требует два значения bool")),
                     "==" | "!=" if left_type == right_type && left_type != Ty::IntArray && !matches!(left_type, Ty::Struct(_)) => Ok(Ty::Bool),
                     "==" | "!=" => Err(format!("оператор {op} сравнивает значения одного типа")),
-                    "<" | "<=" | ">" | ">=" if left_type == Ty::Int && right_type == Ty::Int => Ok(Ty::Bool),
-                    "<" | "<=" | ">" | ">=" => Err(format!("оператор {op} требует целые числа")),
+                    "<" | "<=" | ">" | ">=" if left_type == right_type && matches!(left_type, Ty::Int | Ty::F64) => Ok(Ty::Bool),
+                    "<" | "<=" | ">" | ">=" => Err(format!("оператор {op} требует два числа одного типа")),
                     "+" if left_type == Ty::Str && right_type == Ty::Str => Ok(Ty::Str),
-                    "+" | "-" | "*" | "/" if left_type == Ty::Int && right_type == Ty::Int => Ok(Ty::Int),
+                    "+" | "-" | "*" | "/" if left_type == right_type && matches!(left_type, Ty::Int | Ty::F64) => Ok(left_type),
+
                     _ => Err(format!("оператор {op} пока поддерживает только целые числа и конкатенацию строк через +")),
                 }
             }
@@ -981,11 +992,11 @@ impl Parser {
                 self.vars.insert(temp.clone(), return_type);
                 self.mutable_vars.insert(temp.clone());
                 let (opcode, default) = match return_type {
-                    Ty::Int => ("LET_I", "N0"), Ty::Bool => ("LET_B", "Bfalse"), Ty::Str => ("LET_S", "S"),
-                    _ => return Err("функции пока могут возвращать только i64, bool или str".into()),
+                    Ty::Int => ("LET_I", "N0"), Ty::F64 => ("LET_F", "D0000000000000000"), Ty::Bool => ("LET_B", "Bfalse"), Ty::Str => ("LET_S", "S"),
+                    _ => return Err("функции пока могут возвращать только i64, f64, bool или str".into()),
                 };
                 self.ir.push_str(&format!("{opcode}\t{temp}\t{default}\n"));
-                let call_opcode = match return_type { Ty::Int => "CALL_RET_I", Ty::Bool => "CALL_RET_B", Ty::Str => "CALL_RET_S", _ => unreachable!() };
+                let call_opcode = match return_type { Ty::Int => "CALL_RET_I", Ty::F64 => "CALL_RET_F", Ty::Bool => "CALL_RET_B", Ty::Str => "CALL_RET_S", _ => unreachable!() };
                 self.ir.push_str(&format!("{call_opcode}\t{name}\t{temp}\t{}\n", encoded_args.join("\t")));
                 Ok(format!("V{temp}"))
             }
@@ -1015,6 +1026,7 @@ impl Parser {
     fn postfix(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::Int(value) => out.push(format!("N{value}")),
+            Expr::Float(value) => out.push(format!("D{:016x}", value.to_bits())),
             Expr::Array(values) => {
                 for value in values { Self::postfix(value, out); }
                 out.push(format!("A{}", values.len()));
@@ -1069,7 +1081,7 @@ fn contains_variable(expr: &Expr) -> bool {
         Expr::Button(_, _) | Expr::JoystickX(_) | Expr::JoystickY(_) | Expr::JoystickActive(_) => false,
         Expr::Unsafe(value) => contains_variable(value),
         Expr::Binary(left, _, right) => contains_variable(left) || contains_variable(right),
-        Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) => false,
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => false,
     }
 }
 fn contains_ffi_call(expr: &Expr) -> bool {
@@ -1081,7 +1093,7 @@ fn contains_ffi_call(expr: &Expr) -> bool {
         Expr::Array(values) => values.iter().any(contains_ffi_call),
         Expr::Index(_, index) | Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_ffi_call(index),
         Expr::StructInit(_, fields) => fields.iter().any(|(_, value)| contains_ffi_call(value)),
-        Expr::Field(_, _) | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
+        Expr::Field(_, _) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
     }
 }
 fn contains_button(expr: &Expr) -> bool {
@@ -1093,7 +1105,7 @@ fn contains_button(expr: &Expr) -> bool {
         Expr::Array(values) => values.iter().any(contains_button),
         Expr::Index(_, index) | Expr::AllocArray(index) | Expr::ArrayLength(index) => contains_button(index),
         Expr::StructInit(_, fields) => fields.iter().any(|(_, value)| contains_button(value)),
-        Expr::Field(_, _) | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
+        Expr::Field(_, _) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
     }
 }
 fn hex(bytes: &[u8]) -> String {
@@ -1108,7 +1120,7 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
     let mut source = String::with_capacity(src.len());
     for line in src.lines() {
         match parse_import_line(line)? {
-            Some(module @ ("fs" | "json")) => { standard_modules.insert(module.to_owned()); }
+            Some(module @ ("fs" | "json" | "math" | "time")) => { standard_modules.insert(module.to_owned()); }
             Some(module) => return Err(format!("неизвестный стандартный модуль {module}; файловые include нужно загружать как проектный файл")),
             None => { source.push_str(line); source.push('\n'); }
         }
@@ -1169,7 +1181,7 @@ fn expand_project_file(
     let mut body = String::new();
     for line in source.lines() {
         match parse_import_line(line)? {
-            Some(import @ ("json" | "fs")) => {
+            Some(import @ ("json" | "fs" | "math" | "time")) => {
                 body.push_str("import \"");
                 body.push_str(import);
                 body.push_str("\";\n");
@@ -1310,6 +1322,15 @@ mod project_import_tests {
             }
         "#;
         assert_eq!(run_source(source).unwrap(), "19\n");
+    }
+
+    #[test]
+    fn f64_math_and_time_modules_work_in_the_interpreter() {
+        let output = run_source(include_str!("../examples/float_math.cp")).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(&lines[..3], &["3", "0", "1"]);
+        assert!((lines[3].parse::<f64>().unwrap() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        assert_eq!(&lines[4..], &["true", "true", "true"]);
     }
 
     #[test]

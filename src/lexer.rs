@@ -1,6 +1,6 @@
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Token {
-    Ident(String), Number(i64), String(String),
+    Ident(String), Number(i64), Float(f64), String(String),
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon, Dot, Equal, EqualEqual, Bang, BangEqual, Less, LessEqual, Greater, GreaterEqual, AndAnd, OrOr, Plus, Minus, Star, Slash, Eof,
 }
 
@@ -33,8 +33,28 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
             } else {
                 i += 1;
                 while i < chars.len() && chars[i].is_ascii_digit() { i += 1; }
+                let mut is_float = false;
+                if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|digit| digit.is_ascii_digit()) {
+                    is_float = true;
+                    i += 1;
+                    while i < chars.len() && chars[i].is_ascii_digit() { i += 1; }
+                }
+                if matches!(chars.get(i), Some('e' | 'E')) {
+                    is_float = true;
+                    i += 1;
+                    if matches!(chars.get(i), Some('+' | '-')) { i += 1; }
+                    let exponent_start = i;
+                    while i < chars.len() && chars[i].is_ascii_digit() { i += 1; }
+                    if i == exponent_start { return Err("в экспоненте ожидалась цифра".into()); }
+                }
                 let value: String = chars[start..i].iter().collect();
-                out.push(Token::Number(value.parse().map_err(|_| format!("число вне диапазона: {value}"))?));
+                if is_float {
+                    let number = value.parse::<f64>().map_err(|_| format!("неверное число с плавающей точкой: {value}"))?;
+                    if !number.is_finite() { return Err(format!("число f64 вне конечного диапазона: {value}")); }
+                    out.push(Token::Float(number));
+                } else {
+                    out.push(Token::Number(value.parse().map_err(|_| format!("число вне диапазона: {value}"))?));
+                }
             }
             continue;
         }
@@ -90,6 +110,14 @@ mod tests {
         assert_eq!(lex("0 42 0x2a 0X7fff").unwrap(), vec![
             Token::Number(0), Token::Number(42), Token::Number(42), Token::Number(32767), Token::Eof,
         ]);
+    }
+
+    #[test]
+    fn lexes_f64_decimal_and_exponent_literals() {
+        assert_eq!(lex("0.125 1e2 2.5E-1").unwrap(), vec![
+            Token::Float(0.125), Token::Float(100.0), Token::Float(0.25), Token::Eof,
+        ]);
+        assert!(lex("1e+").unwrap_err().contains("в экспоненте"));
     }
 
     #[test]

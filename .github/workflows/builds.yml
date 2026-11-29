@@ -139,6 +139,19 @@ jobs:
           grep -q '\[3D-СЦЕНА\] объём 8×6×8' <<< "$snake3d_log"
           grep -q '\[3D-КУБ\]' <<< "$snake3d_log"
 
+      - name: Smoke-test f64 math and time
+        shell: bash
+        run: |
+          output="$(cargo run ${{ matrix.target_args }} -- run examples/float_math.cp)"
+          printf '%s\n' "$output"
+          FLOAT_OUTPUT="$output" python3 - <<'PY'
+          import math, os
+          lines = os.environ['FLOAT_OUTPUT'].splitlines()
+          assert lines[:3] == ['3', '0', '1'], lines
+          assert abs(float(lines[3]) - math.pi / 4) < 1e-12, lines
+          assert lines[4:] == ['true', 'true', 'true'], lines
+          PY
+
       - name: Smoke-test for, break, and continue
         shell: bash
         run: |
