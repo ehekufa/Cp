@@ -5,11 +5,30 @@ mod lexer;
 use lexer::{lex, Token};
 #[path = "runtime.rs"]
 mod runtime;
+#[path = "json.rs"]
+mod json;
 pub use runtime::{run_source, run_source_with_event};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty { Int, Bool, Str, IntArray, Struct(usize) }
+
+fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    use Ty::{Bool, Int, Str};
+    let signature = match name {
+        "read_file" => ("fs", vec![Str], Str),
+        "write_file" => ("fs", vec![Str, Str], Bool),
+        "file_exists" => ("fs", vec![Str], Bool),
+        "json_get_raw" | "json_get_string" => ("json", vec![Str, Str], Str),
+        "json_get_i64" => ("json", vec![Str, Str], Int),
+        "json_get_bool" | "json_has" => ("json", vec![Str, Str], Bool),
+        "json_quote" => ("json", vec![Str], Str),
+        "json_number" => ("json", vec![Int], Str),
+        "json_boolean" => ("json", vec![Bool], Str),
+        _ => return None,
+    };
+    Some(signature)
+}
 fn encode_ty(ty: Ty) -> &'static str { match ty { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::IntArray => "i64[]", Ty::Struct(_) => "struct" } }
 fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize) -> Option<Ty> {
     if let Some(Token::Ident(name)) = tokens.get(*cursor) {
@@ -27,7 +46,7 @@ pub(super) enum FfiParam { I64, CStr }
 pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
 #[derive(Clone, Debug)]
 enum Expr { Int(i64), Bool(bool), Str(String), Array(Vec<Expr>), StructInit(String, Vec<(String, Expr)>), Field(String, String), AllocArray(Box<Expr>), ArrayLength(Box<Expr>), Var(String), Index(String, Box<Expr>), Call(String, Vec<Expr>), Button(String, String), JoystickX(String), JoystickY(String), JoystickActive(String), Unsafe(Box<Expr>), Unary(&'static str, Box<Expr>), Binary(Box<Expr>, String, Box<Expr>) }
-struct Parser { tokens: Vec<Token>, pos: usize, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
+struct Parser { tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, vars: HashMap<String, Ty>, mutable_vars: std::collections::HashSet<String>, ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>, function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>, struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>, current_function: Option<String>, function_return_count: usize, temp_count: usize, unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool, expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize }
 
 impl Parser {
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
@@ -830,6 +849,15 @@ impl Parser {
                     }
                     return self.function_returns.get(name).copied().flatten().ok_or_else(|| format!("void-функция {name} не возвращает значение"));
                 }
+                if let Some((module, expected, result)) = builtin_signature(name) {
+                    if !self.std_modules.contains(module) { return Err(format!("{name} требует import \"{module}\";")); }
+                    if args.len() != expected.len() { return Err(format!("{name} ожидает {} аргумент(а/ов), получено {}", expected.len(), args.len())); }
+                    for (index, (argument, expected)) in args.iter().zip(expected.iter()).enumerate() {
+                        let actual = self.ty(argument)?;
+                        if actual != *expected { return Err(format!("аргумент {} функции {name}: ожидался {}, получен {}", index + 1, encode_ty(*expected), encode_ty(actual))); }
+                    }
+                    return Ok(result);
+                }
                 let function = self.ffi_functions.get(name).ok_or_else(|| format!("необъявленная внешняя функция: {name}"))?;
                 if args.len() != function.params.len() { return Err(format!("{name} ожидает {} аргументов, получено {}", function.params.len(), args.len())); }
                 for (argument, expected) in args.iter().zip(&function.params) {
@@ -1004,8 +1032,17 @@ fn hex(bytes: &[u8]) -> String {
 }
 pub(crate) fn compile(src: &str) -> Result<String, String> {
     if src.len() > 16 * 1024 * 1024 { return Err("исходный файл превышает ограничение 16 МиБ".into()); }
-    let tokens = lex(src)?;
-    Parser { tokens, pos: 0, vars: HashMap::new(), mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
+    let mut standard_modules = HashSet::new();
+    let mut source = String::with_capacity(src.len());
+    for line in src.lines() {
+        match parse_import_line(line)? {
+            Some(module @ ("fs" | "json")) => { standard_modules.insert(module.to_owned()); }
+            Some(module) => return Err(format!("неизвестный стандартный модуль {module}; файловые include нужно загружать как проектный файл")),
+            None => { source.push_str(line); source.push('\n'); }
+        }
+    }
+    let tokens = lex(&source)?;
+    Parser { tokens, pos: 0, std_modules: standard_modules, vars: HashMap::new(),  mutable_vars: std::collections::HashSet::new(), ffi_functions: HashMap::new(), function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(), struct_names: HashMap::new(), struct_defs: Vec::new(), current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0, ir: "CPLUS_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false, expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0 }.parse()
 }
 
 const MAX_PROJECT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1060,6 +1097,11 @@ fn expand_project_file(
     let mut body = String::new();
     for line in source.lines() {
         match parse_import_line(line)? {
+            Some(import @ ("json" | "fs")) => {
+                body.push_str("import \"");
+                body.push_str(import);
+                body.push_str("\";\n");
+            }
             Some(import) => {
                 let relative = Path::new(import);
                 if import.contains('\\') || import.contains(':') || relative.is_absolute() || relative.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
@@ -1165,6 +1207,21 @@ mod project_import_tests {
     #[test]
     fn manual_memory_example_runs() {
         assert_eq!(run_source(include_str!("../examples/manual_memory.cp")).unwrap(), "43\n7\n3\n");
+    }
+
+    #[test]
+    fn json_and_filesystem_standard_modules_work() {
+        let path = std::env::temp_dir().join(format!("cplus-json-fs-{}-{}.json", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = path.to_string_lossy().replace('\\', "/");
+        let source = include_str!("../examples/json_fs.cp").replace("player-save.json", &path);
+        assert_eq!(run_source(&source).unwrap(), "Ada\n42\ntrue\ntrue\n");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn standard_library_calls_require_their_module_import() {
+        let error = run_source(r#"fn main() { let exists = file_exists("missing"); }"#).unwrap_err();
+        assert!(error.contains("требует import \"fs\""), "{error}");
     }
 
     #[test]

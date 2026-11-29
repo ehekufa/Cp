@@ -139,6 +139,16 @@ jobs:
           grep -q '\[3D-СЦЕНА\] объём 8×6×8' <<< "$snake3d_log"
           grep -q '\[3D-КУБ\]' <<< "$snake3d_log"
 
+      - name: Smoke-test JSON and filesystem standard modules
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          output="$(cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" ${{ matrix.target_args }} -- run "$GITHUB_WORKSPACE/examples/json_fs.cp")"
+          printf '%s\n' "$output"
+          expected="$(printf 'Ada\n42\ntrue\ntrue')"
+          test "$output" = "$expected"
+          test -f "$RUNNER_TEMP/player-save.json"
+
       - name: Smoke-test interpreter and native backend parity
         shell: bash
         run: |

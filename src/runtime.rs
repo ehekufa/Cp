@@ -200,6 +200,80 @@ unsafe fn invoke_ffi_i64(address: *mut c_void, args: &[usize]) -> Result<i64, St
     Ok(result)
 }
 
+fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<RuntimeValue, String>> {
+    const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+    let fail = |message: String| -> Option<Result<RuntimeValue, String>> { Some(Err(message)) };
+    let string_arg = |index: usize| -> Result<String, String> {
+        match args.get(index) {
+            Some(RuntimeValue::Str(value)) => Ok(value.clone()),
+            _ => Err(format!("неверный тип аргумента {} функции {name}", index + 1)),
+        }
+    };
+    let result = match name {
+        "read_file" => {
+            let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
+            if path.is_empty() || path.contains('\0') { return fail("read_file: путь пуст или содержит NUL".into()); }
+            let file_path = std::path::Path::new(&path);
+            match std::fs::metadata(file_path) {
+                Ok(metadata) if metadata.len() > MAX_FILE_BYTES as u64 => return fail("read_file: файл превышает лимит 16 МиБ".into()),
+                Err(error) => return fail(format!("read_file `{path}`: {error}")),
+                _ => {}
+            }
+            match std::fs::read(file_path) {
+                Ok(bytes) if bytes.len() <= MAX_FILE_BYTES => String::from_utf8(bytes).map(RuntimeValue::Str)
+                    .map_err(|error| format!("read_file `{path}`: файл не является UTF-8: {error}")),
+                Ok(_) => Err("read_file: файл превышает лимит 16 МиБ".into()),
+                Err(error) => Err(format!("read_file `{path}`: {error}")),
+            }
+        }
+        "write_file" => {
+            let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
+            let contents = match string_arg(1) { Ok(contents) => contents, Err(error) => return fail(error) };
+            if path.is_empty() || path.contains('\0') { return fail("write_file: путь пуст или содержит NUL".into()); }
+            if contents.len() > MAX_FILE_BYTES { return fail("write_file: данные превышают лимит 16 МиБ".into()); }
+            std::fs::write(&path, &contents).map(|_| RuntimeValue::Bool(true))
+                .map_err(|error| format!("write_file `{path}`: {error}"))
+        }
+        "file_exists" => {
+            let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
+            if path.is_empty() || path.contains('\0') { return fail("file_exists: путь пуст или содержит NUL".into()); }
+            std::path::Path::new(&path).try_exists().map(RuntimeValue::Bool)
+                .map_err(|error| format!("file_exists `{path}`: {error}"))
+        }
+        "json_get_raw" | "json_get_string" | "json_get_i64" | "json_get_bool" | "json_has" => {
+            let document = match string_arg(0) { Ok(document) => document, Err(error) => return fail(error) };
+            let key = match string_arg(1) { Ok(key) => key, Err(error) => return fail(error) };
+            let value = match name {
+                "json_get_raw" => super::json::get_raw(&document, &key).map(|value| value.map(RuntimeValue::Str)),
+                "json_get_string" => super::json::get_string(&document, &key).map(|value| value.map(RuntimeValue::Str)),
+                "json_get_i64" => super::json::get_i64(&document, &key).map(|value| value.map(RuntimeValue::Int)),
+                "json_get_bool" => super::json::get_bool(&document, &key).map(|value| value.map(RuntimeValue::Bool)),
+                "json_has" => super::json::has(&document, &key).map(|value| Some(RuntimeValue::Bool(value))),
+                _ => unreachable!(),
+            };
+            match value {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => Err(format!("{name}: ключ `{key}` отсутствует в JSON-объекте")),
+                Err(error) => Err(error),
+            }
+        }
+        "json_quote" => match string_arg(0) {
+            Ok(value) => Ok(RuntimeValue::Str(super::json::quote(&value))),
+            Err(error) => return fail(error),
+        },
+        "json_number" => match args {
+            [RuntimeValue::Int(value)] => Ok(RuntimeValue::Str(value.to_string())),
+            _ => Err(format!("неверный тип аргумента функции {name}")),
+        },
+        "json_boolean" => match args {
+            [RuntimeValue::Bool(value)] => Ok(RuntimeValue::Str(value.to_string())),
+            _ => Err(format!("неверный тип аргумента функции {name}")),
+        },
+        _ => return None,
+    };
+    Some(result)
+}
+
 fn call_ffi(name: &str, args: Vec<RuntimeValue>, ffi_functions: &HashMap<String, FfiFunction>) -> Result<RuntimeValue, String> {
     let signature = ffi_functions.get(name).ok_or_else(|| format!("неизвестная внешняя функция в IR: {name}"))?;
     if args.len() != signature.params.len() { return Err(format!("неверное число аргументов FFI для {name}")); }
@@ -294,8 +368,12 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             let count: usize = count.parse().map_err(|_| format!("неверное число аргументов в CALL: {token}"))?;
             if stack.len() < count { return Err(format!("не хватает аргументов для {name}")); }
             let first_arg = stack.len() - count;
-            let args = stack.drain(first_arg..).collect();
-            stack.push(call_ffi(name, args, ffi_functions)?);
+            let args: Vec<RuntimeValue> = stack.drain(first_arg..).collect();
+            if let Some(result) = call_standard_library(name, &args) {
+                stack.push(result?);
+            } else {
+                stack.push(call_ffi(name, args, ffi_functions)?);
+            }
         } else if let Some(button) = token.strip_prefix('Q') {
             let (id_hex, label_hex) = button.split_once(':').ok_or_else(|| format!("неверная кнопка в IR: {token}"))?;
             let id = super::decode_hex(id_hex)?;
