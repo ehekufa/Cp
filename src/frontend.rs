@@ -1178,7 +1178,7 @@ mod project_import_tests {
         let output_3d = run_source(&source_3d).unwrap();
         assert!(output_3d.starts_with("3\n6\n5\nfalse\n"));
         assert!(output_3d.contains("SCENE3D\t16\t16\t16"));
-        assert!(output_3d.contains("BOX3D\t3\t4\t2\t2\t2\t2\t00ff00"));
+        assert!(output_3d.contains("BOX3D\t3\t6\t5\t2\t2\t2\t00ff00"));
     }
 
     #[test]
