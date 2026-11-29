@@ -30,7 +30,7 @@ fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<()
     let mut command = Command::new(compiler);
     command.arg(c_path).arg(runtime.join("cplus_runtime.c"))
         .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2");
-    if !cfg!(windows) { command.arg("-pthread"); }
+    if !cfg!(windows) { command.arg("-pthread").arg("-lm"); }
     if cfg!(any(target_os = "linux", target_os = "android")) { command.arg("-ldl"); }
     for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
