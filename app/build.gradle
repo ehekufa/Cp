@@ -118,8 +118,9 @@ tasks.register('buildRustCompilerRuntime') {
 
 tasks.register('prepareCplusProjectAssets', Sync) {
     def projectAssets = ['**/*.cp', '**/*.hp', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf', '**/*.wav', '**/*.ogg', '**/*.mp3', '**/*.m4a', '**/*.aac']
-    inputs.files(rootProject.file('main.cp'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.hp' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
+    inputs.files(rootProject.file('main.cp'), rootProject.file('Icon.png'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.hp' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
     from rootProject.file('main.cp')
+    from rootProject.file('Icon.png')
     from(rootProject.file('test')) {
         includes = projectAssets
         into 'test'

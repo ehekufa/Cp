@@ -23,7 +23,7 @@
 #define ATLAS_HEIGHT 960
 #define MAX_FONT_ASSET_BYTES (16 * 1024 * 1024)
 #define TEXT_VERTEX_FLOATS (6 * 5)
-#define NATIVE_TEXT_SCALE 1.25f
+#define NATIVE_TEXT_SCALE 1.0f
 
 static GLuint program;
 static GLuint font_texture;
@@ -574,6 +574,7 @@ static int cgui_gl_set_brand_logo(int width, int height, const uint32_t *pixels)
         rgba[i * 4u + 2u] = (uint8_t)(pixel & 0xffu);
         rgba[i * 4u + 3u] = (uint8_t)((pixel >> 24) & 0xffu);
     }
+    while (glGetError() != GL_NO_ERROR) { }
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -1004,7 +1005,13 @@ static unsigned wrapped_line_count(const char *text, float size, float max_width
 }
 
 static void draw_brand_logo(float x, float y, float width, float height) {
-    if (brand_logo_texture == 0 || brand_logo_width <= 0 || brand_logo_height <= 0 || width <= 0.0f || height <= 0.0f) return;
+    if (width <= 0.0f || height <= 0.0f) return;
+    if (brand_logo_texture == 0 || brand_logo_width <= 0 || brand_logo_height <= 0) {
+        rounded_rectangle(x, y, width, height, 10.0f * width / 40.0f, 0xff5b35b1u);
+        draw_centered_text("C+", x + width * 0.5f, y + height * 0.67f,
+                           height * 0.36f, width * 0.85f, 0xffffffffu);
+        return;
+    }
     const float aspect = (float)brand_logo_width / (float)brand_logo_height;
     if (width / height > aspect) width = height * aspect;
     else height = width / aspect;
@@ -1052,7 +1059,13 @@ static void draw_brand_bar(float scale, float width) {
         const float cy = sun_y + sinf(angle) * 9.0f * scale;
         rounded_rectangle(cx - scale, cy - scale, 2.0f * scale, 2.0f * scale, scale, 0xff17151b);
     }
-    draw_centered_text("☾", toggle_x + 74.0f * scale, 40.0f * scale, 20.0f * scale, 32.0f * scale, 0xff92909a);
+    const float moon_x = toggle_x + 74.0f * scale;
+    const float moon_y = 33.0f * scale;
+    const uint32_t moon_cutout = dark_theme ? 0xffd9c1ffu : 0xffeadffc;
+    rounded_rectangle(moon_x - 7.0f * scale, moon_y - 7.0f * scale, 14.0f * scale, 14.0f * scale,
+                      7.0f * scale, 0xff92909au);
+    rounded_rectangle(moon_x - 1.0f * scale, moon_y - 9.0f * scale, 14.0f * scale, 14.0f * scale,
+                      7.0f * scale, moon_cutout);
 }
 
 static void draw_bottom_navigation(float scale, float width, float height) {

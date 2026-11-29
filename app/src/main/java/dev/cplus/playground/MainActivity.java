@@ -45,6 +45,9 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xff0c111b);
         getWindow().setNavigationBarColor(0xff0c111b);
+        getWindow().getDecorView().setSystemUiVisibility(
+                android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         surface = new NativeSurface();
         setContentView(surface);
         loadMenu();
@@ -66,7 +69,7 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         GlBridge.nativeSetTab(0);
                         GlBridge.nativeSetFilter(0);
-                        publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
+                        publish(currentTitles(), "Каталог main.cp. Выбери программу.", false);
                     });
                     return;
                 }
@@ -151,7 +154,7 @@ public final class MainActivity extends Activity {
         synchronized (activeButtons) { activeButtons.clear(); }
         GlBridge.nativeSetTab(0);
         GlBridge.nativeSetFilter(0);
-        publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
+        publish(currentTitles(), "Каталог main.cp. Выбери программу.", false);
     }
 
     private List<RenderedImage> decodeImages(List<CguiBridge.ImageCommand> commands) {
@@ -252,7 +255,7 @@ public final class MainActivity extends Activity {
             synchronized (activeButtons) { activeButtons.clear(); }
             GlBridge.nativeSetTab(0);
             GlBridge.nativeSetFilter(0);
-            publish(currentTitles(), "Каталог main.cp готов. Выбери программу.", false);
+            publish(currentTitles(), "Каталог main.cp. Выбери программу.", false);
             return;
         }
         final String source = activeSource;
@@ -472,12 +475,13 @@ public final class MainActivity extends Activity {
 
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
             GlBridge.nativeSurfaceCreated(assets, loadFontPath(assets));
-            try (InputStream iconStream = assets.open("images/cplus-icon.png")) {
+            try (InputStream iconStream = assets.open("Icon.png")) {
                 Bitmap icon = BitmapFactory.decodeStream(iconStream);
                 if (icon != null) {
                     int[] argb = new int[icon.getWidth() * icon.getHeight()];
                     icon.getPixels(argb, 0, icon.getWidth(), 0, 0, icon.getWidth(), icon.getHeight());
-                    GlBridge.nativeSetLogo(icon.getWidth(), icon.getHeight(), argb);
+                    int logoResult = GlBridge.nativeSetLogo(icon.getWidth(), icon.getHeight(), argb);
+                    if (logoResult != 0) android.util.Log.e("CpH26NY", "Native renderer rejected Icon.png: " + logoResult);
                     icon.recycle();
                 }
             } catch (Exception error) {
