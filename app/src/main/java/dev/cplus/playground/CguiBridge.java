@@ -102,15 +102,18 @@ final class CguiBridge {
         final List<Box3DCommand> boxes3d;
         final List<JoystickCommand> joysticks;
         final int sceneWidth, sceneHeight, sceneDepth;
+        final boolean hasCamera3d;
+        final int cameraX, cameraY, cameraZ, cameraYaw;
         final List<AudioCommand> audio;
         final boolean launchSnake;
         final NewYearScene newYearScene;
         ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<AudioCommand> audio, boolean launchSnake) {
-            this(text, labels, buttons, images, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), 0, 0, 0, audio, launchSnake, null);
+            this(text, labels, buttons, images, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), 0, 0, 0, false, 0, 0, 0, 0, audio, launchSnake, null);
         }
-        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<PixelRectCommand> pixelRects, List<Box3DCommand> boxes3d, List<JoystickCommand> joysticks, int sceneWidth, int sceneHeight, int sceneDepth, List<AudioCommand> audio, boolean launchSnake, NewYearScene newYearScene) {
+        ProgramResult(String text, List<String> labels, List<UiButton> buttons, List<ImageCommand> images, List<PixelRectCommand> pixelRects, List<Box3DCommand> boxes3d, List<JoystickCommand> joysticks, int sceneWidth, int sceneHeight, int sceneDepth, boolean hasCamera3d, int cameraX, int cameraY, int cameraZ, int cameraYaw, List<AudioCommand> audio, boolean launchSnake, NewYearScene newYearScene) {
             this.text = text; this.labels = labels; this.buttons = buttons; this.images = images; this.pixelRects = pixelRects; this.boxes3d = boxes3d;
             this.joysticks = joysticks; this.sceneWidth = sceneWidth; this.sceneHeight = sceneHeight; this.sceneDepth = sceneDepth;
+            this.hasCamera3d = hasCamera3d; this.cameraX = cameraX; this.cameraY = cameraY; this.cameraZ = cameraZ; this.cameraYaw = cameraYaw;
             this.audio = audio; this.launchSnake = launchSnake; this.newYearScene = newYearScene;
         }
     }
@@ -172,6 +175,8 @@ final class CguiBridge {
         List<Box3DCommand> boxes3d = new ArrayList<>();
         List<JoystickCommand> joysticks = new ArrayList<>();
         int sceneWidth = 0, sceneHeight = 0, sceneDepth = 0;
+        boolean hasCamera3d = false;
+        int cameraX = 0, cameraY = 0, cameraZ = 0, cameraYaw = 0;
         List<AudioCommand> audio = new ArrayList<>();
         boolean launchSnake = false;
         NewYearScene newYearScene = new NewYearScene();
@@ -195,7 +200,14 @@ final class CguiBridge {
                 if (fields.length != 3) throw new IllegalArgumentException("Повреждена команда scene3d в UI IR.");
                 sceneWidth = Integer.parseInt(fields[0]); sceneHeight = Integer.parseInt(fields[1]); sceneDepth = Integer.parseInt(fields[2]);
                 if (sceneWidth < 1 || sceneHeight < 1 || sceneDepth < 1 || sceneWidth > 32 || sceneHeight > 32 || sceneDepth > 32 || (long) sceneWidth * sceneHeight * sceneDepth > 4096) throw new IllegalArgumentException("Недопустимый объём scene3d.");
-                boxes3d.clear();
+                boxes3d.clear(); hasCamera3d = false;
+            } else if (line.startsWith(UI_SEPARATOR + "CAMERA3D\t")) {
+                String[] fields = line.substring(UI_SEPARATOR.length() + 9).split("\\t", -1);
+                if (fields.length != 4 || sceneWidth == 0) throw new IllegalArgumentException("Повреждена команда camera3d в UI IR.");
+                cameraX = Integer.parseInt(fields[0]); cameraY = Integer.parseInt(fields[1]);
+                cameraZ = Integer.parseInt(fields[2]); cameraYaw = Integer.parseInt(fields[3]);
+                if (cameraX < 0 || cameraX >= sceneWidth || cameraY < 0 || cameraY > sceneHeight || cameraZ < 0 || cameraZ >= sceneDepth || cameraYaw < 0 || cameraYaw >= 360) throw new IllegalArgumentException("Недопустимая позиция camera3d в UI IR.");
+                hasCamera3d = true;
             } else if (line.startsWith(UI_SEPARATOR + "JOYSTICK\t")) {
                 String[] fields = line.substring(UI_SEPARATOR.length() + 9).split("\\t", -1);
                 if (fields.length != 4 || joysticks.size() >= 8) throw new IllegalArgumentException("Повреждена команда Joystick в UI IR.");
@@ -254,7 +266,7 @@ final class CguiBridge {
                 text.append(line).append('\n');
             }
         }
-        return new ProgramResult(text.toString(), labels, buttons, images, pixelRects, boxes3d, joysticks, sceneWidth, sceneHeight, sceneDepth, audio, launchSnake, hasNewYearScene ? newYearScene : null);
+        return new ProgramResult(text.toString(), labels, buttons, images, pixelRects, boxes3d, joysticks, sceneWidth, sceneHeight, sceneDepth, hasCamera3d, cameraX, cameraY, cameraZ, cameraYaw, audio, launchSnake, hasNewYearScene ? newYearScene : null);
     }
 
     private static String[] sceneFields(String line, String command, int count) {

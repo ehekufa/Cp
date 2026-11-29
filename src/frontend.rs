@@ -1424,10 +1424,11 @@ mod project_import_tests {
 
     #[test]
     fn mini_fps_example_compiles_with_camera_and_controls() {
+        assert_eq!(include_str!("../test/capsule_shooter.cp"), include_str!("../examples/capsule_shooter.cp"));
         let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
         assert!(output.contains("\u{1e}SCENE3D\t16\t5\t16\n"));
         assert!(output.contains("\u{1e}CAMERA3D\t3\t2\t3\t0\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t150\t790\t112\t6d6f7665\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t150\t700\t112\t6d6f7665\n"));
         assert!(output.contains("\u{1e}BUTTON\t6a756d70\t4a554d50\n"));
         assert!(output.contains("\u{1e}BUTTON\t66697265\t46495245\n"));
     }

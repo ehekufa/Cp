@@ -202,7 +202,8 @@ int main(int argc, char **argv) {
         if (IsKeyPressed(KEY_S)) execute(source,"z_plus");
         if (IsKeyPressed(KEY_Q)) execute(source,"y_plus");
         if (IsKeyPressed(KEY_E)) execute(source,"y_minus");
-        if (grid_w>0 && GetTime()-last_tick>=0.8) { execute(source,"__cplus_tick"); last_tick=GetTime(); }
+        const double tick_period = camera_enabled ? 0.18 : 0.8;
+        if (grid_w>0 && GetTime()-last_tick>=tick_period) { execute(source,"__cplus_tick"); last_tick=GetTime(); }
         static char previous_joy[256]={0}; static int active_joy=-1;
         if (joystick_count>0) {
             Vector2 pointer=GetMousePosition(); int found=-1;

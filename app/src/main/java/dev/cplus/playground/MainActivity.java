@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private GridLayout game3dControls;
     private TextView game3dStatus;
     private volatile boolean scene3dActive;
+    private volatile long scene3dTickIntervalMs = 800;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean activityVisible;
     private final Runnable scene3dTicker = new Runnable() {
@@ -57,7 +58,7 @@ public final class MainActivity extends Activity {
                 if (!scene3dActive || !activityVisible || destroyed) return;
                 CguiBridge.ProgramResult result = CguiBridge.runProgram(activeSource, "__cplus_tick");
                 showProgramResult(result);
-                if (scene3dActive && activityVisible && !destroyed) mainHandler.postDelayed(this, 800);
+                if (scene3dActive && activityVisible && !destroyed) mainHandler.postDelayed(this, scene3dTickIntervalMs);
             });
         }
     };
@@ -179,8 +180,9 @@ public final class MainActivity extends Activity {
     private void showProgramResult(CguiBridge.ProgramResult result) {
         boolean had3dScene = scene3dActive;
         scene3dActive = result.sceneWidth > 0 && result.sceneHeight > 0 && result.sceneDepth > 0;
+        scene3dTickIntervalMs = result.hasCamera3d ? 180 : 800;
         if (!scene3dActive) mainHandler.removeCallbacks(scene3dTicker);
-        else if (!had3dScene && activityVisible) mainHandler.postDelayed(scene3dTicker, 800);
+        else if (!had3dScene && activityVisible) mainHandler.postDelayed(scene3dTicker, scene3dTickIntervalMs);
         if (result.launchSnake) {
             runOnUiThread(this::showSnakeGame);
             return;
@@ -189,13 +191,13 @@ public final class MainActivity extends Activity {
             showNativeSurface();
             if (scene3dActive) {
                 surface.setNewYearScene(null);
-                surface.set3dScene(result.sceneWidth, result.sceneHeight, result.sceneDepth, result.boxes3d);
+                surface.set3dScene(result.sceneWidth, result.sceneHeight, result.sceneDepth, result.boxes3d, result.hasCamera3d, result.cameraX, result.cameraY, result.cameraZ, result.cameraYaw);
                 configure3dControls(result.buttons);
                 configureJoysticks(result.joysticks);
                 game3dOverlay.setVisibility(android.view.View.VISIBLE);
             } else {
                 surface.setNewYearScene(result.newYearScene);
-                surface.set3dScene(0, 0, 0, new ArrayList<>());
+                surface.set3dScene(0, 0, 0, new ArrayList<>(), false, 0, 0, 0, 0);
                 game3dOverlay.setVisibility(android.view.View.GONE);
                 configureJoysticks(new ArrayList<>());
             }
@@ -234,10 +236,12 @@ public final class MainActivity extends Activity {
             Button button = new Button(this);
             button.setText(item.label);
             button.setTextSize(12);
-            button.setMinWidth(dp(68));
-            button.setMinHeight(dp(44));
+            boolean compact = "fire".equals(item.id) || "jump".equals(item.id);
+            button.setMinWidth(dp(compact ? 52 : 68));
+            button.setMinHeight(dp(40));
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
-            params.width = dp(92); params.height = dp(48);
+            params.width = dp("fire".equals(item.id) ? 56 : "jump".equals(item.id) ? 64 : 92);
+            params.height = dp(compact ? 42 : 48);
             params.setMargins(dp(3), dp(2), dp(3), dp(2));
             game3dControls.addView(button, params);
             button.setOnClickListener(view -> {
@@ -574,7 +578,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityVisible = true;
-        if (scene3dActive) mainHandler.postDelayed(scene3dTicker, 800);
+        if (scene3dActive) mainHandler.postDelayed(scene3dTicker, scene3dTickIntervalMs);
         if (surface != null) surface.onResume();
     }
 
@@ -611,7 +615,8 @@ public final class MainActivity extends Activity {
             requestRender();
         }
 
-        void set3dScene(int width, int height, int depth, List<CguiBridge.Box3DCommand> boxes) {
+        void set3dScene(int width, int height, int depth, List<CguiBridge.Box3DCommand> boxes,
+                        boolean hasCamera, int cameraX, int cameraY, int cameraZ, int cameraYaw) {
             int[] packed = new int[boxes.size() * 7];
             for (int i = 0; i < boxes.size(); i++) {
                 CguiBridge.Box3DCommand box = boxes.get(i);
@@ -619,7 +624,10 @@ public final class MainActivity extends Activity {
                 packed[at] = box.x; packed[at + 1] = box.y; packed[at + 2] = box.z;
                 packed[at + 3] = box.width; packed[at + 4] = box.height; packed[at + 5] = box.depth; packed[at + 6] = box.color;
             }
-            queueEvent(() -> GlBridge.nativeSetScene3d(width, height, depth, packed));
+            queueEvent(() -> {
+                GlBridge.nativeSetScene3d(width, height, depth, packed);
+                GlBridge.nativeSetCamera3d(hasCamera ? 1 : 0, cameraX, cameraY, cameraZ, cameraYaw);
+            });
             requestRender();
         }
 

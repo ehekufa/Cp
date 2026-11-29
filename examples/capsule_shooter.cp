@@ -5,20 +5,15 @@ let mut player_z = 3;
 let mut enemy_x = 12;
 let mut enemy_z = 12;
 let mut yaw = 0;
-let mut look_x = 0;
 let mut move_x = 0;
 let mut move_y = 0;
 let mut jumping = 0;
 let mut player_hp = 3;
 let mut score = 0;
 let mut enemy_hp = 2;
+let mut enemy_steps = 0;
 
 fn main() {
-    if (joystick_active("look")) {
-        let current_look_x = joystick_x("look");
-        yaw = yaw + current_look_x - look_x;
-        look_x = current_look_x;
-    } else { look_x = 0; }
     if (yaw >= 360) { yaw = yaw - 360; }
     if (yaw < 0) { yaw = yaw + 360; }
 
@@ -49,10 +44,14 @@ fn main() {
     }
     if (button("restart", "RESTART")) {
         player_x = 3; player_z = 3; enemy_x = 12; enemy_z = 12;
-        player_hp = 3; enemy_hp = 2; score = 0; jumping = 0;
+        player_hp = 3; enemy_hp = 2; score = 0; jumping = 0; enemy_steps = 0;
     }
 
     if (tick()) {
+        // A held look-stick deflection continuously rotates the view; recentering does not undo the turn.
+        if (joystick_active("look")) { yaw = yaw + joystick_x("look") / 4; }
+        if (yaw >= 360) { yaw = yaw - 360; }
+        if (yaw < 0) { yaw = yaw + 360; }
         // Forward/back and strafe are relative to the current camera heading.
         if (move_y > 30) {
             if (yaw >= 45 && yaw < 135 && player_x < 13) { player_x = player_x + 1; }
@@ -79,21 +78,26 @@ fn main() {
             if ((yaw < 45 || yaw >= 315) && player_x > 2) { player_x = player_x - 1; }
         }
 
-        if (enemy_x < player_x) { enemy_x = enemy_x + 1; }
-        if (enemy_x > player_x) { enemy_x = enemy_x - 1; }
-        if (enemy_z < player_z) { enemy_z = enemy_z + 1; }
-        if (enemy_z > player_z) { enemy_z = enemy_z - 1; }
-        if (enemy_x == player_x && enemy_z == player_z) {
-            player_hp = player_hp - 1; enemy_x = 12; enemy_z = 12;
-            if (player_hp <= 0) {
-                player_x = 3; player_z = 3; enemy_x = 12; enemy_z = 12;
-                player_hp = 3; score = 0;
+        enemy_steps = enemy_steps + 1;
+        if (enemy_steps >= 3) {
+            enemy_steps = 0;
+            if (enemy_x < player_x) { enemy_x = enemy_x + 1; }
+            if (enemy_x > player_x) { enemy_x = enemy_x - 1; }
+            if (enemy_z < player_z) { enemy_z = enemy_z + 1; }
+            if (enemy_z > player_z) { enemy_z = enemy_z - 1; }
+            if (enemy_x == player_x && enemy_z == player_z) {
+                player_hp = player_hp - 1; enemy_x = 12; enemy_z = 12;
+                if (player_hp <= 0) {
+                    player_x = 3; player_z = 3; enemy_x = 12; enemy_z = 12;
+                    player_hp = 3; score = 0;
+                }
             }
         }
         if (jumping > 0) { jumping = jumping - 1; }
     }
 
     label("C+ MINI FPS · закрытая арена");
+    label("Левый стик: движение · правый: обзор");
     print("Score:"); print(score); print("Здоровье:"); print(player_hp); print("Враг HP:"); print(enemy_hp);
     scene3d(16, 5, 16);
     // Пол и четыре сплошные стены: границы не дают выйти за арену.
@@ -108,6 +112,6 @@ fn main() {
     if (jumping > 0) { camera3d(player_x, 4, player_z, yaw); }
     else { camera3d(player_x, 2, player_z, yaw); }
 
-    Joystick(150, 790, 112, "move");
-    Joystick(850, 790, 104, "look");
+    Joystick(150, 700, 112, "move");
+    Joystick(850, 700, 104, "look");
 }
