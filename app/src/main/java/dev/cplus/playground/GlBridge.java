@@ -15,6 +15,8 @@ final class GlBridge {
     static native void nativeSetFilter(int filter);
     static native void nativeToggleTheme();
     static native void nativeSetGameMode(boolean enabled);
+    static native void nativeSetSnakeSettings(int gridSize, int buttonRoundness);
+    static native int[] nativeGetSnakeSettings();
     static native void nativeSetNewYear(int[] config);
     static native int nativeGameTouch(int action, float x, float y, int width, int height);
     static native void nativeClearImages();

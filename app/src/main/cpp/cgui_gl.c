@@ -62,9 +62,9 @@ static unsigned visible_entry_indices[12];
 static float ui_scroll_y;
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-#define SNAKE_COLUMNS 18
-#define SNAKE_ROWS 20
-#define SNAKE_MAX_CELLS (SNAKE_COLUMNS * SNAKE_ROWS)
+#define SNAKE_MAX_GRID 24
+#define SNAKE_MAX_CELLS (SNAKE_MAX_GRID * SNAKE_MAX_GRID)
+#define SNAKE_DEFAULT_GRID 18
 #define SNAKE_UP 0
 #define SNAKE_RIGHT 1
 #define SNAKE_DOWN 2
@@ -89,6 +89,13 @@ static float snake_touch_x;
 static float snake_touch_y;
 static float snake_scale = 1.0f;
 static UiRect snake_dpad_bounds[4];
+static UiRect snake_settings_bounds;
+static UiRect snake_grid_slider_bounds;
+static UiRect snake_round_slider_bounds;
+static UiRect snake_settings_done_bounds;
+static int snake_grid_size = SNAKE_DEFAULT_GRID;
+static int snake_button_roundness = 50;
+static int snake_settings_open;
 static uint64_t snake_last_tick_ms;
 static int new_year_enabled;
 static int new_year_tree_x, new_year_tree_y, new_year_tree_width, new_year_tree_height;
@@ -312,27 +319,27 @@ static unsigned snake_random(void) {
 static void snake_place_food(void) {
     int free_cells[SNAKE_MAX_CELLS];
     int count = 0;
-    for (int y = 0; y < SNAKE_ROWS; ++y) {
-        for (int x = 0; x < SNAKE_COLUMNS; ++x) {
+    for (int y = 0; y < snake_grid_size; ++y) {
+        for (int x = 0; x < snake_grid_size; ++x) {
             int occupied = 0;
             for (int i = 0; i < snake_length; ++i) {
                 if (snake_body[i].x == x && snake_body[i].y == y) { occupied = 1; break; }
             }
-            if (!occupied) free_cells[count++] = y * SNAKE_COLUMNS + x;
+            if (!occupied) free_cells[count++] = y * snake_grid_size + x;
         }
     }
     if (count == 0) { snake_game_over = 1; return; }
     const int cell = free_cells[snake_random() % (unsigned)count];
-    snake_food_x = cell % SNAKE_COLUMNS;
-    snake_food_y = cell / SNAKE_COLUMNS;
+    snake_food_x = cell % snake_grid_size;
+    snake_food_y = cell / snake_grid_size;
 }
 
 static void snake_reset(void) {
     snake_length = 3;
-    const int y = SNAKE_ROWS / 2;
-    snake_body[0] = (SnakeCell){SNAKE_COLUMNS / 2, y};
-    snake_body[1] = (SnakeCell){SNAKE_COLUMNS / 2 - 1, y};
-    snake_body[2] = (SnakeCell){SNAKE_COLUMNS / 2 - 2, y};
+    const int y = snake_grid_size / 2;
+    snake_body[0] = (SnakeCell){snake_grid_size / 2, y};
+    snake_body[1] = (SnakeCell){snake_grid_size / 2 - 1, y};
+    snake_body[2] = (SnakeCell){snake_grid_size / 2 - 2, y};
     snake_direction = SNAKE_RIGHT;
     snake_next_direction = SNAKE_RIGHT;
     snake_score = 0;
@@ -352,10 +359,36 @@ static void snake_turn(int requested) {
     snake_waiting = 0;
 }
 
+static int clamp_snake_grid(int size) {
+    return size == 12 || size == 16 || size == 18 || size == 20 || size == 24 ? size : SNAKE_DEFAULT_GRID;
+}
+
+void cgui_gl_set_snake_settings(int grid_size, int button_roundness) {
+    pthread_mutex_lock(&state_mutex);
+    const int safe_grid = clamp_snake_grid(grid_size);
+    if (safe_grid != snake_grid_size) {
+        snake_grid_size = safe_grid;
+        snake_reset();
+    }
+    if (button_roundness < 0) button_roundness = 0;
+    if (button_roundness > 100) button_roundness = 100;
+    snake_button_roundness = button_roundness;
+    pthread_mutex_unlock(&state_mutex);
+}
+
+void cgui_gl_get_snake_settings(int settings[2]) {
+    if (settings == NULL) return;
+    pthread_mutex_lock(&state_mutex);
+    settings[0] = snake_grid_size;
+    settings[1] = snake_button_roundness;
+    pthread_mutex_unlock(&state_mutex);
+}
+
 void cgui_gl_set_game_mode(int enabled) {
     pthread_mutex_lock(&state_mutex);
     snake_mode = enabled != 0;
     snake_touch_active = 0;
+    snake_settings_open = 0;
     if (snake_mode) snake_reset();
     pthread_mutex_unlock(&state_mutex);
 }
@@ -400,6 +433,50 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
     if (action == 3) { snake_touch_active = 0; pthread_mutex_unlock(&state_mutex); return 1; }
     if (action != 1 || !snake_touch_active) { pthread_mutex_unlock(&state_mutex); return 1; }
     snake_touch_active = 0;
+    if (logical_x >= snake_settings_bounds.left && logical_x <= snake_settings_bounds.right &&
+        logical_y >= snake_settings_bounds.top && logical_y <= snake_settings_bounds.bottom) {
+        snake_settings_open = !snake_settings_open;
+        pthread_mutex_unlock(&state_mutex);
+        return 3;
+    }
+    if (snake_settings_open) {
+        if (logical_x >= snake_settings_done_bounds.left && logical_x <= snake_settings_done_bounds.right &&
+            logical_y >= snake_settings_done_bounds.top && logical_y <= snake_settings_done_bounds.bottom) {
+            snake_settings_open = 0;
+            pthread_mutex_unlock(&state_mutex);
+            return 3;
+        }
+        if (logical_x >= snake_grid_slider_bounds.left && logical_x <= snake_grid_slider_bounds.right &&
+            logical_y >= snake_grid_slider_bounds.top && logical_y <= snake_grid_slider_bounds.bottom) {
+            static const int grid_options[] = {12, 16, 18, 20, 24};
+            const float first = snake_grid_slider_bounds.left + 8.0f;
+            const float last = snake_grid_slider_bounds.right - 8.0f;
+            int selected = (int)lroundf((logical_x - first) * 4.0f / (last - first));
+            if (selected < 0) selected = 0;
+            if (selected > 4) selected = 4;
+            if (snake_grid_size != grid_options[selected]) {
+                snake_grid_size = grid_options[selected];
+                snake_reset();
+                pthread_mutex_unlock(&state_mutex);
+                return 2;
+            }
+        }
+        if (logical_x >= snake_round_slider_bounds.left && logical_x <= snake_round_slider_bounds.right &&
+            logical_y >= snake_round_slider_bounds.top && logical_y <= snake_round_slider_bounds.bottom) {
+            const float first = snake_round_slider_bounds.left + 8.0f;
+            const float last = snake_round_slider_bounds.right - 8.0f;
+            int value = (int)lroundf((logical_x - first) * 10.0f / (last - first)) * 10;
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+            if (snake_button_roundness != value) {
+                snake_button_roundness = value;
+                pthread_mutex_unlock(&state_mutex);
+                return 2;
+            }
+        }
+        pthread_mutex_unlock(&state_mutex);
+        return 1;
+    }
     for (int direction = 0; direction < 4; ++direction) {
         const UiRect bounds = snake_dpad_bounds[direction];
         if (logical_x >= bounds.left && logical_x <= bounds.right && logical_y >= bounds.top && logical_y <= bounds.bottom) {
@@ -421,6 +498,22 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
     }
     pthread_mutex_unlock(&state_mutex);
     return 1;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetSnakeSettings(JNIEnv *env, jclass type, jint grid_size, jint button_roundness) {
+    (void)env; (void)type;
+    cgui_gl_set_snake_settings(grid_size, button_roundness);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_dev_cplus_playground_GlBridge_nativeGetSnakeSettings(JNIEnv *env, jclass type) {
+    (void)type;
+    jint values[2];
+    cgui_gl_get_snake_settings((int *)values);
+    jintArray result = (*env)->NewIntArray(env, 2);
+    if (result != NULL) (*env)->SetIntArrayRegion(env, result, 0, 2, values);
+    return result;
 }
 
 JNIEXPORT void JNICALL
@@ -849,7 +942,7 @@ static void snake_tick(void) {
     static const int dy[] = {-1, 0, 1, 0};
     const SnakeCell head = snake_body[0];
     const SnakeCell next = {head.x + dx[snake_direction], head.y + dy[snake_direction]};
-    if (next.x < 0 || next.x >= SNAKE_COLUMNS || next.y < 0 || next.y >= SNAKE_ROWS) { snake_game_over = 1; return; }
+    if (next.x < 0 || next.x >= snake_grid_size || next.y < 0 || next.y >= snake_grid_size) { snake_game_over = 1; return; }
     const int grow = next.x == snake_food_x && next.y == snake_food_y;
     const int check_count = snake_length - (grow ? 0 : 1);
     for (int i = 0; i < check_count; ++i) {
@@ -881,8 +974,17 @@ static void render_snake(float width, float height, float scale) {
 
     const float pad = 16.0f;
     rectangle(0, 0, width, 64.0f * scale, surface_container);
+    const float settings_width = 116.0f;
+    snake_settings_bounds = (UiRect){logical_width - pad - settings_width, 8.0f,
+                                     logical_width - pad, 56.0f};
+    rounded_rectangle(snake_settings_bounds.left * scale, snake_settings_bounds.top * scale,
+                      settings_width * scale, 48.0f * scale,
+                      24.0f * scale * (float)snake_button_roundness / 100.0f, primary_container);
+    draw_centered_text(snake_settings_open ? "ГОТОВО" : "НАСТРОЙКИ",
+                       (snake_settings_bounds.left + settings_width * 0.5f) * scale,
+                       33.0f * scale, 10.0f * scale, (settings_width - 8.0f) * scale, on_primary_container);
     text_line("Змейка", pad * scale, 20.0f * scale, 21.0f * scale,
-              (logical_width - 2.0f * pad) * scale, on_surface);
+              (logical_width - 2.0f * pad - settings_width - 10.0f) * scale, on_surface);
 
     rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 60.0f * scale, 20.0f * scale, surface_container);
     text_line("СЧЁТ", (pad + 16.0f) * scale, 91.0f * scale, 11.0f * scale, 72.0f * scale, on_variant);
@@ -894,18 +996,18 @@ static void render_snake(float width, float height, float scale) {
     const float top = 145.0f;
     const float available_height = logical_height - top - 205.0f;
     const float available_width = logical_width - pad * 2.0f;
-    float cell = available_width / SNAKE_COLUMNS;
-    if (available_height / SNAKE_ROWS < cell) cell = available_height / SNAKE_ROWS;
+    float cell = available_width / (float)snake_grid_size;
+    if (available_height / (float)snake_grid_size < cell) cell = available_height / (float)snake_grid_size;
     if (cell < 8.0f) cell = 8.0f;
-    const float board_width = cell * SNAKE_COLUMNS;
-    const float board_height = cell * SNAKE_ROWS;
+    const float board_width = cell * (float)snake_grid_size;
+    const float board_height = cell * (float)snake_grid_size;
     const float board_x = (logical_width - board_width) * 0.5f;
     float board_y = top + (available_height - board_height) * 0.5f;
     if (board_y < 138.0f) board_y = 138.0f;
-    rounded_rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, 22.0f * scale, surface_high);
-    for (int col = 1; col < SNAKE_COLUMNS; ++col)
+    rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, surface_high);
+    for (int col = 1; col < snake_grid_size; ++col)
         rectangle((board_x + col * cell) * scale, board_y * scale, 0.7f * scale, board_height * scale, 0xffe1dae5);
-    for (int row = 1; row < SNAKE_ROWS; ++row)
+    for (int row = 1; row < snake_grid_size; ++row)
         rectangle(board_x * scale, (board_y + row * cell) * scale, board_width * scale, 0.7f * scale, 0xffe1dae5);
 
     const float food_inset = cell * 0.19f;
@@ -935,7 +1037,9 @@ static void render_snake(float width, float height, float scale) {
         snake_dpad_bounds[direction] = (UiRect){button_x[direction], button_y[direction], button_x[direction] + button, button_y[direction] + button};
         const uint32_t fill = direction == snake_next_direction && !snake_game_over ? primary_container : surface_high;
         const uint32_t ink = direction == snake_next_direction && !snake_game_over ? on_primary_container : primary;
-        rounded_rectangle(button_x[direction] * scale, button_y[direction] * scale, button * scale, button * scale, 18.0f * scale, fill);
+        const float button_radius = button * 0.5f * (float)snake_button_roundness / 100.0f;
+        rounded_rectangle(button_x[direction] * scale, button_y[direction] * scale,
+                          button * scale, button * scale, button_radius * scale, fill);
         draw_sdf_icon((button_x[direction] + button * 0.5f) * scale,
                       (button_y[direction] + button * 0.5f) * scale,
                       26.0f * scale, arrow_icons[direction], ink);
@@ -959,6 +1063,66 @@ static void render_snake(float width, float height, float scale) {
         else (void)snprintf(result, sizeof(result), "Счёт: 0 · нажми стрелку или свайпни поле");
         draw_centered_text(result, logical_width * 0.5f * scale, (card_y + 72.0f) * scale,
                            11.0f * scale, (card_width - 24.0f) * scale, on_primary_container);
+    }
+
+    if (snake_settings_open) {
+        static const int grid_options[] = {12, 16, 18, 20, 24};
+        const float panel_width = logical_width < 392.0f ? logical_width - 32.0f : 360.0f;
+        const float panel_height = 292.0f;
+        const float panel_x = (logical_width - panel_width) * 0.5f;
+        const float panel_y = (logical_height - panel_height) * 0.5f;
+        rounded_rectangle(panel_x * scale, panel_y * scale, panel_width * scale, panel_height * scale,
+                          22.0f * scale, surface);
+        draw_centered_text("НАСТРОЙКИ ИГРЫ", logical_width * 0.5f * scale,
+                           (panel_y + 30.0f) * scale, 17.0f * scale,
+                           (panel_width - 28.0f) * scale, on_surface);
+        char grid_label[48];
+        (void)snprintf(grid_label, sizeof(grid_label), "КВАДРАТНАЯ СЕТКА  %d × %d", snake_grid_size, snake_grid_size);
+        text_line(grid_label, (panel_x + 18.0f) * scale, (panel_y + 68.0f) * scale,
+                  12.0f * scale, (panel_width - 36.0f) * scale, on_variant);
+        snake_grid_slider_bounds = (UiRect){panel_x + 22.0f, panel_y + 83.0f,
+                                            panel_x + panel_width - 22.0f, panel_y + 130.0f};
+        const float grid_left = snake_grid_slider_bounds.left + 8.0f;
+        const float grid_right = snake_grid_slider_bounds.right - 8.0f;
+        rectangle(grid_left * scale, (panel_y + 105.0f) * scale,
+                  (grid_right - grid_left) * scale, 3.0f * scale, surface_high);
+        int grid_index = 0;
+        for (int i = 0; i < 5; ++i) if (grid_options[i] == snake_grid_size) grid_index = i;
+        for (int i = 0; i < 5; ++i) {
+            const float marker_x = grid_left + (grid_right - grid_left) * (float)i / 4.0f;
+            const uint32_t marker_color = i == grid_index ? primary : on_variant;
+            rounded_rectangle((marker_x - 7.0f) * scale, (panel_y + 99.0f) * scale,
+                              14.0f * scale, 14.0f * scale, 7.0f * scale, marker_color);
+            char size_label[8];
+            (void)snprintf(size_label, sizeof(size_label), "%d", grid_options[i]);
+            draw_centered_text(size_label, marker_x * scale, (panel_y + 126.0f) * scale,
+                               9.0f * scale, 28.0f * scale, on_variant);
+        }
+        char round_label[48];
+        (void)snprintf(round_label, sizeof(round_label), "СКРУГЛЕНИЕ КНОПОК  %d%%", snake_button_roundness);
+        text_line(round_label, (panel_x + 18.0f) * scale, (panel_y + 164.0f) * scale,
+                  12.0f * scale, (panel_width - 36.0f) * scale, on_variant);
+        snake_round_slider_bounds = (UiRect){panel_x + 22.0f, panel_y + 177.0f,
+                                             panel_x + panel_width - 22.0f, panel_y + 221.0f};
+        const float round_left = snake_round_slider_bounds.left + 8.0f;
+        const float round_right = snake_round_slider_bounds.right - 8.0f;
+        rectangle(round_left * scale, (panel_y + 198.0f) * scale,
+                  (round_right - round_left) * scale, 3.0f * scale, surface_high);
+        const float knob_x = round_left + (round_right - round_left) * (float)snake_button_roundness / 100.0f;
+        rounded_rectangle((knob_x - 8.0f) * scale, (panel_y + 190.0f) * scale,
+                          16.0f * scale, 16.0f * scale, 8.0f * scale, primary);
+        draw_centered_text("0 — квадратные", (panel_x + 70.0f) * scale, (panel_y + 222.0f) * scale,
+                           9.0f * scale, 120.0f * scale, on_variant);
+        draw_centered_text("100 — капсула", (panel_x + panel_width - 75.0f) * scale, (panel_y + 222.0f) * scale,
+                           9.0f * scale, 120.0f * scale, on_variant);
+        snake_settings_done_bounds = (UiRect){panel_x + 48.0f, panel_y + 244.0f,
+                                              panel_x + panel_width - 48.0f, panel_y + 284.0f};
+        const float done_width = panel_width - 96.0f;
+        rounded_rectangle(snake_settings_done_bounds.left * scale, snake_settings_done_bounds.top * scale,
+                          done_width * scale, 40.0f * scale,
+                          20.0f * scale * (float)snake_button_roundness / 100.0f, primary_container);
+        draw_centered_text("ГОТОВО", logical_width * 0.5f * scale, (panel_y + 264.0f) * scale,
+                           11.0f * scale, done_width * scale, on_primary_container);
     }
 }
 
