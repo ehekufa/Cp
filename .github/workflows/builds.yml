@@ -111,7 +111,9 @@ jobs:
           fi
           printf '%s\n' "$interpreter"
           if [ "$interpreter" != "$expected" ]; then
-            echo "::error title=Interpreter output mismatch::expected=[$expected] actual=[$interpreter]"
+            actual_b64="$(printf '%s' "$interpreter" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+            echo "::error title=Interpreter output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
             exit 1
           fi
           binary="$RUNNER_TEMP/cph26ny-backend-parity${{ matrix.suffix }}"
