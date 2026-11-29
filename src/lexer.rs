@@ -1,7 +1,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Token {
     Ident(String), Number(i64), String(String),
-    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon, Equal, EqualEqual, Bang, BangEqual, Less, LessEqual, Greater, GreaterEqual, AndAnd, OrOr, Plus, Minus, Star, Slash, Eof,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon, Dot, Equal, EqualEqual, Bang, BangEqual, Less, LessEqual, Greater, GreaterEqual, AndAnd, OrOr, Plus, Minus, Star, Slash, Eof,
 }
 
 pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
@@ -61,7 +61,7 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
         let token = match c {
             '(' => Token::LParen, ')' => Token::RParen, '{' => Token::LBrace, '}' => Token::RBrace,
             '[' => Token::LBracket, ']' => Token::RBracket,
-            ';' => Token::Semicolon, ',' => Token::Comma, ':' => Token::Colon,
+            ';' => Token::Semicolon, ',' => Token::Comma, ':' => Token::Colon, '.' => Token::Dot,
             '=' if chars.get(i + 1) == Some(&'=') => { i += 1; Token::EqualEqual },
             '=' => Token::Equal,
             '!' if chars.get(i + 1) == Some(&'=') => { i += 1; Token::BangEqual },

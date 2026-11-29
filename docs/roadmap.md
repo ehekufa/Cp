@@ -39,7 +39,7 @@ Implement together in the frontend, interpreter, and portable compiler backend:
 - Standard library modules for strings, collections, math, time, random numbers, files, and command-line arguments.
 - A consistent `Result`/error model and `Option`-style values; no silent failures.
 - Testing runner, formatter/linter, package/project manifest, dependency lockfile, and editor-friendly diagnostics.
-- Explicit FFI boundary for C libraries; safe wrappers where possible. The source syntax, ABI type subset, Android/CLI requirements, safety rules, and acceptance tests are specified in [`ffi-design.md`](ffi-design.md); none of this is implemented yet.
+- Extend the explicit FFI boundary for C libraries with safe wrappers where possible. The narrow scalar FFI is implemented; the Box2D/Box3D `cplus_physics` facade demonstrates a checked native wrapper. Broader ABI types, callbacks, and comprehensive platform acceptance tests remain future work; see [`ffi-design.md`](ffi-design.md).
 
 **Exit criteria:** a small command-line application can be authored, tested, built, and distributed without editing Java or compiler internals.
 
@@ -69,7 +69,7 @@ Define a general game lifecycle, not a Snake-specific host implementation:
 - Rust code is split into CLI (`src/main.rs`), lexer (`src/lexer.rs`), frontend/parser and IR (`src/frontend.rs`), and interpreter (`src/runtime.rs`). Source spans, a separate type checker, golden diagnostics, and broader language semantics remain future work; the current backend parity slice is tracked in `examples/backend_conformance.cp`.
 - The prototype frontend supports a small subset (`fn main`, `let`/`let mut`, integer arithmetic and comparisons, booleans/logical operators, strings, `print`, `return`, `if`/`else`, `while`, project menu declarations, and limited `spawn`). Android also has a small pixel-art slice: the offline Pixel Studio editor generates C+ `pixel_rect(...)` commands and the host renders them with nearest-neighbor filtering. This is not yet a general graphics API or a replacement for optimized photo assets.
 - `game(title, path)` discovery and an Android project menu exist as an initial integration slice.
-- `include/cplus.h` documents the reverse embedding ABI (C host calling the C+ runner/menu API). A narrow C ABI FFI (`i64`, `*const u8`, up to six args) is available to the interpreter and CLI native/C builds; CLI link flags and a static-library conformance example are documented in [`ffi-design.md`](ffi-design.md). Runtime plugin loading, Android native FFI, richer types, and safe wrappers remain future work.
+- `include/cplus.h` documents the reverse embedding ABI (C host calling the C+ runner/menu API). A narrow C ABI FFI (`i64`, `*const u8`, up to six args) is available to the interpreter and native/C builds; Android packages the Box2D/Box3D `cplus_physics` shared bridge. Runtime plugin discovery beyond the bundled bridge, richer ABI types, callbacks, and comprehensive cross-platform acceptance tests remain future work; CLI link flags are documented in [`ffi-design.md`](ffi-design.md).
 - `test/snake.cp` is currently a printed scene, **not a playable Snake game**. It must not be presented as one until milestone 3/4 is complete.
 - The build/test toolchain was unavailable in the last local session (`cargo` was not installed), so the pending menu changes still need CI validation.
 

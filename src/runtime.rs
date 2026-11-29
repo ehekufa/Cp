@@ -1,10 +1,13 @@
-use std::{cell::RefCell, collections::HashMap, ffi::CString, sync::{Mutex, OnceLock}};
+use std::{cell::RefCell, collections::HashMap, ffi::CString, sync::{Arc, Mutex, OnceLock}};
 use std::ffi::c_void;
 
 use super::{compile, FfiFunction, FfiParam};
 
 #[derive(Clone, Debug)]
-enum RuntimeValue { Int(i64), Bool(bool), Str(String), IntArray(Vec<i64>) }
+enum RuntimeValue { Int(i64), Bool(bool), Str(String), IntArray(Arc<Mutex<ArrayStorage>>) }
+
+#[derive(Debug)]
+struct ArrayStorage { values: Vec<i64>, manual: bool, freed: bool }
 
 #[derive(Default)]
 struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, joysticks: Vec<(String, i64, i64, i64)>, media: Vec<String>, pixel_rects: Vec<(i64, i64, i64, i64, u32)>, scene3d: Option<(i64, i64, i64)>, boxes3d: Vec<(i64, i64, i64, i64, i64, i64, u32)> }
@@ -130,16 +133,30 @@ extern "system" {
 static FFI_LIBRARIES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
 fn load_ffi_library(path: &str) -> Result<*mut c_void, String> {
-    let path_c = CString::new(path).map_err(|_| "путь FFI-библиотеки содержит нулевой байт".to_owned())?;
     let libraries = FFI_LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut libraries = libraries.lock().map_err(|_| "блокировка FFI-библиотек повреждена".to_owned())?;
     if let Some(handle) = libraries.get(path) { return Ok(*handle as *mut c_void); }
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    let handle = unsafe { dlopen(path_c.as_ptr(), 2) }; // RTLD_NOW; keep the handle alive for process lifetime.
-    #[cfg(target_os = "windows")]
-    let handle = unsafe { LoadLibraryA(path_c.as_ptr() as *const u8) };
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows")))]
-    let handle: *mut c_void = std::ptr::null_mut();
+    let candidates: Vec<&str> = if path == "cplus_physics" {
+        #[cfg(target_os = "windows")]
+        { vec!["cplus_physics.dll", "libcplus_physics.dll"] }
+        #[cfg(target_os = "macos")]
+        { vec!["libcplus_physics.dylib"] }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { vec!["libcplus_physics.so"] }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android")))]
+        { vec![path] }
+    } else { vec![path] };
+    let mut handle: *mut c_void = std::ptr::null_mut();
+    for candidate in candidates {
+        let Ok(path_c) = CString::new(candidate) else { continue; };
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        { handle = unsafe { dlopen(path_c.as_ptr(), 2) }; }
+        #[cfg(target_os = "windows")]
+        { handle = unsafe { LoadLibraryA(path_c.as_ptr() as *const u8) }; }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows")))]
+        { let _ = path_c; }
+        if !handle.is_null() { break; }
+    }
     if handle.is_null() { return Err(format!("не удалось загрузить FFI-библиотеку `{path}`")); }
     libraries.insert(path.to_owned(), handle as usize);
     Ok(handle)
@@ -240,11 +257,24 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
             if count > 4096 || stack.len() < count { return Err("недопустимый размер массива в IR".into()); }
             let start = stack.len() - count;
             let values = stack.drain(start..).map(|item| match item { RuntimeValue::Int(value) => Ok(value), _ => Err("массив C+ содержит только целые числа".to_owned()) }).collect::<Result<Vec<_>, _>>()?;
-            stack.push(RuntimeValue::IntArray(values));
+            stack.push(RuntimeValue::IntArray(Arc::new(Mutex::new(ArrayStorage { values, manual: false, freed: false }))));
         } else if let Some(name) = token.strip_prefix("IX") {
             let index = match stack.pop() { Some(RuntimeValue::Int(value)) if value >= 0 => value as usize, _ => return Err("индекс массива должен быть неотрицательным целым".into()) };
             let array = match variables.get(name) { Some(RuntimeValue::IntArray(values)) => values, _ => return Err(format!("{name} не является массивом чисел")) };
-            stack.push(RuntimeValue::Int(*array.get(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?));
+            let array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if array.freed { return Err(format!("обращение к освобождённому массиву {name}")); }
+            stack.push(RuntimeValue::Int(*array.values.get(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?));
+        } else if token == "ALLOC_ARRAY" {
+            let length = match stack.pop() { Some(RuntimeValue::Int(value)) if (0..=1_000_000).contains(&value) => value as usize, Some(RuntimeValue::Int(_)) => return Err("alloc_array: длина должна быть в диапазоне 0..1000000".into()), _ => return Err("alloc_array ожидает целую длину".into()) };
+            let mut values = Vec::new();
+            values.try_reserve_exact(length).map_err(|_| "не удалось выделить память для массива".to_owned())?;
+            values.resize(length, 0);
+            stack.push(RuntimeValue::IntArray(Arc::new(Mutex::new(ArrayStorage { values, manual: true, freed: false }))));
+        } else if token == "ARRAY_LEN" {
+            let array = match stack.pop() { Some(RuntimeValue::IntArray(values)) => values, _ => return Err("array_len ожидает массив [i64]".into()) };
+            let array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if array.freed { return Err("array_len вызван для освобождённого массива".into()); }
+            stack.push(RuntimeValue::Int(array.values.len() as i64));
         } else if token == "Btrue" {
             stack.push(RuntimeValue::Bool(true));
         } else if token == "Bfalse" {
@@ -425,11 +455,21 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 };
                 match variables.get_mut(*name) {
                     Some(RuntimeValue::IntArray(values)) => {
-                        let slot = values.get_mut(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?;
+                        let mut values = values.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if values.freed { return Err(format!("запись в освобождённый массив {name}")); }
+                        let slot = values.values.get_mut(index).ok_or_else(|| format!("индекс {index} вне массива {name}"))?;
                         *slot = value;
                     }
                     _ => return Err(format!("{name} не является массивом чисел")),
                 }
+            }
+            ["FREE_ARRAY", expr] => {
+                let array = match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? { RuntimeValue::IntArray(values) => values, _ => return Err("free ожидает массив [i64]".into()) };
+                let mut array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !array.manual { return Err("free принимает только массив, созданный через alloc_array".into()); }
+                if array.freed { return Err("двойное освобождение массива".into()); }
+                array.values = Vec::new();
+                array.freed = true;
             }
             ["PRINT_I", expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 RuntimeValue::Int(value) => { output.push_str(&value.to_string()); output.push('\n'); }
@@ -561,6 +601,7 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
             },
             ["LABEL", _] => {}
             ["RETURN"] => break,
+            ["MISSING_RETURN"] => return Err("функция завершилась без return со значением".into()),
             _ => return Err(format!("неизвестная инструкция IR: {}", lines[pc])),
         }
         if output.len() > 4 * 1024 * 1024 { return Err("вывод программы превысил лимит 4 МиБ".into()); }
@@ -572,51 +613,56 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
 fn expand_function_calls(lines: &[String], functions: &HashMap<String, Vec<String>>, function_params: &HashMap<String, Vec<String>>, stack: &mut Vec<String>, next_inline_id: &mut usize) -> Result<Vec<String>, String> {
     let mut expanded = Vec::new();
     for line in lines {
-        if line.starts_with("CALL\t") {
-            let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() < 2 { return Err("неверный CALL в IR".into()); }
-            let name = fields[1];
-            if stack.len() >= 64 { return Err("глубина вызовов функций превышает 64".into()); }
-            if stack.iter().any(|active| active == name) { return Err(format!("рекурсивный вызов функции пока не поддерживается: {name}")); }
-            let body = functions.get(name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
-            let params = function_params.get(name).ok_or_else(|| format!("нет сигнатуры функции: {name}"))?;
-            let args = &fields[2..];
-            if args.len() != params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
-            let inline_id = *next_inline_id;
-            *next_inline_id = (*next_inline_id).checked_add(1).ok_or_else(|| "слишком много вызовов функций".to_owned())?;
-            let return_label = format!("__inline_{inline_id}_return");
-            let mut label_map = HashMap::new();
-            for body_line in body {
-                let fields: Vec<&str> = body_line.split('\t').collect();
-                if fields.len() == 2 && fields[0] == "LABEL" {
-                    label_map.insert(fields[1].to_owned(), format!("__inline_{inline_id}_{}", fields[1]));
-                }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let (name, target, args) = match fields.as_slice() {
+            ["CALL", name] => (*name, None, &fields[2..]),
+            ["CALL", name, rest @ ..] => (*name, None, rest),
+            [opcode, name, target, rest @ ..] if opcode.starts_with("CALL_RET_") => (*name, Some((*target, match *opcode { "CALL_RET_I" => "SET_I", "CALL_RET_B" => "SET_B", "CALL_RET_S" => "SET_S", _ => return Err(format!("неизвестный тип возврата в IR: {opcode}")) })), rest),
+            _ => { expanded.push(line.clone()); continue; }
+        };
+        let args = if target.is_some() && args.last() == Some(&"") { &args[..args.len() - 1] } else { args };
+        if stack.len() >= 64 { return Err("глубина вызовов функций превышает 64".into()); }
+        if stack.iter().any(|active| active == name) { return Err(format!("рекурсивный вызов функции пока не поддерживается: {name}")); }
+        let body = functions.get(name).ok_or_else(|| format!("неизвестная функция: {name}"))?;
+        let params = function_params.get(name).ok_or_else(|| format!("нет сигнатуры функции: {name}"))?;
+        if args.len() != params.len() { return Err(format!("неверное число аргументов вызова {name}")); }
+        let inline_id = *next_inline_id;
+        *next_inline_id = (*next_inline_id).checked_add(1).ok_or_else(|| "слишком много вызовов функций".to_owned())?;
+        let return_label = format!("__inline_{inline_id}_return");
+        let mut label_map = HashMap::new();
+        for body_line in body {
+            let fields: Vec<&str> = body_line.split('\t').collect();
+            if fields.len() == 2 && fields[0] == "LABEL" {
+                label_map.insert(fields[1].to_owned(), format!("__inline_{inline_id}_{}", fields[1]));
             }
-            let renamed_body: Vec<String> = body.iter().map(|body_line| {
-                let fields: Vec<&str> = body_line.split('\t').collect();
-                match fields.as_slice() {
-                    ["LABEL", label] | ["JUMP", label] => format!("{}\t{}", fields[0], label_map.get(*label).map(String::as_str).unwrap_or(*label)),
-                    ["JUMP_IF_FALSE", expr, label] => format!("JUMP_IF_FALSE\t{expr}\t{}", label_map.get(*label).map(String::as_str).unwrap_or(*label)),
-                    ["RETURN"] => format!("FUNCTION_RETURN\t{return_label}"),
-                    _ => body_line.clone(),
-                }
-            }).collect();
-            stack.push(name.to_owned());
-            expanded.push(format!("CALL_FRAME_BEGIN\t{return_label}"));
-            expanded.push("SCOPE_BEGIN".to_owned());
-            for (param, arg) in params.iter().zip(args) {
-                let (param_name, param_type) = param.split_once(':').ok_or_else(|| format!("неверный тип параметра функции {name}"))?;
-                let opcode = match param_type { "i64" => "LET_I", "bool" => "LET_B", "str" => "LET_S", "i64[]" => "LET_A", _ => return Err(format!("неподдерживаемый тип параметра {param_type}")) };
-                expanded.push(format!("{opcode}\t{param_name}\t{arg}"));
-            }
-            expanded.extend(expand_function_calls(&renamed_body, functions, function_params, stack, next_inline_id)?);
-            expanded.push("SCOPE_END".to_owned());
-            expanded.push(format!("LABEL\t{return_label}"));
-            expanded.push("CALL_FRAME_END".to_owned());
-            stack.pop();
-        } else {
-            expanded.push(line.clone());
         }
+        let renamed_body: Vec<String> = body.iter().map(|body_line| {
+            let fields: Vec<&str> = body_line.split('\t').collect();
+            match fields.as_slice() {
+                ["LABEL", label] | ["JUMP", label] => format!("{}\t{}", fields[0], label_map.get(*label).map(String::as_str).unwrap_or(*label)),
+                ["JUMP_IF_FALSE", expr, label] => format!("JUMP_IF_FALSE\t{expr}\t{}", label_map.get(*label).map(String::as_str).unwrap_or(*label)),
+                ["RETURN"] => format!("FUNCTION_RETURN\t{return_label}"),
+                ["RETURN_I" | "RETURN_B" | "RETURN_S", expr] => {
+                    if let Some((target, set_opcode)) = target { format!("{set_opcode}\t{target}\t{expr}\nFUNCTION_RETURN\t{return_label}") }
+                    else { format!("FUNCTION_RETURN\t{return_label}") }
+                }
+                _ => body_line.clone(),
+            }
+        }).collect();
+        stack.push(name.to_owned());
+        expanded.push(format!("CALL_FRAME_BEGIN\t{return_label}"));
+        expanded.push("SCOPE_BEGIN".to_owned());
+        for (param, arg) in params.iter().zip(args) {
+            let (param_name, param_type) = param.split_once(':').ok_or_else(|| format!("неверный тип параметра функции {name}"))?;
+            let opcode = match param_type { "i64" => "LET_I", "bool" => "LET_B", "str" => "LET_S", "i64[]" => "LET_A", _ => return Err(format!("неподдерживаемый тип параметра {param_type}")) };
+            expanded.push(format!("{opcode}\t{param_name}\t{arg}"));
+        }
+        let renamed_body: Vec<String> = renamed_body.iter().flat_map(|line| line.split('\n').map(str::to_owned)).collect();
+        expanded.extend(expand_function_calls(&renamed_body, functions, function_params, stack, next_inline_id)?);
+        expanded.push("SCOPE_END".to_owned());
+        expanded.push(format!("LABEL\t{return_label}"));
+        expanded.push("CALL_FRAME_END".to_owned());
+        stack.pop();
     }
     Ok(expanded)
 }

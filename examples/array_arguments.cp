@@ -1,13 +1,16 @@
-// Fixed arrays can be passed to typed functions without global state.
-// The argument is copied; mutations stay local to the receiving function.
+// [i64] parameters share the same runtime array storage with the caller.
 fn print_pair(values: [i64]) {
     print(values[0]);
     print(values[1]);
 }
 
+fn increment_first(values: [i64]) {
+    values[0] = values[0] + 1;
+}
+
 fn main() {
     let mut coordinates = [12, 34];
     print_pair(coordinates);
-    coordinates[0] = 56;
+    increment_first(coordinates);
     print_pair(coordinates);
 }
