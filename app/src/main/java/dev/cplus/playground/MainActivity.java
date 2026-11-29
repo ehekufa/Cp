@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
             if (scene3dActive) {
                 surface.setNewYearScene(null);
                 surface.set3dScene(result.sceneWidth, result.sceneHeight, result.sceneDepth, result.boxes3d);
-                configure3dControls(result.buttons, displayText(result));
+                configure3dControls(result.buttons);
                 game3dOverlay.setVisibility(android.view.View.VISIBLE);
             } else {
                 surface.setNewYearScene(result.newYearScene);

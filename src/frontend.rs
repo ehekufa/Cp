@@ -830,7 +830,7 @@ pub fn list_games(src: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod project_import_tests {
-    use super::{compile, load_project_source, run_source};
+    use super::{compile, load_project_source, run_source, run_source_with_event};
     use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]

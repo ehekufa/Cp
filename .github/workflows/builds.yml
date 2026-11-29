@@ -23,9 +23,20 @@ jobs:
       - name: Build C+ runtime shared library
         run: cargo build --release --lib
       - name: Build Raylib host
+        shell: bash
         run: |
-          cmake -S desktop -B build/raylib -DCMAKE_BUILD_TYPE=Release -DCPLUS_LIBRARY="$GITHUB_WORKSPACE/target/release/libcplus.so"
-          cmake --build build/raylib --parallel
+          log="$RUNNER_TEMP/raylib-host-build.log"
+          if ! cmake -S desktop -B build/raylib -DCMAKE_BUILD_TYPE=Release -DCPLUS_LIBRARY="$GITHUB_WORKSPACE/target/release/libcplus.so" >"$log" 2>&1; then
+            cat "$log"
+            echo "::error title=Raylib configure diagnostics (base64)::$(base64 -w0 "$log")"
+            exit 1
+          fi
+          if ! cmake --build build/raylib --parallel >>"$log" 2>&1; then
+            cat "$log"
+            echo "::error title=Raylib build diagnostics (base64)::$(base64 -w0 "$log")"
+            exit 1
+          fi
+          cat "$log"
 
   desktop:
     name: Desktop · ${{ matrix.label }}
