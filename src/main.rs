@@ -6,7 +6,7 @@ use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
-    eprintln!("C+ compiler prototype\n\nUsage:\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  запустить interpreter; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]");
+    eprintln!("C+ compiler v{}\n\nUsage:\n  cp --version               показать версию компилятора\n  cp                         интерактивно запустить main.cp или указанный файл\n  cp run [file.cp|project/]  запустить interpreter; в папке ищется main.cp\n  cp check <file.cp>\n  cp emit-c <file.cp> [-o output.c]\n  cp build <file.cp> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]", env!("CARGO_PKG_VERSION"));
 }
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -186,6 +186,10 @@ fn prompt_source_path() -> Result<PathBuf, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
+    if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V" | "version") {
+        println!("C+ {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if args.len() == 1 {
         println!("C+ · запуск программы");
         let input = match prompt_source_path() {

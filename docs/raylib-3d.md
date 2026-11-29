@@ -35,6 +35,6 @@ cmake --build build/raylib --parallel
 ./build/raylib/cplus-raylib examples/capsule_shooter.cp
 ```
 
-Use `target/release/libcplus.dylib` on macOS. Linux desktop builds need the usual X11/OpenGL development headers for Raylib's GLFW backend. Right-drag to orbit, wheel to zoom, drag the on-screen joystick bases to move/aim, or click the C+ buttons. The host resolves all gameplay state through the same C ABI used by Android; rendering/input stay host-specific.
+Use `target/release/libcplus.dylib` on macOS. Linux desktop builds need the usual X11/OpenGL development headers for Raylib's GLFW backend. Right-drag to orbit, wheel to zoom, drag the on-screen joystick bases to move/aim, or click the C+ buttons. The host resolves all gameplay state through the same C ABI used by Android. It renders the 3D scene first, then draws the cgui-backed 2D overlay through a Raylib desktop renderer in the same window/context; the app's Android `cgui_gl.c` and Java/JNI path are not changed. The desktop overlay reuses cgui's widget tree/buttons/status model, while Raylib remains responsible for desktop-specific OpenGL state, hit testing, and joystick rendering; it does not compile the Android GLES/JNI renderer source directly.
 
 Android does not include or link Raylib. Its existing EGL/GLES3 surface and touch UI remain in place, with `scene3d`/`box3d` translated into an isometric GLES scene, touch buttons, and touch joysticks. This avoids bringing desktop windowing/audio dependencies into the APK.

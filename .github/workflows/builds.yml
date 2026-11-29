@@ -102,9 +102,12 @@ jobs:
           cmake --build build/test --parallel
           ctest --test-dir build/test --output-on-failure
 
-      - name: Smoke-test interpreter control flow and new-year renderer API
+      - name: Smoke-test CLI version and interpreter control flow
         shell: bash
         run: |
+          version_log="$(cargo run ${{ matrix.target_args }} -- --version 2>&1)"
+          printf '%s\n' "$version_log"
+          grep -Fq 'C+ 1.0.0' <<< "$version_log"
           if ! loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.cp 2>&1)"; then
             printf '%s\n' "$loop_log"
             detail="$(printf '%s' "$loop_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"

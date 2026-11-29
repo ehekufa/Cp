@@ -1,8 +1,8 @@
 [package]
 name = "cplus"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "A small open-source compiler prototype for the C+ language"
+description = "C+ 1.0 compiler and interpreter with deterministic hybrid array memory"
 license = "MIT"
 
 [lib]

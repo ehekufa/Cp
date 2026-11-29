@@ -1,6 +1,7 @@
 #include "raylib.h"
 #include "raymath.h"
 #include "cplus.h"
+#include "cgui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,10 @@ static Box boxes[MAX_BOXES]; static int box_count, grid_w, grid_h, grid_d;
 static Button buttons[MAX_BUTTONS]; static int button_count;
 static Joystick joysticks[MAX_JOYSTICKS]; static int joystick_count;
 static char status_text[2048];
+static CguiWidget *overlay_root;
+typedef struct { int screen_width, screen_height; float row_x, button_y; char clicked_id[96]; } OverlayRendererState;
+static OverlayRendererState overlay_state;
+static void overlay_rebuild(void);
 static char *next_field(char **cursor, char separator) {
     if (!cursor || !*cursor) return NULL;
     char *field = *cursor;
@@ -55,9 +60,92 @@ static int execute(const char *source, const char *event) {
             strcat(status_text,line);
         }
     }
-    cplus_free_string(result); return grid_w>0 && grid_h>0 && grid_d>0;
+    cplus_free_string(result);
+    overlay_rebuild();
+    return grid_w>0 && grid_h>0 && grid_d>0;
 }
 static Color unpack_color(unsigned rgb) { return (Color){(unsigned char)(rgb>>16),(unsigned char)(rgb>>8),(unsigned char)rgb,255}; }
+static Color unpack_argb(uint32_t argb) { return (Color){(unsigned char)(argb>>16),(unsigned char)(argb>>8),(unsigned char)argb,(unsigned char)(argb>>24)}; }
+
+static void overlay_rebuild(void) {
+    if (overlay_root) cgui_widget_destroy(overlay_root);
+    overlay_root = cgui_window("raylib-overlay", "", 1.0f, 1.0f);
+    if (!overlay_root) return;
+    CguiStyle panel = {0xffeff4fb, 0xff0c0f17, 0xff8cf2bd, 17.0f, 10.0f, 8.0f};
+    cgui_widget_set_style(overlay_root, &panel);
+    CguiWidget *column = cgui_column(overlay_root, "overlay-content");
+    if (!column || !cgui_label(column, "overlay-title", "C+ / Raylib  ·  Right-drag: orbit  ·  Wheel: zoom")) return;
+    if (!cgui_label(column, "overlay-status", status_text)) return;
+    CguiWidget *row = cgui_row(column, "game-actions");
+    if (!row) return;
+    for (int i=0; i<button_count; ++i) {
+        CguiWidget *button = cgui_button(row, buttons[i].id, buttons[i].label);
+        if (!button) break;
+        CguiStyle style = {0xffeff4fb, 0xff303c4f, 0xff8cf2bd, 17.0f, 9.0f, 10.0f};
+        cgui_widget_set_style(button, &style);
+    }
+}
+
+static void overlay_begin_frame(void *userdata, const CguiWidget *root) {
+    (void)root;
+    OverlayRendererState *state = (OverlayRendererState *)userdata;
+    state->screen_width = GetScreenWidth();
+    state->screen_height = GetScreenHeight();
+    state->clicked_id[0] = 0;
+}
+static void overlay_begin_window(void *userdata, const CguiWidget *window) {
+    (void)window; (void)userdata;
+    DrawRectangle(0, 0, GetScreenWidth(), 88, (Color){12,15,23,230});
+}
+static void overlay_begin_layout(void *userdata, const CguiWidget *layout) {
+    OverlayRendererState *state = (OverlayRendererState *)userdata;
+    if (cgui_widget_kind(layout) == CGUI_ROW) {
+        state->row_x = 18.0f;
+        state->button_y = (float)state->screen_height - 62.0f;
+    }
+}
+static void overlay_end_layout(void *userdata) { (void)userdata; }
+static void overlay_text(void *userdata, const CguiWidget *label) {
+    (void)userdata;
+    const char *id = cgui_widget_id(label);
+    const char *text = cgui_widget_text(label);
+    if (strcmp(id, "overlay-title") == 0) DrawText(text, 22, 16, 17, RAYWHITE);
+    else DrawText(text, 22, 45, 16, (Color){190,205,226,255});
+}
+static int overlay_button(void *userdata, const CguiWidget *widget) {
+    OverlayRendererState *state = (OverlayRendererState *)userdata;
+    const char *label = cgui_widget_text(widget);
+    const int width = MeasureText(label, 17) + 28;
+    Rectangle bounds = {state->row_x, state->button_y, (float)width, 42.0f};
+    const int hovered = CheckCollisionPointRec(GetMousePosition(), bounds);
+    const CguiStyle *style = cgui_widget_style(widget);
+    DrawRectangleRounded(bounds, 0.22f, 8, unpack_argb(style ? style->background : 0xff303c4f));
+    DrawText(label, (int)bounds.x + 14, (int)bounds.y + 12, 17,
+             unpack_argb(style ? style->foreground : 0xffeff4fb));
+    state->row_x += (float)width + 8.0f;
+    if (hovered && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        snprintf(state->clicked_id, sizeof(state->clicked_id), "%s", cgui_widget_id(widget));
+        return 1;
+    }
+    return 0;
+}
+static void overlay_end_window(void *userdata) { (void)userdata; }
+static void overlay_background(void *userdata, uint32_t color) { (void)userdata; (void)color; }
+static CguiRenderer overlay_renderer = {
+    .userdata = &overlay_state,
+    .begin_window = overlay_begin_window,
+    .begin_layout = overlay_begin_layout,
+    .end_layout = overlay_end_layout,
+    .text = overlay_text,
+    .button = overlay_button,
+    .editor = NULL,
+    .end_window = overlay_end_window,
+    .begin_frame = overlay_begin_frame,
+    .background = overlay_background,
+    .image = NULL,
+    .image_button = NULL,
+    .end_frame = NULL
+};
 static int load_source(const char *path, char **out) {
     FILE *f=fopen(path,"rb"); if (!f) return 0;
     if (fseek(f,0,SEEK_END)!=0) { fclose(f); return 0; }
@@ -126,9 +214,6 @@ int main(int argc, char **argv) {
             for (int i=0;i<box_count;i++) { Box b=boxes[i]; Vector3 p={origin.x+b.x+b.w/2.0f, b.y+b.h/2.0f, origin.z+b.z+b.d/2.0f}; Color c=unpack_color(b.color); DrawCube(p,b.w,b.h,b.d,c); DrawCubeWires(p,b.w,b.h,b.d,(Color){235,240,255,190}); }
             EndMode3D();
         } else DrawText("No scene3d command found",32,48,24,WHITE);
-        DrawRectangle(0,0,GetScreenWidth(),88,(Color){12,15,23,230});
-        DrawText("C+ / Raylib   ·   Right-drag: orbit   ·   Wheel: zoom   ·   Drag joystick bases: move / aim",22,16,17,RAYWHITE);
-        DrawText(status_text,22,45,16,(Color){190,205,226,255});
         for (int i=0;i<joystick_count;i++) {
             Joystick j=joysticks[i]; float r=j.size*0.5f; Vector2 center={(float)GetScreenWidth()*j.x/1000.0f,(float)GetScreenHeight()*j.y/1000.0f};
             DrawCircleV(center,r,(Color){55,75,105,150}); DrawCircleLines((int)center.x,(int)center.y,r,(Color){180,205,235,220});
@@ -136,9 +221,11 @@ int main(int argc, char **argv) {
             if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) { Vector2 m=GetMousePosition(); float dx=m.x-center.x,dy=m.y-center.y,d=sqrtf(dx*dx+dy*dy); if (d<r*1.2f) { float limit=r*0.55f; if(d>limit&&d>0){dx*=limit/d;dy*=limit/d;} knob=(Vector2){center.x+dx,center.y+dy}; } }
             DrawCircleV(knob,r*0.34f,(Color){110,185,255,235});
         }
-        int button_y=GetScreenHeight()-62; int x=18;
-        for (int i=0;i<button_count;i++) { int w=MeasureText(buttons[i].label,17)+28; Rectangle r={(float)x,(float)button_y,(float)w,42}; DrawRectangleRounded(r,0.22f,8,(Color){48,60,79,255}); DrawText(buttons[i].label,x+14,button_y+12,17,RAYWHITE); if (CheckCollisionPointRec(GetMousePosition(),r)&&IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) execute(source,buttons[i].id); x+=w+8; }
+        if (overlay_root) (void)cgui_render(overlay_root, &overlay_renderer);
         EndDrawing();
+        if (*overlay_state.clicked_id) execute(source, overlay_state.clicked_id);
     }
-    CloseWindow(); free(source); return 0;
+    CloseWindow();
+    if (overlay_root) cgui_widget_destroy(overlay_root);
+    free(source); return 0;
 }
