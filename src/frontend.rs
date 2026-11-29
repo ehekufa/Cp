@@ -918,8 +918,8 @@ mod project_import_tests {
     fn capsule_shooter_example_compiles_and_emits_two_joysticks() {
         let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
         assert!(output.contains("\u{1e}SCENE3D\t18\t2\t12\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t160\t720\t112\t6d6f7665\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t840\t720\t112\t61696d\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t160\t600\t112\t6d6f7665\n"));
+        assert!(output.contains("\u{1e}JOYSTICK\t840\t600\t112\t61696d\n"));
     }
 
     #[test]

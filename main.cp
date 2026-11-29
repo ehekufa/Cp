@@ -27,8 +27,15 @@ fn reset_round() {
 
 fn main() {
     if (joystick_active("move")) {
-        move_x = joystick_x("move");
-        move_y = joystick_y("move");
+        let current_move_x = joystick_x("move");
+        let current_move_y = joystick_y("move");
+        // A quick thumb flick moves immediately; holding keeps repeating on tick().
+        if (current_move_x > 35 && move_x <= 35 && player_x < arena_w - 2) { player_x = player_x + 1; }
+        if (current_move_x < -35 && move_x >= -35 && player_x > 0) { player_x = player_x - 1; }
+        if (current_move_y > 35 && move_y <= 35 && player_z > 0) { player_z = player_z - 1; }
+        if (current_move_y < -35 && move_y >= -35 && player_z < arena_d - 1) { player_z = player_z + 1; }
+        move_x = current_move_x;
+        move_y = current_move_y;
     }
     if (!joystick_active("move")) { move_x = 0; move_y = 0; }
     if (joystick_active("aim")) {
@@ -62,7 +69,10 @@ fn main() {
         if (enemy_z > player_z) { enemy_z = enemy_z - 1; }
         if (shot_active) {
             shot_x = shot_x + shot_dx; shot_z = shot_z + shot_dz;
-            if (shot_x == enemy_x && shot_z == enemy_z) {
+            let mut hit = false;
+            if (shot_z == enemy_z && shot_x >= enemy_x - 1 && shot_x <= enemy_x + 1) { hit = true; }
+            if (shot_x == enemy_x && shot_z >= enemy_z - 1 && shot_z <= enemy_z + 1) { hit = true; }
+            if (hit) {
                 enemy_hp = enemy_hp - 1; shot_active = false;
                 if (enemy_hp <= 0) { score = score + 1; enemy_x = 14; enemy_z = 5; enemy_hp = 3; }
             }
@@ -90,6 +100,6 @@ fn main() {
     box3d(enemy_x, 1, enemy_z, 2, 1, 1, 0xff4f70);
     box3d(enemy_x, 1, enemy_z, 1, 1, 1, 0xffb0a0);
     if (shot_active) { box3d(shot_x, 1, shot_z, 1, 1, 1, 0xffdf71); }
-    Joystick(160, 720, 112, "move");
-    Joystick(840, 720, 112, "aim");
+    Joystick(160, 600, 112, "move");
+    Joystick(840, 600, 112, "aim");
 }
