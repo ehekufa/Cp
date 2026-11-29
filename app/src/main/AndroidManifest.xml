@@ -6,7 +6,6 @@
         android:icon="@drawable/launcher_icon"
         android:allowBackup="false"
         android:supportsRtl="true">
-        <activity android:name=".PixelStudioActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
