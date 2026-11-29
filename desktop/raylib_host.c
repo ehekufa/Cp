@@ -15,6 +15,7 @@ typedef struct { int x,y,z,w,h,d; unsigned color; } Box;
 typedef struct { char id[96], label[MAX_LABEL]; } Button;
 typedef struct { char id[96]; int x,y,size; } Joystick;
 static Box boxes[MAX_BOXES]; static int box_count, grid_w, grid_h, grid_d;
+static int camera_enabled, camera_x, camera_y, camera_z, camera_yaw;
 static Button buttons[MAX_BUTTONS]; static int button_count;
 static Joystick joysticks[MAX_JOYSTICKS]; static int joystick_count;
 static char status_text[2048];
@@ -38,14 +39,16 @@ static char *hex_decode(const char *text, char *out, size_t cap) {
 static int execute(const char *source, const char *event) {
     char *result = cplus_run_source_with_event(source, event);
     if (!result) { snprintf(status_text,sizeof(status_text),"C+ runtime returned no result"); return 0; }
-    box_count=button_count=joystick_count=0; grid_w=grid_h=grid_d=0; status_text[0]=0;
+    box_count=button_count=joystick_count=0; grid_w=grid_h=grid_d=0; camera_enabled=0; status_text[0]=0;
     char *lines = result;
     for (char *line=next_field(&lines,'\n'); line; line=next_field(&lines,'\n')) {
         if ((unsigned char)line[0] == 0x1e) {
             char *fields[9]={0}; int count=0; char *columns=line;
             for (char *part=next_field(&columns,'\t'); part && count<9; part=next_field(&columns,'\t')) fields[count++]=part;
             if (count==4 && !strcmp(fields[0]+1,"SCENE3D")) { grid_w=atoi(fields[1]); grid_h=atoi(fields[2]); grid_d=atoi(fields[3]); }
-            else if (count==8 && !strcmp(fields[0]+1,"BOX3D") && box_count<MAX_BOXES) {
+            else if (count==5 && !strcmp(fields[0]+1,"CAMERA3D")) {
+                camera_enabled=1; camera_x=atoi(fields[1]); camera_y=atoi(fields[2]); camera_z=atoi(fields[3]); camera_yaw=atoi(fields[4]);
+            } else if (count==8 && !strcmp(fields[0]+1,"BOX3D") && box_count<MAX_BOXES) {
                 Box *b=&boxes[box_count++]; b->x=atoi(fields[1]); b->y=atoi(fields[2]); b->z=atoi(fields[3]); b->w=atoi(fields[4]); b->h=atoi(fields[5]); b->d=atoi(fields[6]); b->color=(unsigned)strtoul(fields[7],NULL,16);
             } else if (count==5 && !strcmp(fields[0]+1,"JOYSTICK") && joystick_count<MAX_JOYSTICKS) {
                 Joystick *j=&joysticks[joystick_count++]; j->x=atoi(fields[1]); j->y=atoi(fields[2]); j->size=atoi(fields[3]); hex_decode(fields[4],j->id,sizeof(j->id));
@@ -74,7 +77,8 @@ static void overlay_rebuild(void) {
     CguiStyle panel = {0xffeff4fb, 0xff0c0f17, 0xff8cf2bd, 17.0f, 10.0f, 8.0f};
     cgui_widget_set_style(overlay_root, &panel);
     CguiWidget *column = cgui_column(overlay_root, "overlay-content");
-    if (!column || !cgui_label(column, "overlay-title", "C+ / Raylib  ·  Right-drag: orbit  ·  Wheel: zoom")) return;
+    const char *title = camera_enabled ? "C+ / Raylib  ·  First-person camera" : "C+ / Raylib  ·  Right-drag: orbit  ·  Wheel: zoom";
+    if (!column || !cgui_label(column, "overlay-title", title)) return;
     if (!cgui_label(column, "overlay-status", status_text)) return;
     CguiWidget *row = cgui_row(column, "game-actions");
     if (!row) return;
@@ -115,12 +119,16 @@ static void overlay_text(void *userdata, const CguiWidget *label) {
 static int overlay_button(void *userdata, const CguiWidget *widget) {
     OverlayRendererState *state = (OverlayRendererState *)userdata;
     const char *label = cgui_widget_text(widget);
-    const int width = MeasureText(label, 17) + 28;
-    Rectangle bounds = {state->row_x, state->button_y, (float)width, 42.0f};
+    const char *id = cgui_widget_id(widget);
+    const int compact = camera_enabled && (!strcmp(id, "fire") || !strcmp(id, "jump"));
+    const int text_size = compact ? 14 : 17;
+    const int width = compact ? (!strcmp(id, "fire") ? 54 : 60) : MeasureText(label, text_size) + 28;
+    const float height = compact ? 34.0f : 42.0f;
+    Rectangle bounds = {state->row_x, state->button_y, (float)width, height};
     const int hovered = CheckCollisionPointRec(GetMousePosition(), bounds);
     const CguiStyle *style = cgui_widget_style(widget);
     DrawRectangleRounded(bounds, 0.22f, 8, unpack_argb(style ? style->background : 0xff303c4f));
-    DrawText(label, (int)bounds.x + 14, (int)bounds.y + 12, 17,
+    DrawText(label, (int)bounds.x + (compact ? 8 : 14), (int)bounds.y + (compact ? 10 : 12), text_size,
              unpack_argb(style ? style->foreground : 0xffeff4fb));
     state->row_x += (float)width + 8.0f;
     if (hovered && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
@@ -179,8 +187,14 @@ int main(int argc, char **argv) {
     Camera3D camera={0}; camera.position=(Vector3){14,13,17}; camera.target=(Vector3){0,0,0}; camera.up=(Vector3){0,1,0}; camera.fovy=45; camera.projection=CAMERA_PERSPECTIVE;
     float yaw=0; double last_tick=GetTime(); Vector2 previous=GetMousePosition();
     while (!WindowShouldClose()) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) { Vector2 m=GetMousePosition(); yaw+=(m.x-previous.x)*0.008f; camera.position.x=camera.target.x+20*sinf(yaw); camera.position.z=camera.target.z+20*cosf(yaw); camera.position.y=13+(previous.y-m.y)*0.04f; }
+        if (!camera_enabled && IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) { Vector2 m=GetMousePosition(); yaw+=(m.x-previous.x)*0.008f; camera.position.x=camera.target.x+20*sinf(yaw); camera.position.z=camera.target.z+20*cosf(yaw); camera.position.y=13+(previous.y-m.y)*0.04f; }
         previous=GetMousePosition();
+        if (camera_enabled) {
+            float angle=(float)camera_yaw*DEG2RAD;
+            camera.position=(Vector3){(float)(-grid_w/2)+camera_x,(float)camera_y,(float)(-grid_d/2)+camera_z};
+            camera.target=(Vector3){camera.position.x+sinf(angle),camera.position.y,camera.position.z+cosf(angle)};
+            camera.up=(Vector3){0,1,0}; camera.fovy=70.0f;
+        }
         if (GetMouseWheelMove()!=0) { Vector3 delta=Vector3Subtract(camera.position,camera.target); camera.position=Vector3Add(camera.target,Vector3Scale(delta,GetMouseWheelMove()>0?0.9f:1.1f)); }
         if (IsKeyPressed(KEY_A)) execute(source,"x_minus");
         if (IsKeyPressed(KEY_D)) execute(source,"x_plus");

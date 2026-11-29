@@ -438,10 +438,11 @@ impl Parser {
                 for arg in &args[..3] { encoded.push(self.lower_expr(arg)?); }
                 self.ir.push_str(&format!("UI_JOYSTICK\t{}\t{}\t{}\t{}\n", encoded[0], encoded[1], encoded[2], hex(purpose.as_bytes())));
             }
-            "scene3d" | "box3d" => {
+            "scene3d" | "box3d" | "camera3d" => {
                 if self.in_task { return Err(format!("{keyword} нельзя вызывать внутри spawn")); }
                 let is_scene = keyword == "scene3d";
-                let arg_count = if is_scene { 3 } else { 7 };
+                let is_camera = keyword == "camera3d";
+                let arg_count = if is_scene { 3 } else if is_camera { 4 } else { 7 };
                 self.expect(Token::LParen, "(")?;
                 let mut args = Vec::with_capacity(arg_count);
                 for index in 0..arg_count {
@@ -453,6 +454,7 @@ impl Parser {
                 self.expect(Token::RParen, ")")?;
                 self.expect(Token::Semicolon, ";")?;
                 if is_scene { self.ir.push_str(&format!("UI_SCENE3D\t{}\n", args.join("\t"))); }
+                else if is_camera { self.ir.push_str(&format!("UI_CAMERA3D\t{}\n", args.join("\t"))); }
                 else {
                     self.box3d_count = self.box3d_count.checked_add(1).ok_or_else(|| "слишком много 3D-объектов".to_owned())?;
                     if self.box3d_count > 1024 { return Err("программа может объявить не больше 1024 box3d".into()); }
@@ -1438,6 +1440,24 @@ mod project_import_tests {
         assert!(run_source(outside).unwrap_err().contains("целиком находиться внутри"));
         let no_scene = "fn main() { box3d(0, 0, 0, 1, 1, 1, 0xffffff); }";
         assert!(run_source(no_scene).unwrap_err().contains("предварительного scene3d"));
+    }
+
+    #[test]
+    fn camera3d_emits_a_bounded_first_person_view() {
+        let output = run_source("fn main() { scene3d(8, 4, 8); camera3d(3, 2, 5, 90); }").unwrap();
+        assert!(output.contains("\x1eCAMERA3D\t3\t2\t5\t90\n"));
+        let outside = run_source("fn main() { scene3d(4, 4, 4); camera3d(5, 2, 2, 0); }").unwrap_err();
+        assert!(outside.contains("позиция должна находиться внутри сцены"));
+    }
+
+    #[test]
+    fn mini_fps_example_runs_with_scene_camera_and_controls() {
+        let output = run_source(include_str!("../examples/capsule_shooter.cp")).unwrap();
+        assert!(output.contains("\x1eSCENE3D\t16\t5\t16\n"));
+        assert!(output.contains("\x1eCAMERA3D\t3\t2\t3\t0\n"));
+        assert!(output.contains("\x1eJOYSTICK\t150\t790\t112\t6d6f7665\n"));
+        assert!(output.contains("\x1eBUTTON\t6a756d70\t4a554d50\n"));
+        assert!(output.contains("\x1eBUTTON\t66697265\t46495245\n"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ enum RuntimeValue { Int(i64), F64(f64), Bool(bool), Str(String), IntArray(Arc<Mu
 struct ArrayStorage { values: Vec<i64>, manual: bool, freed: bool }
 
 #[derive(Default)]
-struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, joysticks: Vec<(String, i64, i64, i64)>, media: Vec<String>, pixel_rects: Vec<(i64, i64, i64, i64, u32)>, scene3d: Option<(i64, i64, i64)>, boxes3d: Vec<(i64, i64, i64, i64, i64, i64, u32)> }
+struct UiState { labels: Vec<String>, buttons: Vec<(String, String)>, joysticks: Vec<(String, i64, i64, i64)>, media: Vec<String>, pixel_rects: Vec<(i64, i64, i64, i64, u32)>, scene3d: Option<(i64, i64, i64)>, camera3d: Option<(i64, i64, i64, i64)>, boxes3d: Vec<(i64, i64, i64, i64, i64, i64, u32)> }
 impl UiState {
     fn add_media(&mut self, command: String) -> Result<(), String> {
         if self.media.len() >= 128 { return Err("за один запуск допускается не больше 128 команд с ресурсами".into()); }
@@ -23,6 +23,16 @@ impl UiState {
         }
         self.scene3d = Some((width, height, depth));
         self.boxes3d.clear();
+        self.camera3d = None;
+        Ok(())
+    }
+    fn set_camera3d(&mut self, x: i64, y: i64, z: i64, yaw: i64) -> Result<(), String> {
+        let (width, height, depth) = self.scene3d.ok_or_else(|| "camera3d требует предварительного scene3d(width, height, depth)".to_owned())?;
+        if x < 0 || x >= width || y < 0 || y > height || z < 0 || z >= depth {
+            return Err("camera3d: позиция должна находиться внутри сцены".into());
+        }
+        if !(-36000..=36000).contains(&yaw) { return Err("camera3d: yaw ограничен диапазоном ±36000 градусов".into()); }
+        self.camera3d = Some((x, y, z, yaw.rem_euclid(360)));
         Ok(())
     }
     fn add_box3d(&mut self, x: i64, y: i64, z: i64, width: i64, height: i64, depth: i64, color: u32) -> Result<(), String> {
@@ -102,6 +112,9 @@ impl UiState {
         }
         if let Some((width, height, depth)) = self.scene3d {
             output.push_str(&format!("\u{1e}SCENE3D\t{width}\t{height}\t{depth}\n"));
+        }
+        if let Some((x, y, z, yaw)) = self.camera3d {
+            output.push_str(&format!("\u{1e}CAMERA3D\t{x}\t{y}\t{z}\t{yaw}\n"));
         }
         for (x, y, z, width, height, depth, color) in &self.boxes3d {
             output.push_str(&format!("\u{1e}BOX3D\t{x}\t{y}\t{z}\t{width}\t{height}\t{depth}\t{color:06x}\n"));
@@ -668,6 +681,13 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
                 let height = eval_integer_expr(height_expr, &variables, ffi_functions, ui, clicked_id)?;
                 let depth = eval_integer_expr(depth_expr, &variables, ffi_functions, ui, clicked_id)?;
                 ui.set_scene3d(width, height, depth)?;
+            }
+            ["UI_CAMERA3D", x_expr, y_expr, z_expr, yaw_expr] => {
+                let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let y = eval_integer_expr(y_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let z = eval_integer_expr(z_expr, &variables, ffi_functions, ui, clicked_id)?;
+                let yaw = eval_integer_expr(yaw_expr, &variables, ffi_functions, ui, clicked_id)?;
+                ui.set_camera3d(x, y, z, yaw)?;
             }
             ["UI_BOX3D", x_expr, y_expr, z_expr, width_expr, height_expr, depth_expr, color_expr] => {
                 let x = eval_integer_expr(x_expr, &variables, ffi_functions, ui, clicked_id)?;
