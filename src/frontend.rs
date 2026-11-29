@@ -720,7 +720,7 @@ pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
     let root_file = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
     let mut project_root = root_file.parent().ok_or_else(|| "не удалось определить корень проекта".to_owned())?.to_path_buf();
     for ancestor in root_file.ancestors().skip(1) {
-        if ancestor.join("main.cp").is_file() { project_root = ancestor.to_path_buf(); break; }
+        if ancestor.join("main.cp").is_file() && ancestor.join("include").is_dir() { project_root = ancestor.to_path_buf(); break; }
     }
     let mut visiting = Vec::new();
     let mut visited = HashSet::new();

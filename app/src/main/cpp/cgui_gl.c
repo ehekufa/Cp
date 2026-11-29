@@ -69,6 +69,8 @@ static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define SNAKE_RIGHT 1
 #define SNAKE_DOWN 2
 #define SNAKE_LEFT 3
+enum { CGUI_ICON_SUN = 0, CGUI_ICON_MOON = 1, CGUI_ICON_CHEVRON_RIGHT = 2, CGUI_ICON_CHEVRON_LEFT = 3, CGUI_ICON_CHEVRON_UP = 4, CGUI_ICON_CHEVRON_DOWN = 5 };
+static void draw_sdf_icon(float center_x, float center_y, float size, int icon_type, uint32_t color);
 typedef struct { int x; int y; } SnakeCell;
 typedef struct { float left; float top; float right; float bottom; } UiRect;
 static int snake_mode;
