@@ -395,7 +395,9 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
             ["FUNCTION_RETURN", return_label] => {
                 let (scope_depth, expected_label) = call_frames.last().ok_or_else(|| "FUNCTION_RETURN вне вызова функции".to_owned())?;
                 if expected_label.as_str() != *return_label { return Err("метка возврата функции не совпадает".into()); }
-                while scopes.len() > *scope_depth { leave_scope(&mut variables, &mut scopes)?; }
+                // Keep the call's parameter scope alive: the inlined call's
+                // trailing SCOPE_END closes it after control reaches the return label.
+                while scopes.len() > *scope_depth + 1 { leave_scope(&mut variables, &mut scopes)?; }
                 pc = *labels.get(*return_label).ok_or_else(|| format!("неизвестная метка возврата функции: {return_label}"))?;
                 continue;
             }
