@@ -1,0 +1,22 @@
+fn main() {
+    window_init(800, 600, "Ran 3D Cube Demo");
+
+    let mut angle = 0.0;
+
+    while (!window_should_close()) {
+        angle = angle + 1.5;
+
+        begin_drawing();
+        clear_background(20, 24, 32);
+
+        begin_mode_3d(0.0, 2.5, 4.5, 0.0, 0.0, 0.0);
+        draw_cube_rotated(0.0, 0.0, 0.0, 1.5, 1.5, 1.5, angle, 0, 220, 130);
+        draw_cube_wires(0.0, 0.0, 0.0, 1.5, 1.5, 1.5, 255, 255, 255);
+        end_mode_3d();
+
+        draw_text("Ran (ranlang) 3D", 20, 20, 24);
+        end_drawing();
+    }
+
+    window_close();
+}
