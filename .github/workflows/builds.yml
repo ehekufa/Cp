@@ -104,14 +104,33 @@ jobs:
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_conformance.cp"
           expected="$(printf '3\nmiddle\n1\ntrue\n6')"
-          interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source")"
+          if ! interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>&1)"; then
+            printf '%s' "$interpreter" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
+            echo "::error title=Interpreter parity execution failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
+            exit 1
+          fi
           printf '%s\n' "$interpreter"
-          test "$interpreter" = "$expected"
+          if [ "$interpreter" != "$expected" ]; then
+            echo "::error title=Interpreter output mismatch::expected=[$expected] actual=[$interpreter]"
+            exit 1
+          fi
           binary="$RUNNER_TEMP/cph26ny-backend-parity${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary"
-          actual="$("$binary" | tr -d '\r')"
+          if ! build_log="$(cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary" 2>&1)"; then
+            printf '%s\n' "$build_log"
+            printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
+            echo "::error title=Native backend build failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
+            exit 1
+          fi
+          printf '%s\n' "$build_log"
+          if ! actual="$("$binary" 2>&1 | tr -d '\r')"; then
+            echo "::error title=Native backend executable failed::${actual}"
+            exit 1
+          fi
           printf '%s\n' "$actual"
-          test "$actual" = "$expected"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error title=Native backend output mismatch::expected=[$expected] actual=[$actual]"
+            exit 1
+          fi
 
       - name: Smoke-test generated C backend parity
         shell: bash
