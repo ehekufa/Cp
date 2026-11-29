@@ -839,7 +839,7 @@ mod project_import_tests {
     fn return_exits_only_the_current_function_and_unwinds_local_scopes() {
         let source = r#"
             fn maybe(value: i64) {
-                if value > 0 {
+                if (value > 0) {
                     let local = 99;
                     print(local);
                     return;
@@ -861,7 +861,7 @@ mod project_import_tests {
     fn multiple_calls_to_branching_function_get_independent_labels() {
         let source = r#"
             fn show(value: i64) {
-                if value > 0 { print(value); } else { print(0); }
+                if (value > 0) { print(value); } else { print(0); }
             }
             fn main() { show(1); show(2); }
         "#;
