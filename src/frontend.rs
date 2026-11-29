@@ -36,7 +36,12 @@ impl Parser {
         if *self.peek() == expected { self.pos += 1; true } else { false }
     }
     fn expect(&mut self, expected: Token, what: &str) -> Result<(), String> {
-        if self.eat(expected) { Ok(()) } else { Err(format!("ожидалось {what}, получено {:?}", self.peek())) }
+        if self.eat(expected) { Ok(()) } else {
+            let start = self.pos.saturating_sub(4);
+            let end = (self.pos + 5).min(self.tokens.len());
+            let context = self.tokens[start..end].iter().map(|token| format!("{token:?}")).collect::<Vec<_>>().join(" ");
+            Err(format!("ожидалось {what}, получено {:?} у токена {} ({context})", self.peek(), self.pos))
+        }
     }
     fn ident(&mut self, what: &str) -> Result<String, String> {
         match self.take() { Token::Ident(name) => Ok(name), token => Err(format!("ожидалось {what}, получено {token:?}")) }
