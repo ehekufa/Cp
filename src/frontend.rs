@@ -1172,7 +1172,7 @@ mod project_import_tests {
         let source_2d = load_project_source(Path::new("examples/aabb_2d.cp")).unwrap();
         let output_2d = run_source(&source_2d).unwrap();
         assert!(output_2d.starts_with("2\n4\nclear\n"));
-        assert!(output_2d.contains("PIXEL_RECT\t2\t2\t2\t2\t00ff00"));
+        assert!(output_2d.contains("PIXEL_RECT\t2\t2\t2\t2\t00ff00"), "{output_2d:?}");
 
         let source_3d = load_project_source(Path::new("examples/aabb_3d.cp")).unwrap();
         let output_3d = run_source(&source_3d).unwrap();
