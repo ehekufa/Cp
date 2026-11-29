@@ -8,6 +8,12 @@ set_target_properties(cgui PROPERTIES
     C_STANDARD_REQUIRED YES
     POSITION_INDEPENDENT_CODE YES
 )
+if(WIN32)
+    target_link_libraries(cgui PUBLIC advapi32)
+elseif(APPLE)
+    find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
+    target_link_libraries(cgui PUBLIC ${COREFOUNDATION_FRAMEWORK})
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,7 +1,16 @@
+#define _POSIX_C_SOURCE 200809L
 #include "cgui.h"
 
+#include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 typedef struct {
     CguiWidget **items;
@@ -35,6 +44,98 @@ static char *copy_string(const char *value) {
     return copy;
 }
 
+static CguiSystemTheme system_theme_override = CGUI_SYSTEM_THEME_UNKNOWN;
+
+static CguiSystemTheme theme_from_text(const char *value) {
+    if (value == NULL) return CGUI_SYSTEM_THEME_UNKNOWN;
+    char normalized[256];
+    size_t i = 0;
+    while (value[i] != '\0' && i + 1 < sizeof(normalized)) {
+        normalized[i] = (char)tolower((unsigned char)value[i]);
+        ++i;
+    }
+    normalized[i] = '\0';
+    if (strstr(normalized, "dark") != NULL || strstr(normalized, "prefer-dark") != NULL)
+        return CGUI_SYSTEM_THEME_DARK;
+    if (strstr(normalized, "light") != NULL || strstr(normalized, "prefer-light") != NULL)
+        return CGUI_SYSTEM_THEME_LIGHT;
+    return CGUI_SYSTEM_THEME_UNKNOWN;
+}
+
+CguiSystemTheme cgui_system_theme(void) {
+    if (system_theme_override == CGUI_SYSTEM_THEME_LIGHT || system_theme_override == CGUI_SYSTEM_THEME_DARK)
+        return system_theme_override;
+#if defined(_WIN32)
+    static const char key[] = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    const char *value_names[] = {"AppsUseLightTheme", "SystemUsesLightTheme"};
+    HKEY personalization = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &personalization) != ERROR_SUCCESS)
+        return CGUI_SYSTEM_THEME_UNKNOWN;
+    CguiSystemTheme result = CGUI_SYSTEM_THEME_UNKNOWN;
+    for (size_t i = 0; i < sizeof(value_names) / sizeof(value_names[0]); ++i) {
+        DWORD value = 1;
+        DWORD type = 0;
+        DWORD bytes = sizeof(value);
+        if (RegQueryValueExA(personalization, value_names[i], NULL, &type,
+                             (LPBYTE)&value, &bytes) == ERROR_SUCCESS && type == REG_DWORD) {
+            result = value == 0 ? CGUI_SYSTEM_THEME_DARK : CGUI_SYSTEM_THEME_LIGHT;
+            break;
+        }
+    }
+    RegCloseKey(personalization);
+    return result == CGUI_SYSTEM_THEME_UNKNOWN ? CGUI_SYSTEM_THEME_LIGHT : result;
+#elif defined(__APPLE__)
+    CFPropertyListRef value = CFPreferencesCopyValue(CFSTR("AppleInterfaceStyle"),
+                                                       kCFPreferencesAnyApplication,
+                                                       kCFPreferencesCurrentUser,
+                                                       kCFPreferencesAnyHost);
+    if (value == NULL) return CGUI_SYSTEM_THEME_LIGHT;
+    CguiSystemTheme result = CGUI_SYSTEM_THEME_UNKNOWN;
+    if (CFGetTypeID(value) == CFStringGetTypeID()) {
+        char text[64] = {0};
+        if (CFStringGetCString((CFStringRef)value, text, sizeof(text), kCFStringEncodingUTF8))
+            result = theme_from_text(text);
+    }
+    CFRelease(value);
+    return result == CGUI_SYSTEM_THEME_UNKNOWN ? CGUI_SYSTEM_THEME_LIGHT : result;
+#elif defined(__ANDROID__)
+    /* Android hosts should pass Configuration.UI_MODE_NIGHT_* through JNI. */
+    return CGUI_SYSTEM_THEME_UNKNOWN;
+#elif defined(__linux__) || defined(__unix__)
+    FILE *settings = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r");
+    if (settings != NULL) {
+        char output[256] = {0};
+        if (fgets(output, sizeof(output), settings) != NULL) {
+            CguiSystemTheme result = theme_from_text(output);
+            (void)pclose(settings);
+            if (result != CGUI_SYSTEM_THEME_UNKNOWN) return result;
+        } else {
+            (void)pclose(settings);
+        }
+    }
+    CguiSystemTheme result = theme_from_text(getenv("GTK_THEME"));
+    if (result != CGUI_SYSTEM_THEME_UNKNOWN) return result;
+    result = theme_from_text(getenv("QT_STYLE_OVERRIDE"));
+    if (result != CGUI_SYSTEM_THEME_UNKNOWN) return result;
+    const char *color_fg_bg = getenv("COLORFGBG");
+    if (color_fg_bg != NULL) {
+        const char *last = strrchr(color_fg_bg, ';');
+        char *end = NULL;
+        long background = strtol(last != NULL ? last + 1 : color_fg_bg, &end, 10);
+        if (end != (last != NULL ? last + 1 : color_fg_bg))
+            return background >= 7 ? CGUI_SYSTEM_THEME_LIGHT : CGUI_SYSTEM_THEME_DARK;
+    }
+    return CGUI_SYSTEM_THEME_UNKNOWN;
+#else
+    return CGUI_SYSTEM_THEME_UNKNOWN;
+#endif
+}
+
+void cgui_set_system_theme_override(CguiSystemTheme theme) {
+    if (theme == CGUI_SYSTEM_THEME_UNKNOWN || theme == CGUI_SYSTEM_THEME_LIGHT || theme == CGUI_SYSTEM_THEME_DARK)
+        system_theme_override = theme;
+}
+
 const char *cgui_version(void) { return CGUI_VERSION; }
 
 CguiWidget *cgui_widget_create(CguiWidgetKind kind, const char *id, const char *text) {
@@ -46,9 +147,15 @@ CguiWidget *cgui_widget_create(CguiWidgetKind kind, const char *id, const char *
     widget->text = copy_string(text);
     widget->enabled = 1;
     widget->visible = 1;
-    widget->style.foreground = 0xffeff4fb;
-    widget->style.background = 0xff141d2b;
-    widget->style.accent = 0xff8cf2bd;
+    if (cgui_system_theme() == CGUI_SYSTEM_THEME_LIGHT) {
+        widget->style.foreground = 0xff1d1b20;
+        widget->style.background = 0xfffef7ff;
+        widget->style.accent = 0xff6750a4;
+    } else {
+        widget->style.foreground = 0xffeff4fb;
+        widget->style.background = 0xff141d2b;
+        widget->style.accent = 0xff8cf2bd;
+    }
     widget->style.font_size = 14.0f;
     widget->style.corner_radius = 12.0f;
     widget->style.padding = 8.0f;

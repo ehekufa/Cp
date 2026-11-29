@@ -1,4 +1,129 @@
-// Встроенная reference game C+: запускается автоматически при открытии приложения.
+// Самостоятельная пошаговая «Змейка» на C+; поле, движение и столкновения — в этом файле.
+let mut body_x = [4, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+let mut body_y = [4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+let mut length = 3;
+let mut direction_x = 1;
+let mut direction_y = 0;
+let mut food_x = 6;
+let mut food_y = 4;
+let mut score = 0;
+let mut alive = true;
+let board_size = 8;
+
+fn reset_game() {
+    body_x[0] = 4;
+    body_x[1] = 3;
+    body_x[2] = 2;
+    body_y[0] = 4;
+    body_y[1] = 4;
+    body_y[2] = 4;
+    length = 3;
+    direction_x = 1;
+    direction_y = 0;
+    food_x = 6;
+    food_y = 4;
+    score = 0;
+    alive = true;
+}
+
+fn place_food() {
+    food_x = food_x + 3;
+    if (food_x >= board_size) { food_x = food_x - board_size; }
+    food_y = food_y + 5;
+    if (food_y >= board_size) { food_y = food_y - board_size; }
+    let mut occupied = true;
+    let mut tries = 0;
+    while (occupied && tries < board_size * board_size) {
+        occupied = false;
+        let mut part = 0;
+        while (part < length) {
+            if (body_x[part] == food_x && body_y[part] == food_y) { occupied = true; }
+            part = part + 1;
+        }
+        if (occupied) {
+            food_x = food_x + 1;
+            if (food_x >= board_size) {
+                food_x = 0;
+                food_y = food_y + 1;
+                if (food_y >= board_size) { food_y = 0; }
+            }
+        }
+        tries = tries + 1;
+    }
+    if (occupied) { alive = false; }
+}
+
 fn main() {
-    snake();
+    label("ЗМЕЙКА · C+");
+    label("Каждое нажатие делает один шаг. Собирай еду и не врезайся.");
+    let mut moved = false;
+    if (button("snake_up", "↑ Вверх")) {
+        if (direction_y != 1) { direction_x = 0; direction_y = -1; moved = true; }
+    }
+    if (button("snake_left", "← Влево")) {
+        if (direction_x != 1) { direction_x = -1; direction_y = 0; moved = true; }
+    }
+    if (button("snake_down", "↓ Вниз")) {
+        if (direction_y != -1) { direction_x = 0; direction_y = 1; moved = true; }
+    }
+    if (button("snake_right", "Вправо →")) {
+        if (direction_x != -1) { direction_x = 1; direction_y = 0; moved = true; }
+    }
+    if (button("snake_restart", "Начать заново")) { reset_game(); moved = false; }
+    if (moved && alive) {
+        let next_x = body_x[0] + direction_x;
+        let next_y = body_y[0] + direction_y;
+        if (next_x < 0 || next_x >= board_size || next_y < 0 || next_y >= board_size) {
+            alive = false;
+        } else {
+            let mut hit = false;
+            let mut part = 0;
+            while (part < length) {
+                if (body_x[part] == next_x && body_y[part] == next_y) { hit = true; }
+                part = part + 1;
+            }
+            if (hit) { alive = false; }
+            if (alive) {
+                let ate = next_x == food_x && next_y == food_y;
+                if (ate && length < board_size * board_size) { length = length + 1; }
+                let mut tail = length - 1;
+                while (tail > 0) {
+                    body_x[tail] = body_x[tail - 1];
+                    body_y[tail] = body_y[tail - 1];
+                    tail = tail - 1;
+                }
+                body_x[0] = next_x;
+                body_y[0] = next_y;
+                if (ate) {
+                    score = score + 1;
+                    if (length >= board_size * board_size) { alive = false; }
+                    else { place_food(); }
+                }
+            }
+        }
+    }
+    print("Очки:");
+    print(score);
+    if (!alive) { print("Игра окончена — нажми «Начать заново»."); }
+    let mut row = 0;
+    while (row < board_size) {
+        let mut line = "";
+        let mut column = 0;
+        while (column < board_size) {
+            let mut tile = "· ";
+            if (food_x == column && food_y == row) { tile = "● "; }
+            let mut part = length - 1;
+            while (part >= 0) {
+                if (body_x[part] == column && body_y[part] == row) {
+                    if (part == 0) { tile = "◆ "; }
+                    else { tile = "■ "; }
+                }
+                part = part - 1;
+            }
+            line = line + tile;
+            column = column + 1;
+        }
+        print(line);
+        row = row + 1;
+    }
 }

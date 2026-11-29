@@ -124,6 +124,33 @@ mod tests {
     }
 
     #[test]
+    fn mutable_cplus_game_state_survives_button_events_and_string_rows_render() {
+        let source = r#"let mut count = 0; fn main() { if (button("next", "Следующий ход")) { count = count + 1; } let row = "Шаг: " + "счётчик"; print(row); print(count); }"#;
+        let first = compiler::run_source_with_event(source, None).unwrap();
+        assert!(first.contains("Шаг: счётчик\n0\n"));
+        let second = compiler::run_source_with_event(source, Some("next")).unwrap();
+        assert!(second.contains("Шаг: счётчик\n1\n"));
+        let third = compiler::run_source_with_event(source, Some("next")).unwrap();
+        assert!(third.contains("Шаг: счётчик\n2\n"));
+        let restarted = compiler::run_source_with_event(source, None).unwrap();
+        assert!(restarted.contains("Шаг: счётчик\n0\n"));
+    }
+
+    #[test]
+    fn snake_cp_runs_source_written_gameplay_and_persists_moves() {
+        let source = include_str!("../test/snake.cp");
+        assert!(source.lines().filter(|line| !line.trim().is_empty() && !line.trim().starts_with("//")).count() >= 30);
+        let first = compiler::run_source_with_event(source, None).unwrap();
+        assert!(first.contains("Очки:\n0\n"));
+        assert!(!first.contains("\x1eSNAKE\n"));
+        let one_step = compiler::run_source_with_event(source, Some("snake_right")).unwrap();
+        assert!(one_step.contains("Очки:\n0\n"));
+        let ate_food = compiler::run_source_with_event(source, Some("snake_right")).unwrap();
+        assert!(ate_food.contains("Очки:\n1\n"));
+        assert!(ate_food.contains("\x1eBUTTON\t736e616b655f7269676874\t"));
+    }
+
+    #[test]
     fn c_abi_runs_image_and_audio_resource_commands() {
         let source = r#"fn main() { let x = 10; image("assets/sprite.png", x + 2, 24, 160, 90); play_sound("assets/click.wav"); play_music("assets/theme.ogg"); stop_music(); }"#;
         let output = compiler::run_source(source).unwrap();

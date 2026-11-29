@@ -200,17 +200,21 @@ fn eval_postfix(postfix: &str, variables: &HashMap<String, RuntimeValue>, ffi_fu
         } else if matches!(token, "+" | "-" | "*" | "/") {
             let right = stack.pop().ok_or_else(|| "неполное арифметическое выражение в IR".to_owned())?;
             let left = stack.pop().ok_or_else(|| "неполное арифметическое выражение в IR".to_owned())?;
-            let (RuntimeValue::Int(left), RuntimeValue::Int(right)) = (left, right) else {
-                return Err("арифметика поддерживает только целые числа".into());
-            };
-            let value = match token {
-                "+" => left.checked_add(right),
-                "-" => left.checked_sub(right),
-                "*" => left.checked_mul(right),
-                "/" => left.checked_div(right),
-                _ => unreachable!(),
-            }.ok_or_else(|| format!("ошибка целочисленной операции: {left} {token} {right}"))?;
-            stack.push(RuntimeValue::Int(value));
+            match (token, left, right) {
+                ("+", RuntimeValue::Str(left), RuntimeValue::Str(right)) =>
+                    stack.push(RuntimeValue::Str(left + &right)),
+                (operator, RuntimeValue::Int(left), RuntimeValue::Int(right)) => {
+                    let value = match operator {
+                        "+" => left.checked_add(right),
+                        "-" => left.checked_sub(right),
+                        "*" => left.checked_mul(right),
+                        "/" => left.checked_div(right),
+                        _ => unreachable!(),
+                    }.ok_or_else(|| format!("ошибка целочисленной операции: {left} {operator} {right}"))?;
+                    stack.push(RuntimeValue::Int(value));
+                }
+                _ => return Err("+ объединяет две строки или арифметику целых чисел".into()),
+            }
         } else if matches!(token, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||") {
             let right = stack.pop().ok_or_else(|| "неполное сравнение в IR".to_owned())?;
             let left = stack.pop().ok_or_else(|| "неполное сравнение в IR".to_owned())?;
@@ -260,9 +264,11 @@ fn eval_integer_expr(expr: &str, variables: &HashMap<String, RuntimeValue>, ffi_
     }
 }
 
-fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState, clicked_id: Option<&str>) -> Result<String, String> {
+fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunction>, ui: &mut UiState,
+                    clicked_id: Option<&str>, initial_variables: &HashMap<String, RuntimeValue>)
+                    -> Result<(String, HashMap<String, RuntimeValue>), String> {
     const STEP_LIMIT: usize = 10_000_000;
-    let mut variables = HashMap::new();
+    let mut variables = initial_variables.clone();
     let mut scopes: Vec<HashMap<String, Option<RuntimeValue>>> = vec![HashMap::new()];
     let mut labels = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
@@ -280,6 +286,20 @@ fn execute_ir_lines(lines: &[String], ffi_functions: &HashMap<String, FfiFunctio
         if steps > STEP_LIMIT { return Err("превышен лимит выполнения 10 миллионов инструкций".into()); }
         let fields: Vec<&str> = lines[pc].split('\t').collect();
         match fields.as_slice() {
+            [opcode @ ("PERSIST_I" | "PERSIST_B" | "PERSIST_S" | "PERSIST_A"), name, expr] => {
+                if !variables.contains_key(*name) {
+                    let value = eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)?;
+                    let matches_opcode = match *opcode {
+                        "PERSIST_I" => matches!(&value, RuntimeValue::Int(_)),
+                        "PERSIST_B" => matches!(&value, RuntimeValue::Bool(_)),
+                        "PERSIST_S" => matches!(&value, RuntimeValue::Str(_)),
+                        "PERSIST_A" => matches!(&value, RuntimeValue::IntArray(_)),
+                        _ => false,
+                    };
+                    if !matches_opcode { return Err(format!("неверный тип начального значения {name}")); }
+                    bind_variable(name, value, &mut variables, &mut scopes);
+                }
+            }
             ["LET_I", name, expr] => match eval_postfix(expr, &variables, ffi_functions, ui, clicked_id)? {
                 value @ RuntimeValue::Int(_) => { bind_variable(name, value, &mut variables, &mut scopes); }
                 _ => return Err(format!("ожидалось целое значение для {name}")),
@@ -534,7 +554,10 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     if active_function.is_some() || in_main { return Err("незакрытое объявление функции в IR".into()); }
     let mut inline_counter = 0usize;
     main_lines = expand_function_calls(&main_lines, &functions, &function_params, &mut Vec::new(), &mut inline_counter)?;
-    let mut executable_lines: Vec<String> = global_lines.into_iter().map(|line| line.replacen("GLOBAL_", "LET_", 1)).collect();
+    let global_names: Vec<String> = global_lines.iter().filter_map(|line| {
+        line.split('	').nth(1).map(str::to_owned)
+    }).collect();
+    let mut executable_lines: Vec<String> = global_lines.into_iter().map(|line| line.replacen("GLOBAL_", "PERSIST_", 1)).collect();
     executable_lines.extend(main_lines);
     let mut operations = Vec::new();
     let mut active_task: Option<Vec<String>> = None;
@@ -556,18 +579,35 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     }
     if active_task.is_some() { return Err("не завершённая задача в IR".into()); }
     if !current_main.is_empty() { operations.push(Operation::Main(current_main)); }
+    static PROGRAM_STATES: OnceLock<Mutex<HashMap<String, HashMap<String, RuntimeValue>>>> = OnceLock::new();
+    let states = PROGRAM_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut saved_globals = {
+        let mut sessions = states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if clicked_id.is_none() {
+            sessions.remove(src);
+            HashMap::new()
+        } else {
+            sessions.get(src).cloned().unwrap_or_default()
+        }
+    };
     let mut output = String::new();
     let mut ui = UiState::default();
     let mut workers = Vec::new();
     for operation in operations {
         match operation {
-            Operation::Main(lines) => output.push_str(&execute_ir_lines(&lines, &ffi_functions, &mut ui, clicked_id)?),
+            Operation::Main(lines) => {
+                let (text, variables) = execute_ir_lines(&lines, &ffi_functions, &mut ui, clicked_id, &saved_globals)?;
+                output.push_str(&text);
+                saved_globals = variables.into_iter()
+                    .filter(|(name, _)| global_names.iter().any(|global| global == name))
+                    .collect();
+            }
             Operation::Spawn(lines) => {
                 let task_ffi = ffi_functions.clone();
                 let worker = std::thread::Builder::new().name("cplus-spawn".to_owned())
                     .spawn(move || {
                         let mut task_ui = UiState::default();
-                        execute_ir_lines(&lines, &task_ffi, &mut task_ui, None)
+                        execute_ir_lines(&lines, &task_ffi, &mut task_ui, None, &HashMap::new()).map(|(text, _)| text)
                     })
                     .map_err(|error| format!("не удалось создать spawn-задачу: {error}"))?;
                 workers.push(worker);
@@ -577,6 +617,13 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
     for worker in workers {
         let task_output = worker.join().map_err(|_| "задача C+ аварийно завершилась".to_owned())??;
         output.push_str(&task_output);
+    }
+    {
+        let mut sessions = states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if sessions.len() >= 64 && !sessions.contains_key(src) {
+            if let Some(oldest_key) = sessions.keys().next().cloned() { sessions.remove(&oldest_key); }
+        }
+        sessions.insert(src.to_owned(), saved_globals);
     }
     ui.append_protocol(&mut output);
     Ok(output)

@@ -11,6 +11,12 @@ extern "C" {
 #define CGUI_VERSION "0.3.0"
 
 typedef enum {
+    CGUI_SYSTEM_THEME_UNKNOWN = 0,
+    CGUI_SYSTEM_THEME_LIGHT = 1,
+    CGUI_SYSTEM_THEME_DARK = 2
+} CguiSystemTheme;
+
+typedef enum {
     CGUI_WINDOW = 0,
     CGUI_COLUMN,
     CGUI_ROW,
@@ -58,6 +64,8 @@ typedef struct {
 } CguiFrame;
 
 const char *cgui_version(void);
+CguiSystemTheme cgui_system_theme(void);
+void cgui_set_system_theme_override(CguiSystemTheme theme);
 CguiWidget *cgui_widget_create(CguiWidgetKind kind, const char *id, const char *text);
 CguiWidget *cgui_window(const char *id, const char *title, float width, float height);
 CguiWidget *cgui_column(CguiWidget *parent, const char *id);

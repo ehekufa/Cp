@@ -554,8 +554,9 @@ impl Parser {
                     "==" | "!=" => Err(format!("оператор {op} сравнивает значения одного типа")),
                     "<" | "<=" | ">" | ">=" if left_type == Ty::Int && right_type == Ty::Int => Ok(Ty::Bool),
                     "<" | "<=" | ">" | ">=" => Err(format!("оператор {op} требует целые числа")),
+                    "+" if left_type == Ty::Str && right_type == Ty::Str => Ok(Ty::Str),
                     "+" | "-" | "*" | "/" if left_type == Ty::Int && right_type == Ty::Int => Ok(Ty::Int),
-                    _ => Err(format!("оператор {op} пока поддерживает только целые числа")),
+                    _ => Err(format!("оператор {op} пока поддерживает только целые числа и конкатенацию строк через +")),
                 }
             }
         }

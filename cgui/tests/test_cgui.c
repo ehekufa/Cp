@@ -101,6 +101,19 @@ static void on_run(CguiWidget *widget, void *userdata) {
 
 int main(void) {
     assert(strcmp(cgui_version(), "0.3.0") == 0);
+    const CguiSystemTheme system_theme = cgui_system_theme();
+    assert(system_theme == CGUI_SYSTEM_THEME_UNKNOWN || system_theme == CGUI_SYSTEM_THEME_LIGHT || system_theme == CGUI_SYSTEM_THEME_DARK);
+    cgui_set_system_theme_override(CGUI_SYSTEM_THEME_LIGHT);
+    CguiWidget *theme_probe = cgui_widget_create(CGUI_BUTTON, "theme", "theme");
+    assert(theme_probe != NULL);
+    assert(cgui_widget_style(theme_probe)->background == 0xfffef7ff);
+    cgui_widget_destroy(theme_probe);
+    cgui_set_system_theme_override(CGUI_SYSTEM_THEME_DARK);
+    theme_probe = cgui_widget_create(CGUI_BUTTON, "theme", "theme");
+    assert(theme_probe != NULL);
+    assert(cgui_widget_style(theme_probe)->background == 0xff141d2b);
+    cgui_widget_destroy(theme_probe);
+    cgui_set_system_theme_override(CGUI_SYSTEM_THEME_UNKNOWN);
     TestState state = {0};
     CguiRenderer renderer = {
         &state, begin_window, begin_layout, end_layout, text, button, editor, end_window,

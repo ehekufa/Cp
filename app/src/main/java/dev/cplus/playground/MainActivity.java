@@ -39,14 +39,48 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(0xff0c111b);
-        getWindow().setNavigationBarColor(0xff0c111b);
         getWindow().getDecorView().setSystemUiVisibility(
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
                 android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         surface = new NativeSurface();
         setContentView(surface);
+        surface.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            if (android.os.Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
+                bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
+            }
+            GlBridge.nativeSetSafeInsets(top, bottom);
+            view.requestRender();
+            return insets;
+        });
+        surface.requestApplyInsets();
+        applySystemTheme();
         launchSnakeAtStartup();
+    }
+
+    private void applySystemTheme() {
+        int nightMode = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        GlBridge.nativeSetSystemDarkTheme(dark);
+        int systemUi = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        if (!dark) {
+            systemUi |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (android.os.Build.VERSION.SDK_INT >= 26)
+                systemUi |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(systemUi);
+        getWindow().setStatusBarColor(dark ? 0xff18121f : 0xfff3edf7);
+        getWindow().setNavigationBarColor(dark ? 0xff120d18 : 0xfff3edf7);
     }
 
     private void launchSnakeAtStartup() {
@@ -409,9 +443,6 @@ public final class MainActivity extends Activity {
                     requestRender();
                 } else if (selected >= 300 && selected <= 302) {
                     GlBridge.nativeSetFilter(selected - 300);
-                    requestRender();
-                } else if (selected == 210) {
-                    GlBridge.nativeToggleTheme();
                     requestRender();
                 } else if (selected == 200) {
                     launch(0);

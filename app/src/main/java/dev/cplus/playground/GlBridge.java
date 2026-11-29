@@ -13,7 +13,8 @@ final class GlBridge {
     static native void nativeSetTab(int tab);
     static native void nativeScroll(float delta, int width, int height);
     static native void nativeSetFilter(int filter);
-    static native void nativeToggleTheme();
+    static native void nativeSetSystemDarkTheme(boolean dark);
+    static native void nativeSetSafeInsets(int topPx, int bottomPx);
     static native void nativeSetGameMode(boolean enabled);
     static native void nativeSetNewYear(int[] config);
     static native int nativeGameTouch(int action, float x, float y, int width, int height);

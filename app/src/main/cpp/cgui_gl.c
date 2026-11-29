@@ -16,6 +16,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "cgui_gl.h"
+#include "cgui.h"
 #include "roboto_font_data.h"
 
 #define ATLAS_COLUMNS 32
@@ -51,6 +52,8 @@ static GLint icon_type_uniform;
 static int screen_width;
 static int screen_height;
 static float display_density = 1.0f;
+static int system_safe_top_px;
+static int system_safe_bottom_px;
 static char *menu_titles;
 static char *program_output;
 static unsigned visible_item_count;
@@ -83,6 +86,7 @@ typedef struct { int x; int y; } SnakeCell;
 typedef struct { float left; float top; float right; float bottom; } UiRect;
 static int snake_mode;
 static SnakeCell snake_body[SNAKE_MAX_CELLS];
+static SnakeCell snake_previous_body[SNAKE_MAX_CELLS];
 static int snake_length;
 static int snake_food_x;
 static int snake_food_y;
@@ -97,9 +101,17 @@ static float snake_touch_x;
 static float snake_touch_y;
 static float snake_scale = 1.0f;
 static UiRect snake_dpad_bounds[4];
+static int snake_pressed_direction = -1;
+static int snake_released_direction = -1;
 static const int snake_grid_size = SNAKE_GRID_SIZE;
 static const int snake_button_roundness = SNAKE_BUTTON_ROUNDNESS_PERCENT;
 static uint64_t snake_last_tick_ms;
+static uint64_t snake_move_started_ms;
+static uint64_t snake_food_spawn_ms;
+static uint64_t snake_head_pulse_ms;
+static uint64_t snake_game_over_started_ms;
+static uint64_t snake_button_press_started_ms;
+static uint64_t snake_button_release_started_ms;
 static int new_year_enabled;
 static int new_year_tree_x, new_year_tree_y, new_year_tree_width, new_year_tree_height;
 static int new_year_tree_tiers, new_year_branch_snow, new_year_star;
@@ -147,6 +159,9 @@ static uint32_t themed_color(uint32_t color) {
         case 0x007d5260u: return alpha | 0x00f0a0b6u;
         case 0x0079747eu: return alpha | 0x00a895b1u;
         case 0x001d192bu: return alpha | 0x00f0dff8u;
+        case 0x00a89cafu: return alpha | 0x00604d6eu;
+        case 0x00c62828u: return alpha | 0x00ef6c65u;
+        case 0x008069b5u: return alpha | 0x00bba4e8u;
         case 0x00e1dae5u: return alpha | 0x00534260u;
         case 0x00a89cafu: return alpha | 0x007b6c83u;
         case 0x00c62828u: return alpha | 0x00ff8a80u;
@@ -333,10 +348,15 @@ static void snake_place_food(void) {
             if (!occupied) free_cells[count++] = y * snake_grid_size + x;
         }
     }
-    if (count == 0) { snake_game_over = 1; return; }
+    if (count == 0) {
+        snake_game_over = 1;
+        snake_game_over_started_ms = monotonic_milliseconds();
+        return;
+    }
     const int cell = free_cells[snake_random() % (unsigned)count];
     snake_food_x = cell % snake_grid_size;
     snake_food_y = cell / snake_grid_size;
+    snake_food_spawn_ms = monotonic_milliseconds();
 }
 
 static void snake_reset(void) {
@@ -350,13 +370,24 @@ static void snake_reset(void) {
     snake_score = 0;
     snake_game_over = 0;
     snake_waiting = 1;
+    snake_head_pulse_ms = 0;
+    snake_game_over_started_ms = 0;
+    snake_pressed_direction = -1;
+    snake_released_direction = -1;
+    for (int i = 0; i < snake_length; ++i) snake_previous_body[i] = snake_body[i];
     snake_place_food();
     snake_last_tick_ms = monotonic_milliseconds();
+    snake_move_started_ms = snake_last_tick_ms;
 }
 
 static void snake_turn(int requested) {
     if (snake_game_over || requested < SNAKE_UP || requested > SNAKE_LEFT) return;
-    if (snake_waiting) { snake_direction = requested; snake_next_direction = requested; snake_waiting = 0; return; }
+    if (snake_waiting) {
+        snake_direction = requested; snake_next_direction = requested; snake_waiting = 0;
+        snake_last_tick_ms = monotonic_milliseconds();
+        snake_move_started_ms = snake_last_tick_ms;
+        return;
+    }
     static const int dx[] = {0, 1, 0, -1};
     static const int dy[] = {-1, 0, 1, 0};
     if (dx[snake_direction] + dx[requested] == 0 && dy[snake_direction] + dy[requested] == 0) return;
@@ -406,12 +437,36 @@ int cgui_gl_game_touch(int action, float x, float y, int width, int height) {
         snake_touch_active = 1;
         snake_touch_x = logical_x;
         snake_touch_y = logical_y;
+        snake_pressed_direction = -1;
+        for (int direction = 0; direction < 4; ++direction) {
+            const UiRect bounds = snake_dpad_bounds[direction];
+            if (logical_x >= bounds.left && logical_x <= bounds.right &&
+                logical_y >= bounds.top && logical_y <= bounds.bottom) {
+                snake_pressed_direction = direction;
+                snake_button_press_started_ms = monotonic_milliseconds();
+                break;
+            }
+        }
         pthread_mutex_unlock(&state_mutex);
         return 1;
     }
-    if (action == 3) { snake_touch_active = 0; pthread_mutex_unlock(&state_mutex); return 1; }
+    if (action == 3) {
+        snake_touch_active = 0;
+        if (snake_pressed_direction >= 0) {
+            snake_released_direction = snake_pressed_direction;
+            snake_button_release_started_ms = monotonic_milliseconds();
+        }
+        snake_pressed_direction = -1;
+        pthread_mutex_unlock(&state_mutex);
+        return 1;
+    }
     if (action != 1 || !snake_touch_active) { pthread_mutex_unlock(&state_mutex); return 1; }
     snake_touch_active = 0;
+    if (snake_pressed_direction >= 0) {
+        snake_released_direction = snake_pressed_direction;
+        snake_button_release_started_ms = monotonic_milliseconds();
+    }
+    snake_pressed_direction = -1;
     for (int direction = 0; direction < 4; ++direction) {
         const UiRect bounds = snake_dpad_bounds[direction];
         if (logical_x >= bounds.left && logical_x <= bounds.right && logical_y >= bounds.top && logical_y <= bounds.bottom) {
@@ -488,9 +543,17 @@ void cgui_gl_set_filter(int filter) {
     pthread_mutex_unlock(&state_mutex);
 }
 
-void cgui_gl_toggle_theme(void) {
+void cgui_gl_set_system_dark_theme(int dark) {
     pthread_mutex_lock(&state_mutex);
-    dark_theme = !dark_theme;
+    dark_theme = dark != 0;
+    cgui_set_system_theme_override(dark ? CGUI_SYSTEM_THEME_DARK : CGUI_SYSTEM_THEME_LIGHT);
+    pthread_mutex_unlock(&state_mutex);
+}
+
+void cgui_gl_set_safe_insets(int top_px, int bottom_px) {
+    pthread_mutex_lock(&state_mutex);
+    system_safe_top_px = top_px > 0 ? top_px : 0;
+    system_safe_bottom_px = bottom_px > 0 ? bottom_px : 0;
     pthread_mutex_unlock(&state_mutex);
 }
 
@@ -501,9 +564,15 @@ Java_dev_cplus_playground_GlBridge_nativeSetFilter(JNIEnv *env, jclass type, jin
 }
 
 JNIEXPORT void JNICALL
-Java_dev_cplus_playground_GlBridge_nativeToggleTheme(JNIEnv *env, jclass type) {
+Java_dev_cplus_playground_GlBridge_nativeSetSystemDarkTheme(JNIEnv *env, jclass type, jboolean dark) {
     (void)env; (void)type;
-    cgui_gl_toggle_theme();
+    cgui_gl_set_system_dark_theme(dark ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cplus_playground_GlBridge_nativeSetSafeInsets(JNIEnv *env, jclass type, jint top_px, jint bottom_px) {
+    (void)env; (void)type;
+    cgui_gl_set_safe_insets((int)top_px, (int)bottom_px);
 }
 
 JNIEXPORT void JNICALL
@@ -861,20 +930,58 @@ static void snake_tick(void) {
     static const int dy[] = {-1, 0, 1, 0};
     const SnakeCell head = snake_body[0];
     const SnakeCell next = {head.x + dx[snake_direction], head.y + dy[snake_direction]};
-    if (next.x < 0 || next.x >= snake_grid_size || next.y < 0 || next.y >= snake_grid_size) { snake_game_over = 1; return; }
+    if (next.x < 0 || next.x >= snake_grid_size || next.y < 0 || next.y >= snake_grid_size) {
+        snake_game_over = 1; snake_game_over_started_ms = now; return;
+    }
     const int grow = next.x == snake_food_x && next.y == snake_food_y;
     const int check_count = snake_length - (grow ? 0 : 1);
     for (int i = 0; i < check_count; ++i) {
-        if (snake_body[i].x == next.x && snake_body[i].y == next.y) { snake_game_over = 1; return; }
+        if (snake_body[i].x == next.x && snake_body[i].y == next.y) {
+            snake_game_over = 1; snake_game_over_started_ms = now; return;
+        }
     }
+    const int previous_length = snake_length;
+    for (int i = 0; i < previous_length; ++i) snake_previous_body[i] = snake_body[i];
     if (grow && snake_length < SNAKE_MAX_CELLS) ++snake_length;
     for (int i = snake_length - 1; i > 0; --i) snake_body[i] = snake_body[i - 1];
     snake_body[0] = next;
-    if (grow) { ++snake_score; snake_place_food(); }
+    snake_move_started_ms = snake_last_tick_ms;
+    if (snake_length > previous_length) snake_previous_body[snake_length - 1] = snake_body[snake_length - 1];
+    if (grow) {
+        ++snake_score;
+        snake_head_pulse_ms = now;
+        snake_place_food();
+    }
+}
+
+static float animation_progress(uint64_t now, uint64_t start, float duration_ms) {
+    if (start == 0 || now <= start || duration_ms <= 0.0f) return 0.0f;
+    const float progress = (float)(now - start) / duration_ms;
+    return progress > 1.0f ? 1.0f : progress;
+}
+
+static uint32_t color_with_opacity(uint32_t color, float opacity) {
+    if (opacity < 0.0f) opacity = 0.0f;
+    if (opacity > 1.0f) opacity = 1.0f;
+    const uint32_t alpha = (uint32_t)lroundf((float)((color >> 24) & 0xffu) * opacity);
+    return (color & 0x00ffffffu) | (alpha << 24);
+}
+
+static uint32_t blend_rgb(uint32_t from, uint32_t to, float amount) {
+    if (amount < 0.0f) amount = 0.0f;
+    if (amount > 1.0f) amount = 1.0f;
+    uint32_t result = from & 0xff000000u;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        const float a = (float)((from >> shift) & 0xffu);
+        const float b = (float)((to >> shift) & 0xffu);
+        result |= (uint32_t)lroundf(a + (b - a) * amount) << shift;
+    }
+    return result;
 }
 
 static void render_snake(float width, float height, float scale) {
     snake_tick();
+    const uint64_t frame_time = monotonic_milliseconds();
     const float logical_width = width / scale;
     const float logical_height = height / scale;
     snake_scale = scale;
@@ -891,19 +998,21 @@ static void render_snake(float width, float height, float scale) {
     glClear(GL_COLOR_BUFFER_BIT);
 
     const float pad = 16.0f;
-    rectangle(0, 0, width, 64.0f * scale, surface_container);
-    text_line("Змейка", pad * scale, 20.0f * scale, 21.0f * scale,
+    const float safe_top = (float)system_safe_top_px / scale;
+    const float safe_bottom = (float)system_safe_bottom_px / scale;
+    rectangle(0, 0, width, (safe_top + 64.0f) * scale, surface_container);
+    text_line("Змейка", pad * scale, (safe_top + 20.0f) * scale, 21.0f * scale,
               (logical_width - pad * 2.0f) * scale, on_surface);
 
-    rounded_rectangle(pad * scale, 76.0f * scale, (logical_width - pad * 2) * scale, 60.0f * scale, 20.0f * scale, surface_container);
-    text_line("СЧЁТ", (pad + 16.0f) * scale, 91.0f * scale, 11.0f * scale, 72.0f * scale, on_variant);
+    rounded_rectangle(pad * scale, (safe_top + 76.0f) * scale, (logical_width - pad * 2) * scale, 60.0f * scale, 20.0f * scale, surface_container);
+    text_line("СЧЁТ", (pad + 16.0f) * scale, (safe_top + 91.0f) * scale, 11.0f * scale, 72.0f * scale, on_variant);
     char score[32];
     (void)snprintf(score, sizeof(score), "%d", snake_score);
-    text_line(score, (pad + 16.0f) * scale, 107.0f * scale, 18.0f * scale, 75.0f * scale, primary);
-    text_line("Свайпай или нажимай стрелки", (pad + 115.0f) * scale, 96.0f * scale, 12.0f * scale, (logical_width - pad * 2 - 130.0f) * scale, on_variant);
+    text_line(score, (pad + 16.0f) * scale, (safe_top + 107.0f) * scale, 18.0f * scale, 75.0f * scale, primary);
+    text_line("Свайпай или нажимай стрелки", (pad + 115.0f) * scale, (safe_top + 96.0f) * scale, 12.0f * scale, (logical_width - pad * 2 - 130.0f) * scale, on_variant);
 
-    const float top = 145.0f;
-    const float available_height = logical_height - top - 205.0f;
+    const float top = safe_top + 145.0f;
+    const float available_height = logical_height - safe_bottom - top - 205.0f;
     const float available_width = logical_width - pad * 2.0f;
     float cell = available_width / (float)snake_grid_size;
     if (available_height / (float)snake_grid_size < cell) cell = available_height / (float)snake_grid_size;
@@ -912,66 +1021,103 @@ static void render_snake(float width, float height, float scale) {
     const float board_height = cell * (float)snake_grid_size;
     const float board_x = (logical_width - board_width) * 0.5f;
     float board_y = top + (available_height - board_height) * 0.5f;
-    if (board_y < 138.0f) board_y = 138.0f;
+    if (board_y < safe_top + 138.0f) board_y = safe_top + 138.0f;
     rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale, surface_high);
     for (int col = 1; col < snake_grid_size; ++col)
         rectangle((board_x + col * cell) * scale, board_y * scale, 0.7f * scale, board_height * scale, 0xffa89caf);
     for (int row = 1; row < snake_grid_size; ++row)
         rectangle(board_x * scale, (board_y + row * cell) * scale, board_width * scale, 0.7f * scale, 0xffa89caf);
 
-    const float food_inset = cell * 0.14f;
-    rounded_rectangle((board_x + snake_food_x * cell + food_inset) * scale,
-                      (board_y + snake_food_y * cell + food_inset) * scale,
-                      (cell - food_inset * 2) * scale, (cell - food_inset * 2) * scale,
-                      cell * 0.36f * scale, 0xffc62828);
+    float food_progress = animation_progress(frame_time, snake_food_spawn_ms, 220.0f);
+    const float food_overshoot = food_progress - 1.0f;
+    const float food_scale = 1.0f + 2.701f * food_overshoot * food_overshoot * food_overshoot
+                             + 1.701f * food_overshoot * food_overshoot;
+    const float food_size = cell * 0.72f * food_scale;
+    rounded_rectangle((board_x + (snake_food_x + 0.5f) * cell - food_size * 0.5f) * scale,
+                      (board_y + (snake_food_y + 0.5f) * cell - food_size * 0.5f) * scale,
+                      food_size * scale, food_size * scale,
+                      food_size * 0.5f * scale, 0xffc62828);
+    float move_progress = animation_progress(frame_time, snake_move_started_ms, 145.0f);
     for (int i = snake_length - 1; i >= 0; --i) {
+        const float grid_x = (float)snake_previous_body[i].x +
+                             ((float)snake_body[i].x - (float)snake_previous_body[i].x) * move_progress;
+        const float grid_y = (float)snake_previous_body[i].y +
+                             ((float)snake_body[i].y - (float)snake_previous_body[i].y) * move_progress;
         const float inset = cell * (i == 0 ? 0.08f : 0.14f);
         const uint32_t color = i == 0 ? primary : 0xff8069b5;
-        const float segment_x = (board_x + snake_body[i].x * cell + inset) * scale;
-        const float segment_y = (board_y + snake_body[i].y * cell + inset) * scale;
-        const float segment_size = (cell - inset * 2) * scale;
+        float segment_size = cell - inset * 2.0f;
+        if (i == 0 && snake_head_pulse_ms != 0) {
+            const float pulse = animation_progress(frame_time, snake_head_pulse_ms, 220.0f);
+            segment_size *= 1.0f + 0.22f * sinf(pulse * 3.14159265f) * (1.0f - pulse);
+        }
+        const float segment_x = (board_x + (grid_x + 0.5f) * cell - segment_size * 0.5f) * scale;
+        const float segment_y = (board_y + (grid_y + 0.5f) * cell - segment_size * 0.5f) * scale;
+        segment_size *= scale;
         if (i == 0) rounded_rectangle(segment_x, segment_y, segment_size, segment_size, cell * 0.28f * scale, color);
         else rectangle(segment_x, segment_y, segment_size, segment_size, color);
     }
 
     const float button = 54.0f;
     const float gap = 8.0f;
+    rounded_rectangle(pad * scale, (logical_height - safe_bottom - 150.0f) * scale,
+                      (logical_width - 2.0f * pad) * scale, 134.0f * scale,
+                      22.0f * scale, surface_container);
     const float cx = logical_width * 0.5f;
-    const float cy = logical_height - 76.0f;
+    const float cy = logical_height - safe_bottom - 76.0f;
     const float button_x[] = {cx - button/2, cx + gap, cx - button/2, cx - button - gap};
     const float button_y[] = {cy - button - gap, cy - button/2, cy, cy - button/2};
     const int arrow_icons[] = {CGUI_ICON_CHEVRON_UP, CGUI_ICON_CHEVRON_RIGHT,
                                CGUI_ICON_CHEVRON_DOWN, CGUI_ICON_CHEVRON_LEFT};
     for (int direction = 0; direction < 4; ++direction) {
         snake_dpad_bounds[direction] = (UiRect){button_x[direction], button_y[direction], button_x[direction] + button, button_y[direction] + button};
-        const uint32_t fill = direction == snake_next_direction && !snake_game_over ? primary_container : surface_high;
-        const uint32_t ink = direction == snake_next_direction && !snake_game_over ? on_primary_container : primary;
-        const float button_radius = button * 0.5f * (float)snake_button_roundness / 100.0f;
-        rounded_rectangle(button_x[direction] * scale, button_y[direction] * scale,
-                          button * scale, button * scale, button_radius * scale, fill);
+        const uint32_t normal_fill = direction == snake_next_direction && !snake_game_over ? primary_container : surface_high;
+        const uint32_t normal_ink = direction == snake_next_direction && !snake_game_over ? on_primary_container : primary;
+        float press_amount = 0.0f;
+        if (snake_pressed_direction == direction) {
+            const float t = animation_progress(frame_time, snake_button_press_started_ms, 80.0f);
+            press_amount = t * t * (3.0f - 2.0f * t);
+        } else if (snake_released_direction == direction) {
+            const float t = animation_progress(frame_time, snake_button_release_started_ms, 110.0f);
+            press_amount = 1.0f - t * t * (3.0f - 2.0f * t);
+            if (t >= 1.0f) snake_released_direction = -1;
+        }
+        const float button_scale = 1.0f - 0.08f * press_amount;
+        const float rendered_size = button * button_scale;
+        const float rendered_x = button_x[direction] + (button - rendered_size) * 0.5f;
+        const float rendered_y = button_y[direction] + (button - rendered_size) * 0.5f;
+        const uint32_t fill = blend_rgb(normal_fill, 0xffc8b4e9u, press_amount);
+        const uint32_t ink = blend_rgb(normal_ink, 0xff3e2c65u, press_amount);
+        const float button_radius = rendered_size * 0.5f * (float)snake_button_roundness / 100.0f;
+        rounded_rectangle(rendered_x * scale, rendered_y * scale,
+                          rendered_size * scale, rendered_size * scale, button_radius * scale, fill);
         draw_sdf_icon((button_x[direction] + button * 0.5f) * scale,
                       (button_y[direction] + button * 0.5f) * scale,
-                      26.0f * scale, arrow_icons[direction], ink);
+                      26.0f * scale * button_scale, arrow_icons[direction], ink);
     }
 
     if (snake_game_over || snake_waiting) {
         const float card_width = fmaxf(0.0f, fminf(board_width - 16.0f, 360.0f));
         const float card_height = 116.0f;
         const float card_x = (logical_width - card_width) * 0.5f;
-        const float card_y = logical_height * 0.5f - card_height * 0.5f;
+        const float card_y = board_y + (board_height - card_height) * 0.5f;
+        const float modal_progress = snake_game_over
+                ? animation_progress(frame_time, snake_game_over_started_ms, 180.0f) : 1.0f;
+        const float modal_offset = snake_game_over ? 18.0f * (1.0f - modal_progress) : 0.0f;
         rectangle(board_x * scale, board_y * scale, board_width * scale, board_height * scale,
-                  0x66fef7ff);
-        rounded_rectangle(card_x * scale, card_y * scale, card_width * scale, card_height * scale,
-                          26.0f * scale, primary_container);
+                  color_with_opacity(0x66fef7ffu, modal_progress));
+        rounded_rectangle(card_x * scale, (card_y + modal_offset) * scale,
+                          card_width * scale, card_height * scale, 26.0f * scale,
+                          color_with_opacity(primary_container, modal_progress));
         draw_centered_text(snake_game_over ? "ИГРА ОКОНЧЕНА" : "СВАЙПНИ, ЧТОБЫ НАЧАТЬ",
-                           logical_width * 0.5f * scale, (card_y + 40.0f) * scale,
+                           logical_width * 0.5f * scale, (card_y + modal_offset + 40.0f) * scale,
                            snake_game_over ? 19.0f * scale : 16.0f * scale,
-                           (card_width - 24.0f) * scale, on_primary_container);
+                           (card_width - 24.0f) * scale, color_with_opacity(on_primary_container, modal_progress));
         char result[72];
         if (snake_game_over) (void)snprintf(result, sizeof(result), "Счёт: %d · касание — рестарт", snake_score);
         else (void)snprintf(result, sizeof(result), "Счёт: 0 · стрелка или свайп");
-        draw_centered_text(result, logical_width * 0.5f * scale, (card_y + 72.0f) * scale,
-                           11.0f * scale, (card_width - 24.0f) * scale, on_primary_container);
+        draw_centered_text(result, logical_width * 0.5f * scale, (card_y + modal_offset + 72.0f) * scale,
+                           11.0f * scale, (card_width - 24.0f) * scale,
+                           color_with_opacity(on_primary_container, modal_progress));
     }
 
 
@@ -1119,19 +1265,8 @@ static void render_new_year_scene(float width, float height, float scale) {
     }
 }
 
-static void draw_brand_bar(float scale, float width) {
-    const float bar_height = 64.0f * scale;
-    rectangle(0.0f, 0.0f, width, bar_height, 0xfff3edf7);
-    const float toggle_x = width - 176.0f * scale;
-    rounded_rectangle(toggle_x, 6.0f * scale, 100.0f * scale, 54.0f * scale, 27.0f * scale, 0xffeadffc);
-    const float active_x = toggle_x + (dark_theme ? 52.0f : 4.0f) * scale;
-    rounded_rectangle(active_x, 11.0f * scale, 44.0f * scale, 44.0f * scale, 22.0f * scale, 0xffd9c1ff);
-    const float sun_x = toggle_x + 26.0f * scale;
-    const float sun_y = 33.0f * scale;
-    draw_sdf_icon(sun_x, sun_y, 28.0f * scale, CGUI_ICON_SUN, 0xff17151b);
-    const float moon_x = toggle_x + 74.0f * scale;
-    const float moon_y = 33.0f * scale;
-    draw_sdf_icon(moon_x, moon_y, 28.0f * scale, CGUI_ICON_MOON, 0xff51465fu);
+static void draw_top_bar(float scale, float width) {
+    rectangle(0.0f, 0.0f, width, 64.0f * scale, 0xfff3edf7);
 }
 
 static void draw_bottom_navigation(float scale, float width, float height) {
@@ -1295,7 +1430,7 @@ static void render_cplus_portrait(const char *titles, const char *output, float 
     const float pad = 16.0f * scale;
     const float scroll = ui_scroll_y * scale;
     const float nav_top = height - 64.0f * scale;
-    draw_brand_bar(scale, width);
+    draw_top_bar(scale, width);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, 0, screen_width, screen_height);
     text_line(ui_tab == 0 ? (ui_controls_mode ? "Действия программы" : "Каталог проектов") :
@@ -1346,7 +1481,7 @@ static void render_landscape(const char *titles, const char *output, float scale
     const float left_width = width * 0.47f;
     const float right_x = width * 0.51f;
     const float right_width = width - right_x - pad;
-    draw_brand_bar(scale, width);
+    draw_top_bar(scale, width);
 
     const char *left_title = ui_tab == 0 ? (ui_controls_mode ? "Действия" : "Каталог проектов") :
                              (ui_tab == 1 ? "Журнал" : "О проекте");
@@ -1420,7 +1555,7 @@ static void render_portrait(const char *titles, const char *output, float scale)
     const float height = (float)screen_height;
     const float pad = 16.0f * scale;
     const float nav_top = height - 64.0f * scale;
-    draw_brand_bar(scale, width);
+    draw_top_bar(scale, width);
     text_line(ui_tab == 0 ? (ui_controls_mode ? "Действия программы" : "Каталог проектов") :
               (ui_tab == 1 ? "Журнал" : "О проекте"), pad, 78.0f * scale, 23.0f * scale,
               width - pad * 2.0f, 0xff1d1b20);
@@ -1548,8 +1683,6 @@ int cgui_gl_touch(float x, float y, int width, int height) {
         const float ly = y / scale + scroll;
         const float page_x = 18.0f;
         const float screen_y = y / scale;
-        if (screen_y >= 4.0f && screen_y <= 62.0f && lx >= (float)width / scale - 176.0f &&
-            lx <= (float)width / scale - 76.0f) return 210;
         if (tab != 0) return screen_y >= logical_height - 190.0f ? 100 : -1;
         if (!controls) {
             const float chip_widths[] = {52.0f, 64.0f, 74.0f};
@@ -1584,9 +1717,7 @@ int cgui_gl_touch(float x, float y, int width, int height) {
         if (item > 2) item = 2;
         return 100 + item;
     }
-        if (y <= 64.0f * scale && x >= (float)width - 176.0f * scale &&
-        x <= (float)width - 76.0f * scale) return 210;
-    if (!landscape && y <= 48.0f * scale && x >= (float)width - 110.0f * scale &&
+        if (!landscape && y <= 48.0f * scale && x >= (float)width - 110.0f * scale &&
         x <= (float)width - 60.0f * scale) return 102;
     if (tab == 0 && !controls && filter == 0 && count > 0 && x >= (float)width - 82.0f * scale &&
         y >= nav_top - 68.0f * scale) return 200;
