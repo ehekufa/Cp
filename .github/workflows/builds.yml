@@ -253,10 +253,10 @@ jobs:
           "$RUNNER_TEMP/cph26ny-test${{ matrix.suffix }}"
           run_log="$(cargo run ${{ matrix.target_args }} -- run test/ 2>&1)"
           printf '%s\n' "$run_log"
-          grep -q 'snake.cp' <<< "$run_log"
+          grep -q 'capsule_shooter.cp' <<< "$run_log"
           default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
           printf '%s\n' "$default_log"
-          grep -q 'встроенная Змейка' <<< "$default_log"
+          grep -q 'CAPSULE CLASH' <<< "$default_log"
 
       - name: Test C+ frontend and public C ABI header
         shell: bash
