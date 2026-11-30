@@ -1,4 +1,7 @@
 // Designed for the restricted compiler/bootstrap.rn grammar.
+struct Point { x: i64, y: int, };
+struct Shape { point: Point, label: str, visible: bool, }
+let default_shape = Shape { visible: false, point: Point { y: 8, x: 5 }, label: "origin", };
 let mut step = 4;
 let mut values = alloc_array(3);
 
@@ -15,6 +18,16 @@ fn main() {
     let verified = message == "typed";
     print(message);
     print(verified);
+    let mut shape = default_shape;
+    let copy = shape.point;
+    shape.point.x = shape.point.x + 7;
+    print(shape.point.x);
+    print(copy.x);
+    shape.point = Point { x: copy.y, y: 10 };
+    print(shape.point.x);
+    shape = Shape { point: copy, label: "updated", visible: true };
+    print(shape.label);
+    print(shape.visible);
     free(values);
 }
 

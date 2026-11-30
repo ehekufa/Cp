@@ -3,14 +3,13 @@
 import "fs";
 import "text";
 
+struct Scanner { size: i64, pos: i64, first: i64, kind: i64, }
+let mut scan = Scanner { size: 0, pos: 0, first: 0, kind: 0 };
+
 let mut src = alloc_array(65536);
 let mut dst = alloc_array(524288);
 let mut key = alloc_array(64);
-let mut size = 0;
 let mut used = 0;
-let mut pos = 0;
-let mut first = 0;
-let mut kind = 0;
 let mut problem = 0;
 let mut error_at = 0;
 let mut main_id = 0;
@@ -28,16 +27,22 @@ let mut return_type = 0;
 let mut has_return = false;
 let mut has_text = false;
 let mut has_fs = false;
+let mut structs = alloc_array(3078);
+let mut fields = alloc_array(12288);
+let mut literal_marks = alloc_array(4096);
+let mut structs_count = 0;
+let mut fields_count = 0;
+let mut marks_used = 0;
 
 fn fail_at(code: i64, offset: i64) {
     if (problem == 0) { problem = code; error_at = offset; }
-    kind = 0;
+    scan.kind = 0;
 }
 
-fn fail(code: i64) { fail_at(code, first); }
+fn fail(code: i64) { fail_at(code, scan.first); }
 
 fn byte(offset: i64) -> i64 {
-    if (offset >= size) { return 0; }
+    if (offset >= scan.size) { return 0; }
     return src[offset];
 }
 
@@ -45,88 +50,88 @@ fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
 fn letter(c: i64) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95; }
 
 fn next() {
-    kind = 0;
+    scan.kind = 0;
     if (problem != 0) { return; }
     let mut c = 0;
     let mut b = 0;
-    while (pos < size) {
-        c = byte(pos);
-        b = byte(pos + 1);
-        if (c == 32 || c == 9 || c == 10 || c == 13) { pos = pos + 1; }
+    while (scan.pos < scan.size) {
+        c = byte(scan.pos);
+        b = byte(scan.pos + 1);
+        if (c == 32 || c == 9 || c == 10 || c == 13) { scan.pos = scan.pos + 1; }
         else if (c == 47 && b == 47) {
-            pos = pos + 2;
-            while (pos < size && src[pos] != 10) { pos = pos + 1; }
+            scan.pos = scan.pos + 2;
+            while (scan.pos < scan.size && src[scan.pos] != 10) { scan.pos = scan.pos + 1; }
         }
         else { break; }
     }
-    first = pos;
-    if (pos == size) { return; }
-    pos = pos + 1;
+    scan.first = scan.pos;
+    if (scan.pos == scan.size) { return; }
+    scan.pos = scan.pos + 1;
     let alpha = letter(c);
     let numeric = digit(c);
     if (alpha) {
-        kind = 256;
-        while (pos < size) {
-            b = byte(pos);
+        scan.kind = 256;
+        while (scan.pos < scan.size) {
+            b = byte(scan.pos);
             let name_char = letter(b);
             let number_char = digit(b);
             if (!name_char && !number_char) { break; }
-            pos = pos + 1;
+            scan.pos = scan.pos + 1;
         }
     } else if (numeric) {
-        kind = 257;
+        scan.kind = 257;
         let mut n = c - 48;
-        while (pos < size) {
-            b = byte(pos);
+        while (scan.pos < scan.size) {
+            b = byte(scan.pos);
             let number_char = digit(b);
             if (!number_char) { break; }
             if (c == 48 || n > 922337203685477580 || (n == 922337203685477580 && b > 55)) { fail(1); return; }
             n = n * 10 + (b - 48);
-            pos = pos + 1;
+            scan.pos = scan.pos + 1;
         }
     } else if (c == 34) {
-        kind = 258;
-        while (pos < size) {
-            b = byte(pos);
-            pos = pos + 1;
+        scan.kind = 258;
+        while (scan.pos < scan.size) {
+            b = byte(scan.pos);
+            scan.pos = scan.pos + 1;
             if (b == 34) { return; }
             if (b == 92) {
-                b = byte(pos);
+                b = byte(scan.pos);
                 if (b != 34 && b != 92 && b != 110 && b != 114 && b != 116) { fail(1); return; }
-                pos = pos + 1;
+                scan.pos = scan.pos + 1;
             } else if (b < 32 || b > 126 || b == 63) { fail(1); return; }
         }
         fail(1);
-    } else if (c == 45 && b == 62) { kind = 259; pos = pos + 1; }
-    else if (c == 61 && b == 61) { kind = 260; pos = pos + 1; }
-    else if (c == 33 && b == 61) { kind = 261; pos = pos + 1; }
-    else if (c == 60 && b == 61) { kind = 262; pos = pos + 1; }
-    else if (c == 62 && b == 61) { kind = 263; pos = pos + 1; }
-    else if (c == 38 && b == 38) { kind = 264; pos = pos + 1; }
-    else if (c == 124 && b == 124) { kind = 265; pos = pos + 1; }
-    else if (c == 33 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 47 || c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125) { kind = c; }
+    } else if (c == 45 && b == 62) { scan.kind = 259; scan.pos = scan.pos + 1; }
+    else if (c == 61 && b == 61) { scan.kind = 260; scan.pos = scan.pos + 1; }
+    else if (c == 33 && b == 61) { scan.kind = 261; scan.pos = scan.pos + 1; }
+    else if (c == 60 && b == 61) { scan.kind = 262; scan.pos = scan.pos + 1; }
+    else if (c == 62 && b == 61) { scan.kind = 263; scan.pos = scan.pos + 1; }
+    else if (c == 38 && b == 38) { scan.kind = 264; scan.pos = scan.pos + 1; }
+    else if (c == 124 && b == 124) { scan.kind = 265; scan.pos = scan.pos + 1; }
+    else if (c == 33 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 46 || c == 47 || c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125) { scan.kind = c; }
     else { fail(1); }
 }
 
 fn spelling(text: str) -> bool {
     let n = text_byte_len(text);
-    if (n != pos - first) { return false; }
+    if (n != scan.pos - scan.first) { return false; }
     let end = text_copy_bytes(key, 0, text);
     let mut i = 0;
     while (i < end) {
-        if (key[i] != src[first + i]) { return false; }
+        if (key[i] != src[scan.first + i]) { return false; }
         i = i + 1;
     }
     return true;
 }
 
 fn word(text: str) -> bool {
-    if (kind != 256) { return false; }
+    if (scan.kind != 256) { return false; }
     return spelling(text);
 }
 
 fn eat(token: i64) -> bool {
-    if (kind != token) { return false; }
+    if (scan.kind != token) { return false; }
     next();
     return true;
 }
@@ -145,19 +150,18 @@ fn emit(text: str) {
 
 fn copy() {
     if (problem != 0) { return; }
-    if (used + pos - first > 524288) { fail(3); return; }
+    if (used + scan.pos - scan.first > 524288) { fail(3); return; }
     let mut i = 0;
-    i = first;
-    while (i < pos) {
+    i = scan.first;
+    while (i < scan.pos) {
         dst[used] = src[i];
         used = used + 1;
         i = i + 1;
     }
 }
 
-fn prefix(at: i64, text: str) {
+fn open_gap(at: i64, n: i64) {
     if (problem != 0) { return; }
-    let n = text_byte_len(text);
     if (used + n > 524288) { fail(3); return; }
     let mut i = 0;
     i = used;
@@ -165,12 +169,18 @@ fn prefix(at: i64, text: str) {
         i = i - 1;
         dst[i + n] = dst[i];
     }
-    let end = text_copy_bytes(dst, at, text);
-    used = used + (end - at);
+    used = used + n;
+}
+
+fn prefix(at: i64, text: str) {
+    if (problem != 0) { return; }
+    let n = text_byte_len(text);
+    open_gap(at, n);
+    if (problem == 0) { let end = text_copy_bytes(dst, at, text); }
 }
 
 fn name() {
-    if (kind != 256) { fail(2); return; }
+    if (scan.kind != 256) { fail(2); return; }
     emit("r_"); copy(); next();
 }
 
@@ -296,10 +306,10 @@ fn require(expected: i64, actual: i64, offset: i64) {
 fn call(id: i64, depth: i64, offset: i64) -> i64 {
     if (id == 0) { fail_at(6, offset); return 0; }
     if (id == main_id) { fail_at(9, offset); return 0; }
-    if (id == -2 && kind != 41) {
+    if (id == -2 && scan.kind != 41) {
         // C must not free a borrowed parameter or a global behind a live borrow.
-        let owner = variable(first, pos);
-        if (kind != 256 || owner < 0) { fail(8); return 0; }
+        let owner = variable(scan.first, scan.pos);
+        if (scan.kind != 256 || owner < 0) { fail(8); return 0; }
         if (variables[owner * 5 + 4] == 0 || (owner < global_vars && !in_main)) { fail(8); return 0; }
     }
     if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6) && !has_fs)) {
@@ -308,11 +318,11 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
     let count = argument_count(id);
     let mut index = 0;
     emit("(");
-    if (kind != 41) {
+    if (scan.kind != 41) {
         while (problem == 0) {
-            if (index >= count) { fail_at(9, first); break; }
+            if (index >= count) { fail_at(9, scan.first); break; }
             let expected = argument_type(id, index);
-            let arg_at = first;
+            let arg_at = scan.first;
             let actual = expression(1, depth);
             require(expected, actual, arg_at);
             index = index + 1;
@@ -321,13 +331,163 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
             emit(", ");
         }
     }
-    if (count != index) { fail_at(9, first); }
+    if (count != index) { fail_at(9, scan.first); }
     need(41); emit(")");
     return result_type(id);
 }
 
+// Struct IDs start at 1. The expression type is 16 + the ID. Each layout
+// records its name span, a field range, flattened leaf count and nesting depth.
+fn struct_type(s: i64, e: i64) -> i64 {
+    let mut id = structs_count;
+    while (id > 0) {
+        let row = id * 6;
+        let equal = same(s, e, structs[row], structs[row + 1]);
+        if (equal) { return id + 16; }
+        id = id - 1;
+    }
+    return 0;
+}
+
+fn field_index(base: i64, count: i64, s: i64, e: i64) -> i64 {
+    let mut i = 0;
+    while (i < count) {
+        let row = (base + i) * 3;
+        let equal = same(s, e, fields[row], fields[row + 1]);
+        if (equal) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn struct_prefix(at: i64, ty: i64) {
+    let row = (ty - 16) * 6;
+    let s = structs[row];
+    let e = structs[row + 1];
+    let lead = "struct rn_t_";
+    let width = text_byte_len(lead);
+    prefix(at, lead);
+    let name_at = at + width;
+    open_gap(name_at, e - s + 1);
+    if (problem != 0) { return; }
+    let mut i = 0;
+    while (s + i < e) {
+        dst[name_at + i] = src[s + i];
+        i = i + 1;
+    }
+    dst[name_at + i] = 32;
+}
+
+fn field_chain(root: i64) -> i64 {
+    let mut ty = 0;
+    ty = root;
+    while (problem == 0 && scan.kind == 46) {
+        next();
+        if (scan.kind != 256) { fail(2); break; }
+        if (ty <= 16) { fail(7); break; }
+        let row = (ty - 16) * 6;
+        let base = structs[row + 2];
+        let count = structs[row + 3];
+        let index = field_index(base, count, scan.first, scan.pos);
+        if (index < 0) { fail(6); break; }
+        ty = fields[(base + index) * 3 + 2];
+        emit("."); name();
+    }
+    return ty;
+}
+
+fn struct_literal(ty: i64, depth: i64) {
+    let row = (ty - 16) * 6;
+    let base = structs[row + 2];
+    let count = structs[row + 3];
+    let marks = marks_used;
+    if (marks + count > 4096) { fail(3); return; }
+    marks_used = marks + count;
+    let mut given = 0;
+    let mut i = 0;
+    while (i < count) { literal_marks[marks + i] = 0; i = i + 1; }
+    emit("("); struct_prefix(used, ty); emit("){");
+    while (problem == 0 && scan.kind != 125) {
+        let offset = scan.first;
+        if (scan.kind != 256) { fail(2); break; }
+        let index = field_index(base, count, scan.first, scan.pos);
+        if (index < 0) { fail(6); break; }
+        if (literal_marks[marks + index] != 0) { fail(6); break; }
+        literal_marks[marks + index] = 1;
+        given = given + 1;
+        emit("."); name(); need(58); emit(" = ");
+        let value = expression(1, depth);
+        require(fields[(base + index) * 3 + 2], value, offset);
+        let more = eat(44);
+        if (!more) { break; }
+        emit(", ");
+    }
+    marks_used = marks;
+    if (given != count) { fail(9); }
+    need(125); emit("}");
+}
+
+fn struct_decl(mode: i64) {
+    next();
+    let s = scan.first;
+    let e = scan.pos;
+    let old_type = struct_type(s, e);
+    if (mode == 2) {
+        need(256); need(123);
+        while (scan.kind != 0 && scan.kind != 125) { next(); }
+        need(125);
+        if (scan.kind == 59) { next(); }
+        return;
+    }
+    if (old_type != 0) { fail(6); return; }
+    if (structs_count >= 512) { fail(3); return; }
+    if (scan.kind != 256) { fail(2); return; }
+    emit("struct rn_t_"); copy(); next(); need(123); emit(" {\n");
+    let base = fields_count;
+    let mut leaves = 0;
+    let mut depth = 0;
+    while (problem == 0 && scan.kind != 125) {
+        let field_at = scan.first;
+        let field_end = scan.pos;
+        let count = fields_count - base;
+        if (count >= 64 || fields_count >= 4096) { fail(3); break; }
+        let duplicate = field_index(base, count, field_at, field_end);
+        if (duplicate >= 0) { fail(6); break; }
+        let at = used;
+        name(); need(58);
+        let ty = parse_type();
+        if (problem != 0) { break; }
+        if (ty == 4) { fail_at(7, field_at); break; }
+        if (ty > 16) {
+            let child = (ty - 16) * 6;
+            leaves = leaves + structs[child + 4];
+            let child_depth = structs[child + 5] + 1;
+            if (child_depth > depth) { depth = child_depth; }
+        } else { leaves = leaves + 1; }
+        if (leaves > 256 || depth > 16) { fail_at(3, field_at); break; }
+        typing(at, ty); emit(";\n");
+        let field = fields_count * 3;
+        fields[field] = field_at;
+        fields[field + 1] = field_end;
+        fields[field + 2] = ty;
+        fields_count = fields_count + 1;
+        let more = eat(44);
+        if (!more) { break; }
+    }
+    if (fields_count == base) { fail(9); }
+    need(125); emit("};\n");
+    if (scan.kind == 59) { next(); }
+    if (problem == 0) {
+        structs_count = structs_count + 1;
+        let row = structs_count * 6;
+        structs[row] = s; structs[row + 1] = e; structs[row + 2] = base;
+        structs[row + 3] = fields_count - base; structs[row + 4] = leaves; structs[row + 5] = depth;
+    }
+}
+
 fn typing(at: i64, ty: i64) {
-    if (ty == 4) { prefix(at, "rn_i64_array *"); }
+    if (ty > 16) { struct_prefix(at, ty); }
+    else if (ty == 4) { prefix(at, "rn_i64_array *"); }
     else if (ty == 3) { prefix(at, "const char *"); }
     else if (ty == 0) { prefix(at, "void "); }
     else { prefix(at, "int64_t "); }
@@ -345,24 +505,24 @@ fn precedence(op: i64) -> i64 {
 fn expression(minimum: i64, depth: i64) -> i64 {
     if (depth > 64) { fail(3); return 0; }
     let start = used;
-    let offset = first;
+    let offset = scan.first;
     let mut ty = 0;
     let paren = eat(40);
     if (paren) {
         emit("("); ty = expression(1, depth + 1); need(41); emit(")");
-    } else if (kind == 45 || kind == 33) {
-        let op = kind;
+    } else if (scan.kind == 45 || scan.kind == 33) {
+        let op = scan.kind;
         if (op == 45) { emit("rn_i64_neg("); ty = 1; }
         else { emit("(!"); ty = 2; }
         next();
         let operand = expression(6, depth + 1);
         require(ty, operand, offset);
         emit(")");
-    } else if (kind == 257) {
+    } else if (scan.kind == 257) {
         ty = 1; emit("INT64_C("); copy(); next(); emit(")");
-    } else if (kind == 258) {
+    } else if (scan.kind == 258) {
         ty = 3; copy(); next();
-    } else if (kind == 256) {
+    } else if (scan.kind == 256) {
         let yes = word("true");
         let no = word("false");
         if (yes || no) {
@@ -370,7 +530,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             if (yes) { emit("1"); } else { emit("0"); }
             next();
         } else {
-            let end = pos;
+            let end = scan.pos;
             let mut id = 0;
             id = builtin();
             if (id == 0) { id = function_id(offset, end); }
@@ -382,24 +542,32 @@ fn expression(minimum: i64, depth: i64) -> i64 {
                 if (ty == 0) { fail_at(7, offset); }
             } else {
                 used = name_end;
-                let slot = variable(offset, end);
-                if (slot < 0) { fail_at(6, offset); return 0; }
-                ty = variables[slot * 5 + 2];
-                let index = eat(91);
-                if (index) {
-                    require(4, ty, offset);
-                    emit("rn_array_get("); variable_name(slot); emit(", ");
-                    let index_at = first;
-                    let index_type = expression(1, depth + 1);
-                    require(1, index_type, index_at);
-                    need(93); emit(")"); ty = 1;
-                } else { variable_name(slot); }
+                let aggregate = struct_type(offset, end);
+                if (aggregate != 0 && scan.kind == 123) {
+                    next();
+                    struct_literal(aggregate, depth + 1);
+                    ty = aggregate;
+                } else {
+                    let slot = variable(offset, end);
+                    if (slot < 0) { fail_at(6, offset); return 0; }
+                    variable_name(slot);
+                    ty = field_chain(variables[slot * 5 + 2]);
+                    let index = eat(91);
+                    if (index) {
+                        require(4, ty, offset);
+                        prefix(start, "rn_array_get("); emit(", ");
+                        let index_at = scan.first;
+                        let index_type = expression(1, depth + 1);
+                        require(1, index_type, index_at);
+                        need(93); emit(")"); ty = 1;
+                    }
+                }
             }
         }
     } else { fail(2); }
     while (problem == 0) {
-        let op = kind;
-        let op_at = first;
+        let op = scan.kind;
+        let op_at = scan.first;
         let power = precedence(op);
         if (power < minimum) { break; }
         let mut expected = 1;
@@ -429,8 +597,8 @@ fn binding(mode: i64) {
     next(); // let
     let mutable = word("mut");
     if (mutable) { next(); }
-    let offset = first;
-    let end = pos;
+    let offset = scan.first;
+    let end = scan.pos;
     let yes = word("true");
     let no = word("false");
     if (yes || no) { fail(6); return; }
@@ -461,8 +629,8 @@ fn binding(mode: i64) {
 }
 
 fn statement_name() {
-    let offset = first;
-    let end = pos;
+    let offset = scan.first;
+    let end = scan.pos;
     let mut id = 0;
     id = builtin();
     if (id == 0) { id = function_id(offset, end); }
@@ -476,24 +644,25 @@ fn statement_name() {
         used = start;
         let slot = variable(offset, end);
         if (slot < 0) { fail_at(6, offset); return; }
-        let ty = variables[slot * 5 + 2];
         if (variables[slot * 5 + 3] == 0) { fail_at(8, offset); return; }
+        variable_name(slot);
+        let ty = field_chain(variables[slot * 5 + 2]);
         let indexed = eat(91);
         if (indexed) {
             require(4, ty, offset);
-            emit("rn_array_set("); variable_name(slot); emit(", ");
-            let index_at = first;
+            prefix(start, "rn_array_set("); emit(", ");
+            let index_at = scan.first;
             let index_type = expression(1, 1);
             require(1, index_type, index_at);
             need(93); need(61); emit(", ");
-            let value_at = first;
+            let value_at = scan.first;
             let value_type = expression(1, 1);
             require(1, value_type, value_at);
             emit(")");
         } else {
             if (ty == 4) { fail_at(8, offset); return; }
-            variable_name(slot); need(61); emit(" = ");
-            let value_at = first;
+            need(61); emit(" = ");
+            let value_at = scan.first;
             let value_type = expression(1, 1);
             require(ty, value_type, value_at);
         }
@@ -503,7 +672,7 @@ fn statement_name() {
 
 fn condition() {
     need(40);
-    let offset = first;
+    let offset = scan.first;
     let ty = expression(1, 1);
     require(2, ty, offset);
     need(41);
@@ -517,8 +686,8 @@ fn for_tail(depth: i64) {
     let mutable = word("mut");
     if (!mutable) { fail(8); return; }
     next();
-    let offset = first;
-    let end = pos;
+    let offset = scan.first;
+    let end = scan.pos;
     let existing = variable(offset, end);
     let yes = word("true");
     let no = word("false");
@@ -526,21 +695,21 @@ fn for_tail(depth: i64) {
     need(256); need(61);
     let base = vars;
     emit("for (int64_t "); variable_name(base); emit(" = ");
-    let initial_at = first;
+    let initial_at = scan.first;
     let initial = expression(1, 1);
     require(1, initial, initial_at);
     need(59); emit("; ");
     if (problem != 0) { return; }
     let slot = add_variable(offset, end, 1, true, false);
-    let test_at = first;
+    let test_at = scan.first;
     let test = expression(1, 1);
     require(2, test, test_at);
     need(59); emit("; ");
-    let counter = same(offset, end, first, pos);
+    let counter = same(offset, end, scan.first, scan.pos);
     if (!counter) { fail(9); }
     need(256); need(61);
     variable_name(slot); emit(" = ");
-    let update_at = first;
+    let update_at = scan.first;
     let update = expression(1, 1);
     require(1, update, update_at);
     need(41); emit(") ");
@@ -555,8 +724,8 @@ fn block(depth: i64) {
     let outer = scope_base;
     scope_base = vars;
     need(123); emit("{\n");
-    while (problem == 0 && kind != 125) {
-        let offset = first;
+    while (problem == 0 && scan.kind != 125) {
+        let offset = scan.first;
         let declaration = word("let");
         let branch = word("if");
         let loop = word("while");
@@ -575,7 +744,7 @@ fn block(depth: i64) {
             loop_depth = loop_depth - 1;
         } else if (returning) {
             emit("return"); next();
-            if (kind != 59) {
+            if (scan.kind != 59) {
                 if (return_type == 0) { fail_at(9, offset); }
                 emit(" ");
                 let actual = expression(1, 1);
@@ -595,8 +764,8 @@ fn block(depth: i64) {
             else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
             else { fail_at(7, offset); }
             need(41); need(59); emit(");\n");
-        } else if (kind == 256) { statement_name(); }
-        else if (kind == 123) { block(depth + 1); }
+        } else if (scan.kind == 256) { statement_name(); }
+        else if (scan.kind == 123) { block(depth + 1); }
         else { fail(2); }
     }
     if (depth == 1 && return_type != 0) {
@@ -623,11 +792,17 @@ fn if_tail(depth: i64) {
 
 fn parse_type() -> i64 {
     let number_type = word("i64");
+    let int_alias = word("int");
     let bool_type = word("bool");
     let string_type = word("str");
-    if (number_type) { next(); return 1; }
+    if (number_type || int_alias) { next(); return 1; }
     if (bool_type) { next(); return 2; }
     if (string_type) { next(); return 3; }
+    if (scan.kind == 256) {
+        let ty = struct_type(scan.first, scan.pos);
+        if (ty == 0) { fail(6); }
+        next(); return ty;
+    }
     need(91);
     let element = word("i64");
     if (!element) { fail(2); }
@@ -640,8 +815,8 @@ fn function(prototype: bool) {
     let main = word("main");
     let printing = word("print");
     let reserved = builtin();
-    let offset = first;
-    let end = pos;
+    let offset = scan.first;
+    let end = scan.pos;
     let older = function_id(offset, end);
     if (problem != 0) { return; }
     if (printing || reserved != 0 || (prototype && older != 0)) { fail(6); return; }
@@ -660,21 +835,22 @@ fn function(prototype: bool) {
     let start = used;
     name(); need(40); emit("(");
     if (main) {
-        if (kind != 41) { fail(2); }
+        if (scan.kind != 41) { fail(2); }
         if (prototype) { main_id = id; }
     }
     let mut count = 0;
-    if (kind == 41) { emit("void"); }
+    if (scan.kind == 41) { emit("void"); }
     else {
         while (problem == 0) {
-            let name_start = first;
-            let name_end = pos;
+            let name_start = scan.first;
+            let name_end = scan.pos;
             let yes = word("true");
             let no = word("false");
             if (yes || no) { fail(6); break; }
             need(256); need(58);
             let ty = parse_type();
             if (problem != 0) { break; }
+            if (ty > 16) { fail_at(7, name_start); break; }
             if (prototype) {
                 if (param_count >= 8192 || saved + count >= 2048) { fail(3); break; }
                 parameters[param_count] = ty;
@@ -697,7 +873,7 @@ fn function(prototype: bool) {
     if (result) {
         if (main) { fail(2); }
         ty = parse_type();
-        if (ty == 4) { fail_at(7, offset); }
+        if (ty == 4 || ty > 16) { fail_at(7, offset); }
     }
     typing(start, ty);
     prefix(start, "static ");
@@ -708,10 +884,10 @@ fn function(prototype: bool) {
         let mut braces = 0;
         braces = 1;
         while (problem == 0 && braces != 0) {
-            if (kind == 0) { fail(2); }
+            if (scan.kind == 0) { fail(2); }
             else {
-                if (kind == 123) { braces = braces + 1; }
-                if (kind == 125) { braces = braces - 1; }
+                if (scan.kind == 123) { braces = braces + 1; }
+                if (scan.kind == 125) { braces = braces - 1; }
                 next();
             }
         }
@@ -728,22 +904,24 @@ fn function(prototype: bool) {
 fn globals(mode: i64) {
     while (problem == 0) {
         let importing = word("import");
+        let aggregate = word("struct");
         let declaration = word("let");
         if (importing) {
             next();
             let fs = spelling("\"fs\"");
             let text = spelling("\"text\"");
-            if (kind != 258 || (!fs && !text)) { fail(5); }
+            if (scan.kind != 258 || (!fs && !text)) { fail(5); }
             if (fs) { has_fs = true; }
             if (text) { has_text = true; }
             need(258); need(59);
-        } else if (declaration) { binding(mode); }
+        } else if (aggregate) { struct_decl(mode); }
+        else if (declaration) { binding(mode); }
         else { break; }
     }
 }
 
 fn functions(prototype: bool) {
-    while (problem == 0 && kind != 0) {
+    while (problem == 0 && scan.kind != 0) {
         let declared = word("fn");
         if (!declared) { fail(2); }
         else { function(prototype); }
@@ -761,13 +939,13 @@ fn compile() {
     functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
     emit("int main(void) {\n");
-    pos = 0; next(); globals(2);
+    scan.pos = 0; next(); globals(2);
     emit("r_main();\nreturn 0;\n}\n");
     functions(false);
 }
 
 fn main() {
-    size = read_bytes_into("input.rn", src);
+    scan.size = read_bytes_into("input.rn", src);
     compile();
     if (problem == 0) {
         let written = write_bytes("output.c", dst, used);
@@ -786,4 +964,5 @@ fn main() {
     }
     free(src); free(dst); free(key);
     free(variables); free(signatures); free(parameters);
+    free(structs); free(fields); free(literal_marks);
 }

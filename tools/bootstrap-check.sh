@@ -37,7 +37,7 @@ emit() {
 cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13\ntyped\ntrue' ]]
+[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -86,6 +86,15 @@ reject 1:18 107 'fn main() { work(false); } fn work(x: i64) {}'
 reject 1:13 109 'fn main() { continue; }'
 reject 1:39 108 'fn main() {} fn drop(a: [i64]) { free(a); }'
 reject 1:19 110 'fn main() { print(text_byte_len("x")); }'
+reject 1:20 106 'struct T { x: i64, x: bool } fn main() {}'
+reject 1:51 106 'struct T { x: i64 } fn main() { let t = T { x: 1, z: 2 }; }'
+reject 1:51 106 'struct T { x: i64 } fn main() { let t = T { x: 1, x: 2 }; }'
+reject 1:59 109 'struct T { x: i64, y: bool } fn main() { let t = T { x: 1 }; }'
+reject 1:45 107 'struct T { x: i64 } fn main() { let t = T { x: false }; }'
+reject 1:20 106 'struct T { nested: T } fn main() {}'
+reject 1:61 106 'struct T { x: i64 } fn main() { let t = T { x: 1 }; print(t.missing); }'
+reject 1:63 107 'struct T { x: i64 } fn main() { let mut t = T { x: 1 }; t.x = false; }'
+reject 1:53 108 'struct T { x: i64 } fn main() { let t = T { x: 1 }; t.x = 2; }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
