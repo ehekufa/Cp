@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Installed as bin/singularity by singularity-install.sh.
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Singularity standalone · Ran to C11
+Usage:
+  singularity check <entry.rn|project-directory>
+  singularity emit-c <entry.rn|project-directory> [-o file.c]
+  singularity build <entry.rn|project-directory> [-o executable] [--backend c]
+                    [--link-search directory] [--link-lib name]
+  singularity --version
+A project directory uses main.rn. The build command requires a system C
+compiler (CC); check and emit-c use only the bundled Ran compiler.
+USAGE
+}
+
+cli_error() { printf 'Singularity: %s\n' "$1" >&2; exit 2; }
+fail() { printf 'Singularity: %s\n' "$1" >&2; exit 1; }
+
+case ${1:-} in
+    -h|--help|help) usage; exit 0 ;;
+    -V|--version|version) printf 'Singularity standalone (Ran/C11)\n'; exit 0 ;;
+    check|emit-c|build) command_name=$1; shift ;;
+    '') usage >&2; exit 2 ;;
+    *) cli_error "unknown command '$1' (see --help)" ;;
+esac
+
+os=$(uname -s)
+windows=0
+suffix=
+case $os in
+    MSYS*|MINGW*|CYGWIN*) windows=1; suffix=.exe ;;
+    Linux|Darwin) ;;
+    *) cli_error "unsupported desktop host '$os'" ;;
+esac
+
+absolute_path() {
+    case $1 in
+        /*) printf '%s\n' "$1" ;;
+        [a-zA-Z]:/*|[a-zA-Z]:\\*)
+            if (( windows )); then cygpath -au "$1"; else printf '%s/%s\n' "$PWD" "$1"; fi ;;
+        *) printf '%s/%s\n' "$PWD" "$1" ;;
+    esac
+}
+
+host_path() {
+    if (( windows )); then cygpath -am "$1"; else printf '%s\n' "$1"; fi
+}
+
+source_path=
+output_path=
+options=1
+link_args=()
+while (( $# )); do
+    if (( options )); then
+        case $1 in
+            --) options=0; shift; continue ;;
+            -o)
+                [[ $command_name != check && -z $output_path && -n ${2:-} ]] || cli_error 'expected one valid -o for emit-c or build'
+                output_path=$2; shift 2; continue ;;
+            --backend)
+                [[ $command_name == build && ${2:-} == c ]] || cli_error 'standalone desktop build supports only --backend c'
+                shift 2; continue ;;
+            --android)
+                cli_error 'Android is not supported by the standalone desktop driver; use the existing rn build --android' ;;
+            --link-lib)
+                [[ $command_name == build && ${2:-} =~ ^[a-zA-Z0-9_+.-]+$ ]] || cli_error '--link-lib expects a library name for build'
+                link_args+=("-l$2"); shift 2; continue ;;
+            --link-search)
+                [[ $command_name == build && -n ${2:-} ]] || cli_error '--link-search expects a directory for build'
+                library_dir=$(absolute_path "$2")
+                [[ -d $library_dir ]] || cli_error "library directory does not exist: $2"
+                link_args+=("-L$(host_path "$library_dir")"); shift 2; continue ;;
+            -*) cli_error "unknown option '$1'" ;;
+        esac
+    fi
+    [[ -z $source_path && -n $1 ]] || cli_error 'expected exactly one entry file or project directory'
+    source_path=$1
+    shift
+done
+[[ -n $source_path ]] || cli_error 'missing entry file or project directory'
+source_path=$(absolute_path "$source_path")
+if [[ -d $source_path ]]; then source_path=${source_path%/}/main.rn; fi
+
+sdk=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../lib/singularity" && pwd -P) || fail 'installation is missing lib/singularity'
+compiler=$sdk/ran-bootstrap$suffix
+[[ -x $compiler ]] || fail "installed Ran compiler is missing: $compiler"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/singularity.XXXXXX")
+# The compiler subprocess changes directory. Keep all scratch paths absolute.
+work=$(absolute_path "$work")
+output_work=
+cleanup() {
+    rm -rf -- "$work"
+    if [[ -n $output_work ]]; then rm -rf -- "$output_work"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+compiler_source=$(host_path "$source_path")
+status=0
+reply=$(cd -- "$work" && "$compiler" "$compiler_source" 2> compiler.err) || status=$?
+if [[ -s $work/compiler.err ]]; then cat -- "$work/compiler.err" >&2; fi
+(( status == 0 )) || fail "Ran compiler exited with status $status"
+reply=${reply//$'\r'/}
+if [[ $reply != 1 || ! -s $work/output.c ]]; then
+    if [[ $reply =~ ^(10[1-9]|11[0-4])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
+        code=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]} column=${BASH_REMATCH[3]}
+        origin=$(<"$work/error.path")
+        case $code in
+            101) reason='invalid token or UTF-8' ;;
+            102) reason='unexpected syntax' ;;
+            103) reason='compiler limit exceeded' ;;
+            104) reason='missing fn main()' ;;
+            105) reason='invalid or unreadable source path' ;;
+            106) reason='unresolved or duplicate name' ;;
+            107) reason='incompatible type' ;;
+            108) reason='invalid mutation or ownership' ;;
+            109) reason='invalid control flow or argument count' ;;
+            110) reason='required standard module not imported' ;;
+            111) reason='import cycle' ;;
+            112) reason='invalid compiler arguments' ;;
+            113) reason='unsupported or unsafe C ABI call' ;;
+            114) reason='unsupported spawn form' ;;
+        esac
+        printf '%s:%s:%s: error: %s (Ran %s)\n' "$origin" "$line" "$column" "$reason" "$code" >&2
+        exit 1
+    fi
+    fail 'Ran compiler returned an invalid result'
+fi
+
+if [[ $command_name == check ]]; then
+    printf '%s: OK\n' "$source_path"
+    exit 0
+fi
+
+if [[ -z $output_path ]]; then
+    entry_name=${source_path##*/}
+    stem=${entry_name%.*}
+    if [[ -z $stem || $stem == "$entry_name" ]]; then stem=$entry_name-ran; fi
+    output_path=${source_path%/*}/$stem
+    if [[ $command_name == emit-c ]]; then output_path+=.c; else output_path+=$suffix; fi
+else
+    output_path=$(absolute_path "$output_path")
+fi
+[[ ! -d $output_path ]] || cli_error "output is a directory: $output_path"
+[[ ! $output_path -ef $source_path ]] || cli_error 'output would overwrite the Ran entry file'
+output_dir=${output_path%/*}
+[[ -n $output_dir ]] || output_dir=/
+[[ -d $output_dir ]] || cli_error "output directory does not exist: $output_dir"
+output_work=$(mktemp -d "$output_dir/.singularity.XXXXXX")
+
+if [[ $command_name == emit-c ]]; then
+    artifact=$output_work/program.c
+    cp -- "$work/output.c" "$artifact"
+else
+    artifact=$output_work/program$suffix
+    if (( windows )); then
+        cc=${CC:-gcc}
+        system_libs=()
+    else
+        cc=${CC:-cc}
+        system_libs=(-pthread -lm)
+        if [[ $os == Linux ]]; then system_libs+=(-ldl); fi
+    fi
+    runtime=$sdk/runtime
+    status=0
+    "$cc" -std=c11 -O2 -ffp-contract=off -I "$(host_path "$runtime")" \
+        "$(host_path "$work/output.c")" "$(host_path "$runtime/ran_runtime.c")" \
+        ${link_args[@]+"${link_args[@]}"} ${system_libs[@]+"${system_libs[@]}"} \
+        -o "$(host_path "$artifact")" || status=$?
+    if (( status != 0 )); then
+        printf 'Singularity: C compiler failed with status %s (%s)\n' "$status" "$cc" >&2
+        exit "$status"
+    fi
+    [[ -s $artifact ]] || fail 'C compiler did not produce an executable'
+fi
+mv -f -- "$artifact" "$output_path"
+printf '%s\n' "$output_path"

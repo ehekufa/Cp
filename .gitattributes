@@ -9,3 +9,6 @@ tests/** linguist-documentation=false
 # Задаём зелёный язык-маркер для файлов Ran (.rn и .rh)
 *.rn linguist-language=Shell
 *.rh linguist-language=Shell
+
+# Shell launchers must remain executable text on Git Bash checkouts.
+tools/*.sh text eol=lf

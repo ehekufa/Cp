@@ -169,11 +169,11 @@ jobs:
           test "$output" = "$expected"
           test -f "$RUNNER_TEMP/player-save.json"
 
-      - name: Verify reproducible self-hosting of the Ran core
+      - name: Verify Ran self-hosting and the standalone desktop SDK
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
-          if ! bootstrap_log="$(bash tools/bootstrap-check.sh 2>&1)"; then
+          if ! bootstrap_log="$(bash tools/bootstrap-check.sh "$RUNNER_TEMP/singularity-sdk" 2>&1)"; then
             printf '%s\n' "$bootstrap_log"
             detail="$(printf '%s' "$bootstrap_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
             echo "::error title=Ran bootstrap failed (log tail base64)::$detail"
@@ -225,6 +225,13 @@ jobs:
           assert sorted(reply) == sorted([b'Main starts two workers:', b'Main continues while workers run',
                                           b'Worker A is running', b'100', b'Worker B is running', b'200']), reply
           PYCODE
+          if ! standalone_log="$(bash tools/singularity-check.sh "$scratch/stage1.exe" "$RUNNER_TEMP/singularity-sdk" 2>&1)"; then
+            printf '%s\n' "$standalone_log"
+            detail="$(printf '%s' "$standalone_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Standalone Singularity SDK failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$standalone_log"
 
       - name: Compare byte-buffer C emission from the interpreter and C11
         shell: bash
@@ -601,6 +608,20 @@ jobs:
           path: |
             ${{ matrix.binary_path }}
             build/test/cgui/*cgui*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Archive standalone Singularity SDK
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -czf singularity-sdk.tar.gz singularity-sdk
+
+      - name: Upload standalone Singularity SDK
+        uses: actions/upload-artifact@v6
+        with:
+          name: singularity-standalone-${{ matrix.os }}
+          path: ${{ runner.temp }}/singularity-sdk.tar.gz
           if-no-files-found: error
           retention-days: 14
 

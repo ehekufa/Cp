@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Seed with rn once, then use only the Ran compiler and system C toolchain.
 set -euo pipefail
+if [[ $# -gt 1 ]]; then
+    printf 'Usage: %s [new-sdk-directory]\n' "$0" >&2
+    exit 2
+fi
+invocation=$PWD
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -442,3 +447,5 @@ test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
 printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI, spawn and project fixtures pass; shared fixtures match the interpreter.\n'
+
+(cd -- "$invocation" && bash "$root/tools/singularity-check.sh" "$work/stage1" "$@")

@@ -15,6 +15,8 @@ bash tools/bootstrap-check.sh
 
 The same gate also runs all seven `examples/backend_*.rn` production fixtures through stage2 and stage3 and compares their results with the interpreter. For `examples/concurrency.rn`, cross-thread output order is intentionally unspecified, so the gate checks line counts and preserves order within each worker rather than requiring an identical total order.
 
+The [standalone desktop SDK](singularity.md#standalone-desktop-sdk-self-hosted-c11-core) packages this compiler and its runtime. Its `check`, `emit-c`, and `build` commands work without the Rust/C++ frontend once the SDK is installed.
+
 ## Supported core and limits
 
 - UTF-8 source, comments, identifiers, and strings. Identifiers use Unicode 16 alphabetic characters or `_` initially and also accept numeric characters in later positions; names are case-sensitive and not normalized. Malformed UTF-8 is rejected. Generated C uses ASCII identifiers derived from declaration IDs and fixed-width octal escapes for UTF-8 string bytes and `?`, independent of the system compiler's input charset and C trigraph handling. The scanner accepts decimal `i64` (no leading zero except `0`), decimal `f64` with a fraction or exponent, and the string escapes `\\`, `\"`, `\n`, `\r`, `\t`. Raw ASCII control bytes in strings remain unsupported.
