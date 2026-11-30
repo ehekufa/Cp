@@ -2363,6 +2363,23 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
 }
 
 pub(crate) fn compile_with_frontend(src: &str, frontend: Frontend) -> Result<String, String> {
+    // MinGW executables and some Windows embedding hosts have a small main
+    // stack. Give the recursive parser room to reach its explicit limits
+    // rather than aborting the process before it can report a source error.
+    #[cfg(windows)]
+    {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new().name("ran-frontend".into()).stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, || compile_inner(src, frontend))
+                .map_err(|error| format!("не удалось запустить фронтенд Ran: {error}"))?
+                .join().map_err(|_| "внутренняя ошибка фронтенда Ran".to_owned())?
+        })
+    }
+    #[cfg(not(windows))]
+    compile_inner(src, frontend)
+}
+
+fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
     if src.len() > 16 * 1024 * 1024 { return Err("исходный файл превышает ограничение 16 МиБ".into()); }
     let mut standard_modules = HashSet::new();
     let mut source = String::with_capacity(src.len());

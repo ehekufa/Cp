@@ -25,7 +25,7 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^10[1-5]$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+        if [[ $code =~ ^(10[1-9]|110)$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
             printf '%s:%s:%s: bootstrap error %s\n' "$source" "$line" "$column" "$code" >&2
         else
             printf '%s: bootstrap produced no C output (%s)\n' "$source" "$reply" >&2
@@ -37,7 +37,7 @@ emit() {
 cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13' ]]
+[[ $expected == $'bootstrap core\n13\ntyped\ntrue' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -61,22 +61,31 @@ compile_c output.c fixture
 actual=$(RAN_CHECK_LEAKS=1 ./fixture)
 [[ $actual == "$expected" ]] || { printf 'Fixture expected:\n%s\nActual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 
-# Reject malformed syntax with a source location and without an output artifact.
-printf 'fn main() {\n    let x = ;\n}\n' > bad.rn
-if emit stage3 bad.rn 2> diagnostic; then
-    echo 'Malformed program unexpectedly emitted C' >&2
-    exit 1
-fi
-grep -Fx 'bad.rn:2:13: bootstrap error 102' diagnostic
-test ! -e output.c
+# A rejected input must fail in the Ran frontend (before invoking the C compiler),
+# carry its exact source location, and leave no C output.
+reject() {
+    local location=$1 code=$2 source=$3
+    printf '%s\n' "$source" > bad.rn
+    if emit stage3 bad.rn 2> diagnostic; then
+        printf 'Unexpected C output for: %s\n' "$source" >&2
+        return 1
+    fi
+    grep -Fx "bad.rn:$location: bootstrap error $code" diagnostic || { cat diagnostic >&2; return 1; }
+    test ! -e output.c
+}
 
-printf 'import "module.rh";\nfn main() {}\n' > unsupported.rn
-if emit stage3 unsupported.rn 2> diagnostic; then
-    echo 'Unsupported import unexpectedly emitted C' >&2
-    exit 1
-fi
-grep -Fx 'unsupported.rn:1:8: bootstrap error 105' diagnostic
-test ! -e output.c
+reject 1:13 101 'fn main() { @ }'
+reject 2:13 102 $'fn main() {\n    let x = ;\n}'
+reject 1:8 105 $'import "module.rh";\nfn main() {}'
+reject 1:19 106 'fn main() { print(missing); }'
+reject 1:39 106 'fn main() { { let hidden = 7; } print(hidden); }'
+reject 1:17 107 'fn main() { if (4) {} }'
+reject 1:24 108 'fn main() { let x = 1; x = 2; }'
+reject 1:18 109 'fn main() { work(); } fn work(x: i64) {}'
+reject 1:18 107 'fn main() { work(false); } fn work(x: i64) {}'
+reject 1:13 109 'fn main() { continue; }'
+reject 1:39 108 'fn main() {} fn drop(a: [i64]) { free(a); }'
+reject 1:19 110 'fn main() { print(text_byte_len("x")); }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -85,4 +94,12 @@ status=0
 ./overflow > arithmetic.out 2> arithmetic.err || status=$?
 test "$status" = 1
 grep -F 'i64 overflow' arithmetic.err
+printf 'fn main() { let a = alloc_array(1); free(a); free(a); }\n' > double-free.rn
+emit stage3 double-free.rn
+compile_c output.c double-free
+status=0
+./double-free > arrays.out 2> arrays.err || status=$?
+test "$status" = 1
+grep -F 'Ran array:' arrays.err
+
 printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\n%s\n' "$actual"

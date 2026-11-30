@@ -52,12 +52,15 @@ fn keeps_entry_line_numbers_after_imports_and_for_backend_commands() {
 fn malformed_end_of_file_and_excessive_nesting_are_diagnostics_not_panics() {
     let project = Project::new("malformed");
     for source in ["fn main() { print(\n".to_owned(), "fn main(a:\n".to_owned(),
-                    format!("fn main() {{ {} {} }}", "{".repeat(300), "}".repeat(300))] {
+                    format!("fn main() {{ {} {} }}", "{".repeat(300), "}".repeat(300)),
+                    format!("fn main() {{ print({}1{}); }}", "(".repeat(300), ")".repeat(300))] {
         project.write("main.rn", &source);
-        let output = project.rn(&["check", "main.rn"]);
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{diagnostic}");
-        assert!(diagnostic.contains("main.rn:") && !diagnostic.contains("panicked"), "{diagnostic}");
+        for args in [&["check", "main.rn"][..], &["check", "main.rn", "--ran-parser"]] {
+            let output = project.rn(args);
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+            assert!(diagnostic.contains("main.rn:") && !diagnostic.contains("panicked"), "{diagnostic}");
+        }
     }
 }
 
