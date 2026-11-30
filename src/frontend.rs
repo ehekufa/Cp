@@ -3,22 +3,8 @@ use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 #[path = "lexer.rs"]
 mod lexer;
 use lexer::{lex_with_spans, Span, Token};
-#[path = "stage1_lexer.rs"]
-mod stage1_lexer;
-#[path = "stage1_parser.rs"]
-mod stage1_parser;
-use stage1_parser::{StatementForm, StatementTail};
-#[path = "stage1_declarations.rs"]
-mod stage1_declarations;
-#[path = "runtime.rs"]
-mod runtime;
-#[path = "json.rs"]
-mod json;
-#[allow(unused_imports)]
-pub use runtime::{run_source, run_source_checked, run_source_with_event};
-#[allow(unused_imports)]
-pub(crate) use runtime::run_compiled;
-
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatementForm { Assignment, Condition, DelimitedCall }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize), Enum(usize) }
@@ -26,7 +12,6 @@ enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize), Enum(usize) }
 fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
     use Ty::{Bool, F64, Int, IntArray, Str};
     let signature = match name {
-        "read_file" => ("fs", vec![Str], Str),
         "argument_into" => ("process", vec![Int, IntArray], Int),
         "source_parent_length" => ("fs", vec![IntArray, Int], Int),
         "read_project_into" => ("fs", vec![IntArray, Int, IntArray, Int, IntArray, Int], Int),
@@ -36,14 +21,6 @@ fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
         "unicode_class" => ("text", vec![Int], Int),
         "text_byte_len" => ("text", vec![Str], Int),
         "text_copy_bytes" => ("text", vec![IntArray, Int, Str], Int),
-        "write_file" => ("fs", vec![Str, Str], Bool),
-        "file_exists" => ("fs", vec![Str], Bool),
-        "json_get_raw" | "json_get_string" => ("json", vec![Str, Str], Str),
-        "json_get_i64" => ("json", vec![Str, Str], Int),
-        "json_get_bool" | "json_has" => ("json", vec![Str, Str], Bool),
-        "json_quote" => ("json", vec![Str], Str),
-        "json_number" => ("json", vec![Int], Str),
-        "json_boolean" => ("json", vec![Bool], Str),
         "sin" | "cos" | "sqrt" | "abs_f64" => ("math", vec![F64], F64),
         "atan2" => ("math", vec![F64, F64], F64),
         "rand" => ("math", vec![], F64),
@@ -113,7 +90,7 @@ fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize, enum_names: &HashMap<St
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum FfiParam { I64, CStr }
 #[derive(Clone, Debug)]
-pub(super) struct FfiFunction { pub(super) params: Vec<FfiParam>, pub(super) library: Option<String> }
+struct FfiFunction { params: Vec<FfiParam> }
 #[derive(Clone, Debug)]
 struct EnumVariantDef { name: String, fields: Vec<Ty> }
 #[derive(Clone, Debug)]
@@ -170,8 +147,7 @@ struct Parser {
     struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>,
     enum_names: HashMap<String, usize>, enum_defs: Vec<EnumDef>,
     defer_scopes: Vec<Vec<DeferEntry>>, defer_depth: usize, defer_loop_bases: Vec<usize>,
-    allow_struct_literal: bool, ran_parser: bool,
-    layout: Option<stage1_declarations::Layout>,
+    allow_struct_literal: bool,
     current_function: Option<String>, function_return_count: usize, temp_count: usize,
     unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool,
     expression_depth: usize, statement_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize,
@@ -273,15 +249,10 @@ impl Parser {
         let mut fields = Vec::new();
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if fields.len() >= 64 { return Err("struct Ran не может содержать больше 64 полей".into()); }
-            let syntax = self.layout.as_ref().and_then(|layout| layout.field_type(self.pos));
             let field = self.ident("имя поля struct")?;
             if fields.iter().any(|(existing, _)| existing == &field) { return Err(format!("поле {field} повторно объявлено в struct {name}")); }
-            let ty = if let Some(syntax) = &syntax {
-                self.resolve_syntax_type(syntax)?
-            } else {
-                self.expect(Token::Colon, ":")?;
-                self.parse_type("тип поля struct")?
-            };
+            self.expect(Token::Colon, ":")?;
+            let ty = self.parse_type("тип поля struct")?;
             fields.push((field, ty));
             if !self.eat(Token::Comma) { break; }
         }
@@ -315,18 +286,15 @@ impl Parser {
         let mut has_payload = false;
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if variants.len() >= 64 { return Err("enum Ran не может содержать больше 64 вариантов".into()); }
-            let variant_end = self.layout.as_ref().and_then(|layout| layout.variant_end(self.pos));
             let variant = self.ident("имя варианта enum")?;
             if variants.iter().any(|existing| existing.name == variant) {
                 return Err(format!("вариант {variant} повторно объявлен в enum {name}"));
             }
             let mut fields = Vec::new();
             if self.eat(Token::LParen) {
-                while variant_end.map_or_else(|| *self.peek() != Token::RParen, |end| self.pos < end - 1) {
+                while *self.peek() != Token::RParen {
                     if fields.len() >= 8 { return Err("вариант enum Ran не может содержать больше 8 полей".into()); }
-                    let syntax = self.layout.as_ref().and_then(|layout| layout.payload_type(self.pos));
-                    let ty = if let Some(syntax) = &syntax { self.resolve_syntax_type(syntax)? }
-                        else { self.parse_type("тип поля варианта enum")? };
+                            let ty = self.parse_type("тип поля варианта enum")?;
                     match ty {
                         Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
                         Ty::Enum(eid) if !self.enum_defs[eid].variants.is_empty() && !self.enum_defs[eid].has_payload => {}
@@ -581,12 +549,6 @@ impl Parser {
     }
 
     fn parse_match_pattern_list(&mut self) -> Result<Vec<MatchPattern>, String> {
-        if self.ran_parser {
-            if let Some((patterns, end)) = stage1_parser::try_patterns(self)? {
-                self.pos = end;
-                return Ok(patterns);
-            }
-        }
         let mut patterns = vec![self.parse_match_pattern()?];
         while self.eat(Token::Pipe) {
             patterns.push(self.parse_match_pattern()?);
@@ -830,7 +792,7 @@ impl Parser {
             };
             let library_ir = library.as_deref().map(|path| hex(path.as_bytes())).unwrap_or_else(|| "-".to_owned());
             self.ir.push_str(&format!("FFI_DECL\t{name}\t{encoded}\t{library_ir}\n"));
-            self.ffi_functions.insert(name, FfiFunction { params, library: library.clone() });
+            self.ffi_functions.insert(name, FfiFunction { params });
         }
         self.expect(Token::RBrace, "}")?;
         Ok(())
@@ -839,31 +801,6 @@ impl Parser {
         self.parse_inner().map_err(|error| self.format_error(error))
     }
     fn predeclare(&mut self) {
-        if let Some(layout) = &self.layout {
-            for &position in &layout.enums {
-                let Token::Ident(name) = &self.tokens[position] else { unreachable!("validated enum name") };
-                if !self.enum_names.contains_key(name) {
-                    self.enum_names.insert(name.clone(), self.enum_defs.len());
-                    self.enum_defs.push(EnumDef { name: name.clone(), variants: Vec::new(), has_payload: false });
-                }
-            }
-            for (&start, header) in &layout.headers {
-                let Token::Ident(name) = &self.tokens[start + 1] else { unreachable!("validated function name") };
-                if name == "main" { continue; }
-                let params: Option<Vec<_>> = header.params.iter().map(|param| {
-                    let Token::Ident(name) = &self.tokens[param.name] else { return None; };
-                    let ty = self.prescan_type(&param.ty)?;
-                    Some((name.clone(), ty))
-                }).collect();
-                if let Some(params) = params {
-                    let result = header.result.as_ref().and_then(|ty| self.prescan_type(ty));
-                    self.function_names.insert(name.clone());
-                    self.function_params.insert(name.clone(), params);
-                    self.function_returns.insert(name.clone(), result);
-                }
-            }
-            return;
-        }
         let mut scan = self.pos;
         let mut brace_depth = 0usize;
         while scan + 2 < self.tokens.len() {
@@ -925,23 +862,6 @@ impl Parser {
         }
     }
 
-    fn prescan_type(&self, syntax: &stage1_declarations::TypeSyntax) -> Option<Ty> {
-        match &self.tokens[syntax.start] {
-            Token::LBracket => Some(Ty::IntArray),
-            Token::Ident(name) => prescan_type_name(name, &self.enum_names),
-            _ => None,
-        }
-    }
-
-    fn resolve_syntax_type(&mut self, syntax: &stage1_declarations::TypeSyntax) -> Result<Ty, String> {
-        self.pos = syntax.end;
-        match &self.tokens[syntax.start] {
-            Token::LBracket => Ok(Ty::IntArray),
-            Token::Ident(name) => self.resolve_type_name(name),
-            _ => unreachable!("validated type syntax"),
-        }
-    }
-
     fn check_parameter(&self, params: &[(String, Ty)], param: &str, ty: Ty) -> Result<(), String> {
         match ty {
             Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
@@ -964,26 +884,6 @@ impl Parser {
     }
 
     fn function_header(&mut self) -> Result<FunctionHeader, String> {
-        if let Some(header) = self.layout.as_ref().and_then(|layout| layout.headers.get(&self.pos)).cloned() {
-            self.pos += 1;
-            let name = self.ident("имя функции")?;
-            let mut params = Vec::new();
-            for syntax in &header.params {
-                self.pos = syntax.name;
-                if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
-                let param = self.ident("имя параметра")?;
-                let ty = self.resolve_syntax_type(&syntax.ty)?;
-                self.check_parameter(&params, &param, ty)?;
-                params.push((param, ty));
-            }
-            let result = if let Some(syntax) = &header.result {
-                let ty = self.resolve_syntax_type(syntax)?;
-                self.check_return_type(ty)?;
-                Some(ty)
-            } else { None };
-            self.pos = header.body;
-            return Ok((name, params, result));
-        }
         if self.ident("объявление fn")? != "fn" { return Err("на верхнем уровне ожидается fn, let, struct или enum".into()); }
         let name = self.ident("имя функции")?;
         self.expect(Token::LParen, "(")?;
@@ -1007,64 +907,31 @@ impl Parser {
         Ok((name, params, return_type))
     }
 
-    // Called immediately after the opening brace. In stage 1, Ran owns the
-    // block boundary; statement lowering and scope handling remain shared.
     fn block_body(&mut self) -> Result<(), String> {
-        let end = self.layout.as_ref().and_then(|layout| layout.block_end(self.pos - 1));
-        if let Some(end) = end {
-            while self.pos < end { self.statement()?; }
-            if self.pos != end { return Err("инструкция вышла за границу блока".into()); }
-        } else {
-            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-        }
+        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
         self.expect(Token::RBrace, "}")
     }
 
     fn binding_prefix(&mut self, what: &str) -> Result<(String, bool), String> {
-        if let Some(name) = self.layout.as_ref().and_then(|layout| layout.binding_name(self.pos - 1)) {
-            let mutable = name != self.pos;
-            self.pos = name;
-            return Ok((self.ident(what)?, mutable));
-        }
         let mutable = matches!(self.peek(), Token::Ident(name) if name == "mut");
         if mutable { self.take(); }
         Ok((self.ident(what)?, mutable))
     }
 
-    fn experimental_tail(&self, form: StatementForm) -> Result<Option<StatementTail>, String> {
-        if self.ran_parser { stage1_parser::try_statement(self, form) } else { Ok(None) }
-    }
-
     fn read_binding(&mut self, global: bool) -> Result<(String, bool, Expr), String> {
         let what = if global { "имя глобальной переменной" } else { "имя переменной" };
-        let parsed = self.experimental_tail(StatementForm::Binding)?;
-        let (name, mutable) = if let Some((name, mutable)) = parsed.as_ref().and_then(|tail| tail.binding) {
-            self.pos = name;
-            (self.ident(what)?, mutable)
-        } else {
-            self.binding_prefix(what)?
-        };
+        let (name, mutable) = self.binding_prefix(what)?;
         if self.vars.contains_key(&name) {
             return Err(if global { format!("глобальная переменная {name} объявлена повторно") }
                 else { format!("переменная {name} уже объявлена") });
         }
-        let expr = if let Some(tail) = parsed {
-            self.pos = tail.end;
-            tail.value.expect("binding record has an expression")
-        } else {
-            self.expect(Token::Equal, "=")?;
-            let expr = self.expr(0)?;
-            self.expect(Token::Semicolon, ";")?;
-            expr
-        };
+        self.expect(Token::Equal, "=")?;
+        let expr = self.expr(0)?;
+        self.expect(Token::Semicolon, ";")?;
         Ok((name, mutable, expr))
     }
 
     fn read_statement_expr(&mut self, form: StatementForm) -> Result<Expr, String> {
-        if let Some(tail) = self.experimental_tail(form)? {
-            self.pos = tail.end;
-            return Ok(tail.value.expect("statement record has an expression"));
-        }
         let parenthesized = matches!(form, StatementForm::Condition | StatementForm::DelimitedCall);
         if parenthesized { self.expect(Token::LParen, "(")?; }
         if form == StatementForm::Assignment { self.expect(Token::Equal, "=")?; }
@@ -1075,10 +942,6 @@ impl Parser {
     }
 
     fn read_return_value(&mut self) -> Result<Option<Expr>, String> {
-        if let Some(tail) = self.experimental_tail(StatementForm::Return)? {
-            self.pos = tail.end;
-            return Ok(tail.value);
-        }
         if self.eat(Token::Semicolon) { return Ok(None); }
         let value = self.expr(0)?;
         self.expect(Token::Semicolon, ";")?;
@@ -1175,12 +1038,6 @@ impl Parser {
         Ok(self.ir.clone())
     }
     fn read_call_args(&mut self) -> Result<Vec<Expr>, String> {
-        if self.ran_parser {
-            if let Some((args, end)) = stage1_parser::try_call(self)? {
-                self.pos = end;
-                return Ok(args);
-            }
-        }
         self.expect(Token::LParen, "(")?;
         let mut args = Vec::new();
         if *self.peek() != Token::RParen {
@@ -1192,16 +1049,6 @@ impl Parser {
         self.expect(Token::RParen, ")")?;
         self.expect(Token::Semicolon, ";")?;
         Ok(args)
-    }
-
-    fn read_for_expr(&mut self, syntax: Option<(&stage1_parser::ForHeader, &stage1_parser::ForExpression)>) -> Result<Expr, String> {
-        if let Some((header, expr)) = syntax {
-            if let Some((value, end)) = header.decode(self, expr)? {
-                self.pos = end;
-                return Ok(value);
-            }
-        }
-        self.expr(0)
     }
 
     fn statement(&mut self) -> Result<(), String> {
@@ -1596,31 +1443,26 @@ impl Parser {
             }
             "for" => {
                 if self.in_task { return Err("for внутри spawn пока не поддерживается".into()); }
-                let header = if self.ran_parser { stage1_parser::try_for_header(self)? } else { None };
-                if let Some(header) = &header {
-                    self.pos = header.initial.start - 2; // counter name, then '='
-                } else {
-                    self.expect(Token::LParen, "(")?;
-                    if self.ident("let в инициализаторе for")? != "let" { return Err("инициализатор for должен иметь вид let mut i = 0".into()); }
-                    if self.ident("mut")? != "mut" { return Err("переменная-счётчик for должна быть mut".into()); }
-                }
+                self.expect(Token::LParen, "(")?;
+                if self.ident("let в инициализаторе for")? != "let" { return Err("инициализатор for должен иметь вид let mut i = 0".into()); }
+                if self.ident("mut")? != "mut" { return Err("переменная-счётчик for должна быть mut".into()); }
                 let name = self.ident("переменная-счётчик for")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
                 if self.vars.contains_key(&name) { return Err(format!("переменная {name} уже объявлена в этой области")); }
                 self.expect(Token::Equal, "=")?;
-                let initial = self.read_for_expr(header.as_ref().map(|h| (h, &h.initial)))?;
+                let initial = self.expr(0)?;
                 if self.ty(&initial)? != Ty::Int { return Err("инициализатор for должен иметь тип i64".into()); }
                 self.expect(Token::Semicolon, ";")?;
                 self.vars.insert(name.clone(), Ty::Int);
                 self.mutable_vars.insert(name.clone());
-                let condition = self.read_for_expr(header.as_ref().map(|h| (h, &h.condition)))?;
+                let condition = self.expr(0)?;
                 if self.ty(&condition)? != Ty::Bool { return Err("условие for должно иметь тип bool".into()); }
                 self.expect(Token::Semicolon, ";")?;
                 let update_name = self.ident("переменная в обновлении for")?;
                 if update_name != name { return Err("в обновлении for можно изменять только переменную-счётчик".into()); }
                 self.expect(Token::Equal, "=")?;
-                let update = self.read_for_expr(header.as_ref().map(|h| (h, &h.update)))?;
+                let update = self.expr(0)?;
                 if self.ty(&update)? != Ty::Int { return Err("обновление счётчика for должно иметь тип i64".into()); }
                 self.expect(Token::RParen, ")")?;
                 let start = self.label_count;
@@ -1825,18 +1667,9 @@ impl Parser {
     fn expr(&mut self, min_prec: u8) -> Result<Expr, String> {
         if self.expression_depth >= EXPRESSION_DEPTH_LIMIT { return Err("вложенность выражений превышает 128 уровней".into()); }
         self.expression_depth += 1;
-        let result = self.expr_with_frontend(min_prec);
+        let result = self.expr_inner(min_prec);
         self.expression_depth -= 1;
         result
-    }
-    fn expr_with_frontend(&mut self, min_prec: u8) -> Result<Expr, String> {
-        if self.ran_parser && min_prec == 0 {
-            if let Some((expr, end)) = stage1_parser::try_expression(self)? {
-                self.pos = end;
-                return Ok(expr);
-            }
-        }
-        self.expr_inner(min_prec)
     }
     fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut left = match self.take() {
@@ -2353,21 +2186,7 @@ fn hex(bytes: &[u8]) -> String {
     for &byte in bytes { result.push(DIGITS[(byte >> 4) as usize] as char); result.push(DIGITS[(byte & 15) as usize] as char); }
     result
 }
-#[derive(Clone, Copy, Default)]
-pub(crate) enum Frontend {
-    #[default]
-    Rust,
-    #[allow(dead_code)] // Selected by the CLI; the embedding API keeps the bootstrap lexer.
-    RanLexer,
-    #[allow(dead_code)] // Selected by the CLI.
-    RanParser,
-}
-
 pub(crate) fn compile(src: &str) -> Result<String, String> {
-    compile_with_frontend(src, Frontend::Rust)
-}
-
-pub(crate) fn compile_with_frontend(src: &str, frontend: Frontend) -> Result<String, String> {
     // MinGW executables and some Windows embedding hosts have a small main
     // stack. Give the recursive parser room to reach its explicit limits
     // rather than aborting the process before it can report a source error.
@@ -2375,16 +2194,16 @@ pub(crate) fn compile_with_frontend(src: &str, frontend: Frontend) -> Result<Str
     {
         std::thread::scope(|scope| {
             std::thread::Builder::new().name("ran-frontend".into()).stack_size(8 * 1024 * 1024)
-                .spawn_scoped(scope, || compile_inner(src, frontend))
+                .spawn_scoped(scope, || compile_inner(src))
                 .map_err(|error| format!("не удалось запустить фронтенд Ran: {error}"))?
                 .join().map_err(|_| "внутренняя ошибка фронтенда Ran".to_owned())?
         })
     }
     #[cfg(not(windows))]
-    compile_inner(src, frontend)
+    compile_inner(src)
 }
 
-fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
+fn compile_inner(src: &str) -> Result<String, String> {
     if src.len() > 16 * 1024 * 1024 { return Err("исходный файл превышает ограничение 16 МиБ".into()); }
     let mut standard_modules = HashSet::new();
     let mut source = String::with_capacity(src.len());
@@ -2392,7 +2211,8 @@ fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
     for (idx, line) in src.lines().enumerate() {
         let line_no = idx + 1;
         match parse_import_line(line).map_err(|err| format!("строка {line_no}, столбец 1: {err}"))? {
-            Some(module @ ("fs" | "json" | "math" | "time" | "text" | "process")) => {
+            Some("json") => return Err(format!("строка {line_no}, столбец 1: модуль json удалён вместе с VM; нативная замена ещё не реализована")),
+            Some(module @ ("fs" | "math" | "time" | "text" | "process")) => {
                 standard_modules.insert(module.to_owned());
                 source.push('\n');
             }
@@ -2400,12 +2220,7 @@ fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
             None => { source.push_str(line); source.push('\n'); }
         }
     }
-    let (tokens, spans) = match frontend {
-        Frontend::Rust => lex_with_spans(&source),
-        Frontend::RanLexer | Frontend::RanParser => stage1_lexer::lex_with_spans(&source),
-    }?;
-    let ran_parser = matches!(frontend, Frontend::RanParser);
-    let layout = if ran_parser { stage1_declarations::parse(&tokens)? } else { None };
+    let (tokens, spans) = lex_with_spans(&source)?;
     Parser {
         tokens, spans, source_lines, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0,
         vars: HashMap::new(), mutable_vars: HashSet::new(), ffi_functions: HashMap::new(),
@@ -2413,7 +2228,7 @@ fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
         struct_names: HashMap::new(), struct_defs: Vec::new(),
         enum_names: HashMap::new(), enum_defs: Vec::new(),
         defer_scopes: Vec::new(), defer_depth: 0, defer_loop_bases: Vec::new(),
-        allow_struct_literal: true, ran_parser, layout,
+        allow_struct_literal: true,
         current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0,
         ir: "RAN_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false,
         expression_depth: 0, statement_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0,
@@ -2569,134 +2384,15 @@ pub(crate) fn load_mapped_project(path: &Path) -> Result<ProjectSource, String> 
     Ok(project)
 }
 
-#[allow(dead_code)] // The C embedding API still returns flattened source.
+#[cfg(test)]
 pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
     Ok(load_mapped_project(path)?.text)
 }
 
-pub(crate) fn decode_hex(value: &str) -> Result<String, String> {
-    if value.len() % 2 != 0 { return Err("неверная hex-строка в IR".into()); }
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().chunks_exact(2) {
-        let pair = std::str::from_utf8(pair).map_err(|_| "неверная hex-строка в IR")?;
-        bytes.push(u8::from_str_radix(pair, 16).map_err(|_| "неверная hex-строка в IR")?);
-    }
-    String::from_utf8(bytes).map_err(|_| "IR содержит некорректный UTF-8".into())
-}
-
-pub(crate) fn game_entries(ir: &str) -> Result<Vec<(String, String)>, String> {
-    let mut entries = Vec::new();
-    for line in ir.lines().skip(1) {
-        if !line.starts_with("GAME\t") { continue; }
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() == 3 && fields[0] == "GAME" {
-            entries.push((decode_hex(fields[1])?, decode_hex(fields[2])?));
-        } else {
-            return Err("некорректное объявление game в IR".into());
-        }
-    }
-    Ok(entries)
-}
-
-#[allow(dead_code)]
-pub fn list_games(src: &str) -> Result<String, String> {
-    let ir = compile(src)?;
-    let mut result = String::new();
-    for (title, path) in game_entries(&ir)? {
-        result.push_str(&hex(title.as_bytes()));
-        result.push('\t');
-        result.push_str(&hex(path.as_bytes()));
-        result.push('\n');
-    }
-    Ok(result)
-}
-
-
 #[cfg(test)]
 mod project_import_tests {
-    use super::{compile, load_project_source, run_source, run_source_checked, run_source_with_event};
+    use super::{compile, load_project_source};
     use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
-
-    #[test]
-    fn functions_return_values_and_mutate_shared_heap_arrays() {
-        let source = r#"
-            struct Player { hp: i64, alive: bool };
-            fn plus_one(value: i64) -> i64 { return value + 1; }
-            fn increment(values: [i64]) { values[0] = values[0] + 1; }
-            fn main() {
-                let mut player = Player { hp: plus_one(40), alive: true };
-                print(player.hp);
-                player.hp = plus_one(player.hp);
-                print(player.hp);
-                let mut values = alloc_array(2);
-                values[0] = 7;
-                increment(values);
-                print(values[0]);
-                print(array_len(values));
-                free(values);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "41\n42\n8\n2\n");
-    }
-
-    #[test]
-    fn manual_memory_example_runs() {
-        assert_eq!(run_source(include_str!("../examples/manual_memory.rn")).unwrap(), "43\n7\n3\n");
-    }
-
-    #[test]
-    fn json_and_filesystem_standard_modules_work() {
-        let path = std::env::temp_dir().join(format!("ran-json-fs-{}-{}.json", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let path = path.to_string_lossy().replace('\\', "/");
-        let source = include_str!("../examples/json_fs.rn").replace("player-save.json", &path);
-        assert_eq!(run_source(&source).unwrap(), "Ada\n42\ntrue\ntrue\n");
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn standard_library_calls_require_their_module_import() {
-        let error = run_source(r#"fn main() { let exists = file_exists("missing"); }"#).unwrap_err();
-        assert!(error.contains("требует import \"fs\""), "{error}");
-    }
-
-    #[test]
-    fn for_break_and_continue_keep_loop_scopes_balanced() {
-        let source = r#"
-            fn main() {
-                let mut sum = 0;
-                for (let mut i = 0; i < 10; i = i + 1) {
-                    if (i == 2) { continue; }
-                    if (i == 7) { break; }
-                    sum = sum + i;
-                }
-                print(sum);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "19\n");
-    }
-
-    #[test]
-    fn f64_math_and_time_modules_work_in_the_interpreter() {
-        let output = run_source(include_str!("../examples/float_math.rn")).unwrap();
-        let lines: Vec<&str> = output.lines().collect();
-        assert_eq!(&lines[..3], &["3", "0", "1"]);
-        assert!((lines[3].parse::<f64>().unwrap() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
-        assert_eq!(&lines[4..], &["true", "true", "true"]);
-    }
-
-    #[test]
-    fn aabb_examples_import_helpers_and_stop_at_walls() {
-        let source_2d = load_project_source(Path::new("examples/aabb_2d.rn")).unwrap();
-        let output_2d = run_source(&source_2d).unwrap();
-        assert!(output_2d.starts_with("2\n4\nclear\n"));
-        assert!(output_2d.contains("PIXEL_RECT\t2\t4\t2\t2\t00ff00"), "{output_2d:?}");
-
-        let source_3d = load_project_source(Path::new("examples/aabb_3d.rn")).unwrap();
-        let output_3d = run_source(&source_3d).unwrap();
-        assert!(output_3d.starts_with("3\n6\n5\nfalse\n"));
-        assert!(output_3d.contains("SCENE3D\t16\t16\t16"));
-        assert!(output_3d.contains("BOX3D\t3\t6\t5\t2\t2\t2\t00ff00"));
-    }
 
     #[test]
     fn physics_imports_expose_the_native_box_engines() {
@@ -2711,52 +2407,6 @@ mod project_import_tests {
     }
 
     #[test]
-    fn heap_arrays_detect_double_free_and_use_after_free() {
-        let double_free = "fn main() { let mut values = alloc_array(1); free(values); free(values); }";
-        assert!(run_source(double_free).unwrap_err().contains("двойное освобождение"));
-        let use_after_free = "fn main() { let mut values = alloc_array(1); free(values); print(values[0]); }";
-        assert!(run_source(use_after_free).unwrap_err().contains("освобождённому массиву"));
-        let freeing_literal = "fn main() { free([1]); }";
-        assert!(run_source(freeing_literal).unwrap_err().contains("только массив, созданный через alloc_array"));
-        let negative_size = "fn main() { let values = alloc_array(-1); }";
-        assert!(run_source(negative_size).unwrap_err().contains("длина должна быть в диапазоне"));
-    }
-
-    #[test]
-    fn no_argument_functions_share_global_integer_arrays() {
-        let source = r#"
-            let mut snake_x = [20, 19, 18];
-            fn init_game() { snake_x[0] = 21; }
-            fn update() { snake_x[0] = snake_x[0] + 1; print(snake_x[0]); }
-            fn main() { init_game(); update(); print(snake_x[2]); }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "22\n18\n");
-    }
-
-    #[test]
-    fn integer_parameters_bind_arguments_and_restore_shadowed_values() {
-        let source = r#"
-            fn bump(amount: i64) { print(amount + 1); }
-            fn main() { let value = 7; bump(value); print(value); }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "8\n7\n");
-    }
-
-    #[test]
-    fn array_arguments_are_copied_into_typed_function_parameters() {
-        let source = r#"
-            fn show(values: [i64]) { print(values[0]); print(values[1]); }
-            fn main() {
-                let mut points = [10, 20];
-                show(points);
-                points[0] = 99;
-                print(points[0]);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "10\n20\n99\n");
-    }
-
-    #[test]
     fn function_parameters_reject_mismatched_array_and_scalar_types() {
         let wrong_array = "fn show(values: [i64]) { print(values[0]); } fn main() { show(1); }";
         assert!(compile(wrong_array).unwrap_err().contains("ожидался i64[]"));
@@ -2765,143 +2415,9 @@ mod project_import_tests {
     }
 
     #[test]
-    fn joystick_command_accepts_position_size_and_purpose() {
-        let output = run_source(r#"fn main() { Joystick(120, 240, 96, "move"); }"#).unwrap();
-        assert!(output.contains("\u{1e}JOYSTICK\t120\t240\t96\t6d6f7665\n"));
-        assert!(super::runtime::run_source_with_event(r#"fn main() { Joystick(120, 240, 12, "move"); }"#, None).unwrap_err().contains("Size — 24..512 dp"));
-    }
-
-    #[test]
-    fn mini_fps_example_compiles_with_camera_and_controls() {
-        assert_eq!(include_str!("../test/capsule_shooter.rn"), include_str!("../examples/capsule_shooter.rn"));
-        let output = run_source(include_str!("../examples/capsule_shooter.rn")).unwrap();
-        assert!(output.contains("\u{1e}SCENE3D\t16\t5\t16\n"));
-        assert!(output.contains("\u{1e}CAMERA3D\t3\t2\t3\t0\n"));
-        assert!(output.contains("\u{1e}JOYSTICK\t150\t700\t112\t6d6f7665\n"));
-        assert!(output.contains("\u{1e}BUTTON\t6a756d70\t4a554d50\n"));
-        assert!(output.contains("\u{1e}BUTTON\t66697265\t46495245\n"));
-        let turned = super::runtime::run_source_with_event(include_str!("../examples/capsule_shooter.rn"), Some("__ran_joy__:6c6f6f6b:100:0:1")).unwrap();
-        assert!(turned.contains("\u{1e}CAMERA3D\t3\t2\t3\t100\n"));
-    }
-
-    #[test]
-    fn scene3d_and_box3d_emit_validated_volume_commands() {
-        let source = "fn main() { scene3d(4, 4, 4); box3d(1, 2, 3, 1, 1, 1, 0xffcc00); }";
-        let output = run_source(source).unwrap();
-        assert!(output.contains("\u{1e}SCENE3D\t4\t4\t4\n"));
-        assert!(output.contains("\u{1e}BOX3D\t1\t2\t3\t1\t1\t1\tffcc00\n"));
-        let outside = "fn main() { scene3d(2, 2, 2); box3d(1, 1, 1, 2, 1, 1, 0xffffff); }";
-        assert!(run_source(outside).unwrap_err().contains("целиком находиться внутри"));
-        let no_scene = "fn main() { box3d(0, 0, 0, 1, 1, 1, 0xffffff); }";
-        assert!(run_source(no_scene).unwrap_err().contains("предварительного scene3d"));
-    }
-
-    #[test]
-    fn camera3d_emits_a_bounded_first_person_view() {
-        let output = run_source("fn main() { scene3d(8, 4, 8); camera3d(3, 2, 5, 90); }").unwrap();
-        assert!(output.contains("\x1eCAMERA3D\t3\t2\t5\t90\n"));
-        let outside = run_source("fn main() { scene3d(4, 4, 4); camera3d(5, 2, 2, 0); }").unwrap_err();
-        assert!(outside.contains("позиция должна находиться внутри сцены"));
-    }
-
-    #[test]
-    fn tick_is_a_hidden_host_event_and_snake_3d_emits_a_scene() {
-        let source = "fn main() { if (tick()) { print(1); } scene3d(3, 4, 5); box3d(0, 0, 0, 1, 1, 1, 0xff00ff); }";
-        let initial = run_source_with_event(source, None).unwrap();
-        assert!(!initial.contains("__ran_tick"));
-        assert!(initial.contains("\x1eSCENE3D\t3\t4\t5\n"));
-        let stepped = run_source_with_event(source, Some("__ran_tick")).unwrap();
-        assert!(stepped.contains("1\n"));
-    }
-
-    #[test]
-    fn pixel_rect_emits_a_bounded_native_draw_command() {
-        let source = "fn main() { pixel_rect(8, 12, 4, 6, 0xff22aa); }";
-        let output = run_source(source).unwrap();
-        assert!(output.contains("\u{1e}PIXEL_RECT\t8\t12\t4\t6\tff22aa\n"));
-        let one_pixel = run_source("fn main() { pixel(1, 2, 0); }").unwrap();
-        assert!(one_pixel.contains("\u{1e}PIXEL_RECT\t1\t2\t1\t1\t000000\n"));
-        let invalid = "fn main() { pixel_rect(0, 0, 2, 2, 0x1000000); }";
-        assert!(run_source(invalid).unwrap_err().contains("цвет pixel_rect"));
-        let oversized = "fn main() { pixel_rect(0, 0, 4096, 4096, 0); }";
-        assert!(run_source(oversized).unwrap_err().contains("пиксельный холст превышает"));
-        let wrong_type = "fn main() { pixel_rect(0, 0, 2, 2, true); }";
-        assert!(compile(wrong_type).unwrap_err().contains("целые координаты"));
-    }
-
-    #[test]
-    fn hexadecimal_literals_work_in_array_initializers_and_coordinate_arithmetic() {
-        let source = r#"
-            let mut points = [0x10, 0X20];
-            fn main() {
-                points[0] = points[0] + 0x10;
-                print(points[0]);
-                print(points[1] + 0x0a);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "32\n42\n");
-    }
-
-    #[test]
     fn new_year_intrinsics_require_the_library_import() {
         let source = "fn main() { tree_draw(); }";
         assert!(compile(source).unwrap_err().contains("требует import \"include/new_year.rh\""));
-    }
-
-    #[test]
-    fn new_year_demo_emits_native_tree_and_snow_protocol_commands() {
-        let source = load_project_source(Path::new("test/new_year_demo.rn")).unwrap();
-        let output = run_source(&source).unwrap();
-        assert!(output.contains("\u{1e}TREE_POS\t90\t100\n"));
-        assert!(output.contains("\u{1e}TREE_SIZE\t220\t360\n"));
-        assert!(output.contains("\u{1e}TREE_TIERS\t4\n"));
-        assert!(output.contains("\u{1e}TREE_STYLE\ttrue\ttrue\n"));
-        assert!(output.contains("\u{1e}TREE_LIGHTS\t24\tblink\n"));
-        assert!(output.contains("\u{1e}TREE_DRAW\n"));
-        assert!(output.contains("\u{1e}SNOW_CONFIG\t72\t90\n"));
-        assert!(output.contains("\u{1e}SNOW_DRAW\n"));
-    }
-
-    #[test]
-    fn array_access_checks_bounds_and_mutability() {
-        let out_of_bounds = "let mut values = [1, 2]; fn main() { print(values[2]); }";
-        assert!(run_source(out_of_bounds).unwrap_err().contains("вне массива values"));
-
-        let immutable = "let values = [1, 2]; fn main() { values[0] = 3; }";
-        assert!(compile(immutable).unwrap_err().contains("нельзя изменять неизменяемую переменную values"));
-    }
-
-    #[test]
-    fn return_exits_only_the_current_function_and_unwinds_local_scopes() {
-        let source = r#"
-            fn maybe(value: i64) {
-                if (value > 0) {
-                    let local = 99;
-                    print(local);
-                    return;
-                }
-                print(0);
-            }
-            fn main() {
-                let value = 7;
-                maybe(1);
-                print(value);
-                maybe(0);
-                print(42);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "99\n7\n0\n42\n");
-    }
-
-    #[test]
-    fn multiple_calls_to_branching_function_get_independent_labels() {
-        let source = r#"
-            fn show(value: i64) {
-                if (value > 0) { print(value); } else { print(0); }
-            }
-            fn main() { show(1); show(2); }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "1\n2\n");
     }
 
     #[test]
@@ -2918,83 +2434,6 @@ mod project_import_tests {
         fs::write(root.join("include/loop.rh"), "import \"api.rh\";\n").unwrap();
         assert!(load_project_source(&root.join("main.rn")).unwrap_err().contains("цикл импортов"));
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn recursive_functions_support_direct_and_mutual_recursion() {
-        let source = r#"
-            let mut visits = 0;
-            fn fib(n: i64) -> i64 {
-                visits = visits + 1;
-                if (n <= 1) { return n; }
-                let a = fib(n - 1);
-                let b = fib(n - 2);
-                return a + b;
-            }
-            fn fact(n: i64) -> i64 {
-                if (n <= 1) { return 1; }
-                return n * fact(n - 1);
-            }
-            fn is_even(n: i64) -> bool {
-                if (n == 0) { return true; }
-                return is_odd(n - 1);
-            }
-            fn is_odd(n: i64) -> bool {
-                if (n == 0) { return false; }
-                return is_even(n - 1);
-            }
-            fn main() {
-                print(fib(10));
-                print(visits);
-                print(fact(6));
-                print(is_even(8));
-                print(is_odd(8));
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "55\n177\n720\ntrue\nfalse\n");
-    }
-
-    #[test]
-    fn recursion_depth_limit_protects_interpreter_stack() {
-        let source = r#"
-            fn loop_forever(n: i64) -> i64 {
-                return loop_forever(n + 1);
-            }
-            fn main() {
-                print(loop_forever(0));
-            }
-        "#;
-        let error = run_source(source).unwrap_err();
-        assert!(error.contains("глубина рекурсии"), "{error}");
-    }
-
-    #[test]
-    fn nested_structs_support_chained_fields_copying_and_nested_arrays() {
-        let source = r#"
-            struct Vec2 { x: i64, y: i64 }
-            struct Rect { origin: Vec2, size: Vec2 }
-            struct Palette { slots: [i64] }
-            struct Scene { bounds: Rect, palette: Palette }
-            fn main() {
-                let mut scene = Scene {
-                    bounds: Rect {
-                        origin: Vec2 { x: 2, y: 3 },
-                        size: Vec2 { x: 10, y: 20 },
-                    },
-                    palette: Palette { slots: [4, 8, 15] },
-                };
-                scene.bounds.origin.x = scene.bounds.origin.x + 5;
-                let saved = scene.bounds.origin;
-                scene.bounds.origin = Vec2 { x: 100, y: 200 };
-                scene.palette.slots[1] = 42;
-                print(saved.x);
-                print(saved.y);
-                print(scene.bounds.origin.x);
-                print(scene.bounds.size.y);
-                print(scene.palette.slots[1]);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "7\n3\n100\n20\n42\n");
     }
 
     #[test]
@@ -3018,173 +2457,6 @@ mod project_import_tests {
             }
         "#;
         assert!(compile(mismatch).unwrap_err().contains("неверный тип"));
-    }
-
-    #[test]
-    fn unit_enums_work_in_variables_functions_structs_and_match() {
-        let source = r#"
-            enum Dir { North, South, East, West }
-            struct Walker { dir: Dir, steps: i64 }
-            fn opposite(d: Dir) -> Dir {
-                return match d {
-                    Dir::North => Dir::South,
-                    Dir::South => Dir::North,
-                    Dir::East => Dir::West,
-                    Dir::West => Dir::East,
-                };
-            }
-            fn axis_code(d: Dir) -> i64 {
-                return match d {
-                    Dir::North | Dir::South => 1,
-                    Dir::East | Dir::West => 2,
-                };
-            }
-            fn main() {
-                let mut w = Walker { dir: Dir::North, steps: 3 };
-                let opp = opposite(w.dir);
-                print(opp == Dir::South);
-                print(opp != Dir::North);
-                print(axis_code(opp));
-                w.dir = Dir::West;
-                match w.dir {
-                    Dir::North | Dir::South => { print("vertical"); }
-                    Dir::East => { print("east"); }
-                    Dir::West => { print("west"); }
-                }
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "true\ntrue\n1\nwest\n");
-    }
-
-    #[test]
-    fn payload_enums_support_tagged_data_destructuring_and_reassignment() {
-        let source = r#"
-            enum Shape {
-                Empty,
-                Circle(f64),
-                Rect(i64, i64),
-            }
-            struct Node { shape: Shape }
-            fn main() {
-                let mut s = Shape::Circle(2.5);
-                let label_a = match s {
-                    Shape::Empty => "empty",
-                    Shape::Circle(_) => "circle",
-                    Shape::Rect(_, _) => "rect",
-                };
-                print(label_a);
-                s = Shape::Rect(6, 7);
-                let area = match s {
-                    Shape::Empty => 0,
-                    Shape::Circle(_) => 1,
-                    Shape::Rect(w, h) => w * h,
-                };
-                print(area);
-                let node = Node { shape: Shape::Circle(4.0) };
-                match node.shape {
-                    Shape::Empty => { print(0.0); }
-                    Shape::Circle(r) => { print(r * 2.0); }
-                    Shape::Rect(w, h) => { print(w + h); }
-                }
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "circle\n42\n8\n");
-    }
-
-    #[test]
-    fn match_supports_scalar_patterns_negative_ints_and_checks_exhaustiveness() {
-        let source = r#"
-            fn classify(n: i64) -> str {
-                return match n {
-                    -1 => "neg",
-                    0 | 1 => "small",
-                    _ => "big",
-                };
-            }
-            fn main() {
-                print(classify(-1));
-                print(classify(1));
-                print(classify(9));
-                let ok = match "ran" {
-                    "ran" => true,
-                    _ => false,
-                };
-                print(ok);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "neg\nsmall\nbig\ntrue\n");
-
-        let non_exhaustive = r#"
-            enum Light { Red, Yellow, Green }
-            fn main() {
-                let l = Light::Red;
-                match l {
-                    Light::Red => { print(1); }
-                }
-            }
-        "#;
-        assert!(compile(non_exhaustive).unwrap_err().contains("не покрывает все варианты"));
-
-        let missing_wildcard = r#"
-            fn main() {
-                let x = match 5 {
-                    5 => 1,
-                };
-            }
-        "#;
-        assert!(compile(missing_wildcard).unwrap_err().contains("ветку по умолчанию _"));
-
-        let duplicate_variant = r#"
-            enum Bit { Zero, One }
-            fn main() {
-                let b = Bit::Zero;
-                match b {
-                    Bit::Zero => { print(0); }
-                    Bit::Zero => { print(1); }
-                    Bit::One => { print(2); }
-                }
-            }
-        "#;
-        assert!(compile(duplicate_variant).unwrap_err().contains("повторно"));
-    }
-
-    #[test]
-    fn defer_runs_lifo_across_blocks_loops_early_return_and_recursion() {
-        let source = r#"
-            fn read_and_cleanup(value: i64) -> i64 {
-                let mut buf = alloc_array(2);
-                defer free(buf);
-                buf[0] = value;
-                buf[1] = value + 10;
-                if (value > 0) {
-                    return buf[0] + buf[1];
-                }
-                return 0;
-            }
-            fn countdown(n: i64) {
-                if (n <= 0) { return; }
-                defer print(n);
-                countdown(n - 1);
-            }
-            fn main() {
-                {
-                    defer print(1);
-                    defer { print(2); }
-                    print(0);
-                }
-                let mut sum = 0;
-                for (let mut i = 0; i < 4; i = i + 1) {
-                    defer { sum = sum + 10; }
-                    if (i == 1) { continue; }
-                    if (i == 3) { break; }
-                    sum = sum + i;
-                }
-                print(sum);
-                print(read_and_cleanup(5));
-                countdown(3);
-            }
-        "#;
-        assert_eq!(run_source(source).unwrap(), "0\n2\n1\n42\n20\n1\n2\n3\n");
     }
 
     #[test]
@@ -3213,59 +2485,5 @@ mod project_import_tests {
 
         let lex_error = compile("fn main() {\n    let a = @;\n}\n").unwrap_err();
         assert!(lex_error.contains("строка 2, столбец 13"), "ожидалась точная позиция в лексере: {lex_error}");
-    }
-
-    #[test]
-    fn leak_checker_flags_unfreed_alloc_array_and_accepts_defer_free() {
-        let leaky = r#"
-            fn main() {
-                let mut buf = alloc_array(4);
-                buf[0] = 7;
-                print(buf[0]);
-            }
-        "#;
-        let error = run_source_checked(leaky).unwrap_err();
-        assert!(error.contains("утечка памяти") && error.contains("1 массив"), "неожиданная ошибка: {error}");
-
-        let clean = r#"
-            fn main() {
-                let mut buf = alloc_array(4);
-                defer free(buf);
-                buf[0] = 7;
-                print(buf[0]);
-            }
-        "#;
-        assert_eq!(run_source_checked(clean).unwrap(), "7\n");
-    }
-
-    #[test]
-    fn reef_runner_showcase_game_runs_full_gameplay_loop() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/reef_runner.rn");
-        let source = load_project_source(&path).unwrap();
-        let ir = compile(&source).unwrap();
-        assert!(ir.starts_with("RAN_IR_V1\n"));
-
-        let menu_frame = run_source_with_event(&source, None).unwrap();
-        assert!(menu_frame.contains("\x1ePIXEL_RECT\t"), "в меню должна быть 2D пиксельная графика");
-        assert!(menu_frame.contains("\x1eBUTTON\t706c6179\t"), "в меню должна быть кнопка play");
-
-        let play_frame = run_source_with_event(&source, Some("play")).unwrap();
-        assert!(play_frame.contains("\x1eMUSIC\t"), "при старте игры должна запускаться фоновая музыка");
-        assert!(play_frame.contains("\x1eSOUND\t"), "при старте игры должен воспроизводиться звук");
-
-        let active_frame = run_source_with_event(&source, Some("__ran_tick")).unwrap();
-        assert!(active_frame.contains("\x1eJOYSTICK\t"), "во время игры должен отображаться джойстик");
-        assert!(active_frame.contains("\x1eBUTTON\t64617368\t"), "во время игры должна быть кнопка dash");
-
-        let dash_frame = run_source_with_event(&source, Some("dash")).unwrap();
-        assert!(dash_frame.contains("\x1eSOUND\t"), "рывок dash должен проигрывать звуковой эффект");
-
-        let muted_frame = run_source_with_event(&source, Some("mute")).unwrap();
-        assert!(muted_frame.contains("\x1eSTOP_MUSIC"), "кнопка mute должна останавливать музыку");
-
-        for _ in 0..8 {
-            let frame = run_source_with_event(&source, Some("__ran_tick")).unwrap();
-            assert!(frame.contains("\x1ePIXEL_RECT\t"));
-        }
     }
 }

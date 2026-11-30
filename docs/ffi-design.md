@@ -1,6 +1,6 @@
 # Ran FFI design and implementation contract
 
-This document tracks the foreign-function interface. The reverse embedding direction has a stable surface in [`include/ran.h`](../include/ran.h): C hosts can run Ran source or discover the root menu, and must free returned UTF-8 strings with `ran_free_string`. A deliberately narrow Ran → C FFI is implemented in the interpreter and CLI C backend; the interpreter and C fallback can dynamically load a named library. It is not yet a general ABI or plugin system. Cross-platform compiler validation runs in CI.
+Ran can call a narrow subset of the C ABI from compiled programs. C11 builds can dynamically load a named native library. The former C API for executing Ran source in a host was removed with the VM.
 
 ## Goals
 
@@ -62,17 +62,14 @@ Variadic functions, C++ name mangling/classes/exceptions, callbacks, async callb
 - Raw pointers cannot be dereferenced in safe Ran code. `unsafe` is required for raw FFI calls unless wrapped by a checked safe API.
 - Strings are not implicitly interchangeable with C strings. `CString`/`CStr`-style conversion must state encoding, termination, nullability, and who frees memory.
 - A foreign function's declared signature must match the linked symbol. A mismatch is undefined behavior; the compiler can validate syntax/types, while integration tests validate known bindings.
-- Android continues to use the interpreter call path; CLI `rn build` and `rn emit-c` now support the same narrow declaration subset. Platform-specific library names, packaging, and loader behavior must move into manifest/build configuration.
-- Current `unsafe` FFI can call exported symbols in the process/system runtime. Run only trusted `.rn` source while this capability is enabled; a future sandboxed interpreter must disable it unless a registered host capability grants a specific call.
 
 ## Acceptance tests
 
 Current acceptance tests in `examples/backend_conformance.rn`, `examples/ffi_linked.rn`, and CI:
 
-- Run the same `let mut`/`if`/`while`/boolean/FFI sample through the interpreter, Linux Singularity build, and C emitter; compare output.
+- Run the same `let mut`/`if`/`while`/boolean/FFI sample through Linux Singularity and C11 builds; compare output.
 - Compile a tiny static C library and call it from both native `rn build` and `rn emit-c` builds using explicit link search/library options.
 - Reject FFI calls outside `unsafe`, wrong argument counts/types, unsupported declarations, and missing symbols with clear errors.
-- Exercise the interpreter FFI through the exported Rust C ABI used by Android/JNI.
 
 Before general FFI is considered complete:
 

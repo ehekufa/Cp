@@ -1,10 +1,10 @@
 # Ran 1.0 memory model
 
-Ran 1.0 uses a small hybrid model for the interpreter's `[i64]` arrays. It intentionally does not promise a general-purpose ownership system for arbitrary objects yet.
+Ran 1.0 uses a small hybrid model for native `[i64]` arrays. It intentionally does not promise a general-purpose ownership system for arbitrary objects yet.
 
 ## Automatic arrays: deterministic reference counting
 
-Array literals (`[1, 2, 3]`) are automatic values. The IR interpreter stores their backing storage in `Arc<Mutex<ArrayStorage>>`; copying an array value into a variable or typed function parameter clones a reference, rather than copying the elements. The backing vector is dropped by Rust when its last runtime reference leaves the interpreter's maps/scopes. There is no tracing collector and no stop-the-world GC pause. Today arrays contain only `i64`, so array-to-array reference cycles cannot be constructed through the language.
+Array literals (`[1, 2, 3]`) are automatic values. The C runtime retains their backing storage when another binding shares the handle; copying a handle does not copy its elements. The backing vector is dropped by Rust when its last runtime reference leaves the interpreter's maps/scopes. There is no tracing collector and no stop-the-world GC pause. Today arrays contain only `i64`, so array-to-array reference cycles cannot be constructed through the language.
 
 ```rn
 fn increment(values: [i64]) {
@@ -17,7 +17,7 @@ fn main() {
 }
 ```
 
-This describes the interpreter/runtime ownership behavior, not a claim that every native backend already has identical RC lowering. Backend parity must be tested whenever the array subset expands.
+This describes the C runtime ownership behavior, not a claim that every native backend already has identical RC lowering. Backend parity must be tested whenever the array subset expands.
 
 ## Explicit/manual arrays
 

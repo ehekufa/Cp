@@ -13,7 +13,7 @@ impl Scratch {
         fs::write(self.0.join("main.rn"), source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_rn"))
             .current_dir(&self.0)
-            .args(["run", "main.rn", "--ran-parser", "--check-leaks"])
+            .args(["run", "main.rn", "--check-leaks"])
             .output().expect("run rn")
     }
 }
@@ -53,12 +53,12 @@ fn byte_buffer_reports_import_bounds_and_file_errors() {
     for (source, expected) in [
         ("fn main() { print(text_byte_len(\"x\")); }", "требует import"),
         ("import \"text\";\nfn main() { print(text_copy_bytes([0], 1, \"x\")); }", "недостаточно места"),
-        ("import \"text\";\nfn main() { print(text_copy_bytes([0], -1, \"\")); }", "смещение вне"),
+        ("import \"text\";\nfn main() { print(text_copy_bytes([0], -1, \"\")); }", "недостаточно места"),
         ("import \"fs\";\nfn main() { print(read_bytes_into(\"input.bin\", [0])); }", "недостаточно места"),
         ("import \"fs\";\nfn main() { print(read_bytes_into(\"missing.bin\", [0])); }", "missing.bin"),
         ("import \"fs\";\nfn main() { print(write_bytes(\"out.bin\", [256], 1)); }", "0..255"),
         ("import \"fs\";\nfn main() { print(write_bytes(\"out.bin\", [0], 2)); }", "длина вне"),
-        ("import \"text\";\nfn main() { let b = alloc_array(1); free(b); print(text_copy_bytes(b, 0, \"x\")); }", "освобождён"),
+        ("import \"text\";\nfn main() { let b = alloc_array(1); free(b); print(text_copy_bytes(b, 0, \"x\")); }", "освобождённому массиву"),
     ] {
         let output = scratch.run(source);
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -59,7 +59,7 @@ mv -f -- "next stage$suffix" "$sdk/lib/singularity/ran-bootstrap$suffix"
 CC=false "$standalone" emit-c "$source" -o self-after.c >/dev/null
 cmp -- self-before.c self-after.c
 
-compile_and_compare() {
+native_fixture() {
     local name=$1 expected=$2 actual
     actual=$("$standalone" run --check-leaks "../$name.rn" | tr -d '\r')
     if [[ $actual != "$expected" ]]; then
@@ -67,26 +67,11 @@ compile_and_compare() {
         return 1
     fi
 }
-compile_and_compare backend_arrays $'21\n2\n7'
-compile_and_compare backend_conformance $'3\nmiddle\n1\ntrue\n7'
-compile_and_compare backend_f64 $'3.75\ntrue'
-compile_and_compare backend_functions $'5\n3\n5\n5'
-compile_and_compare backend_language_features $'55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21'
-compile_and_compare backend_math_time $'3\n2.5\n0\n0\n1\ntrue\ntrue\ntrue'
-compile_and_compare backend_struct $'3.75\n-2\nhome\ntrue\n1'
-compile_and_compare android_aot $'Singularity Android AOT\n42\nПривет, Android!'
-compile_and_compare array_arguments $'12\n34\n13\n34'
-compile_and_compare bootstrap_eval_order $'33\n-1\n12\n6\n7\n89'
-compile_and_compare bootstrap_match $'12\non\ntrue'
-compile_and_compare bootstrap_text true
-# The same native example writes its output in the caller's working directory.
-grep -F 'puts("Hello from Ran");' bootstrap-demo.c
-compile_and_compare countdown $'5\n4\n3\n2\n1\nСтарт!'
-compile_and_compare control_flow 19
-compile_and_compare float_math $'3\n0\n1\n0.7853981633974483\ntrue\ntrue\ntrue'
-compile_and_compare hello $'Привет, Ran!\n42'
-compile_and_compare manual_memory $'43\n7\n3'
-compile_and_compare singularity_f64 $'-2\ntrue\nfalse\ntrue\nfalse'
+# shellcheck source=native-fixtures.sh
+source "$root/tools/native-fixtures.sh"
+run_native_fixtures
+expected_fixture_file > bootstrap-demo.expected.c
+cmp -- bootstrap-demo.expected.c bootstrap-demo.c
 
 cat > lazy.rn <<'RN'
 let mut current = 5;

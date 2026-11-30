@@ -10,33 +10,16 @@ permissions:
   contents: read
 
 jobs:
-  raylib-host:
-    name: Raylib 3D desktop host · Linux
+  native-libraries:
+    name: Desktop native cgui and physics libraries
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-      - name: Install Raylib desktop build dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libxxf86vm-dev libasound2-dev
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Build Ran runtime shared library
-        run: cargo build --release --lib
-      - name: Build Raylib host
-        shell: bash
+      - name: Build native libraries
         run: |
-          log="$RUNNER_TEMP/raylib-host-build.log"
-          if ! cmake -S desktop -B build/raylib -DCMAKE_BUILD_TYPE=Release -DRAN_LIBRARY="$GITHUB_WORKSPACE/target/release/libran.so" >"$log" 2>&1; then
-            cat "$log"
-            echo "::error title=Raylib configure diagnostics (base64)::$(base64 -w0 "$log")"
-            exit 1
-          fi
-          if ! cmake --build build/raylib --parallel >>"$log" 2>&1; then
-            cat "$log"
-            echo "::error title=Raylib build diagnostics (base64)::$(base64 -w0 "$log")"
-            exit 1
-          fi
-          cat "$log"
+          cmake -S desktop -B build/native-libraries -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native-libraries --parallel
 
   desktop:
     name: Desktop · ${{ matrix.label }}
@@ -102,72 +85,17 @@ jobs:
           cmake --build build/test --parallel
           ctest --test-dir build/test --output-on-failure
 
-      - name: Smoke-test CLI version and interpreter control flow
+      - name: Smoke-test native CLI and console template
         shell: bash
         run: |
-          version_log="$(cargo run ${{ matrix.target_args }} -- --version 2>&1)"
-          printf '%s\n' "$version_log"
-          grep -Fq 'Ran 1.0.0' <<< "$version_log"
-          if ! loop_log="$(cargo run ${{ matrix.target_args }} -- run examples/countdown.rn 2>&1)"; then
-            printf '%s\n' "$loop_log"
-            detail="$(printf '%s' "$loop_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Countdown interpreter diagnostics (base64)::$detail"
-            exit 1
-          fi
-          printf '%s\n' "$loop_log"
-          grep -q 'Старт!' <<< "$loop_log"
-          if ! new_year_log="$(cargo run ${{ matrix.target_args }} -- run test/new_year_demo.rn 2>&1)"; then
-            printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
-            detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
-            echo "::error title=New-year interpreter error (base64)::$detail"
-            exit 1
-          fi
-          printf '%s\n' "$new_year_log"
-          for token in TREE_POS TREE_DRAW SNOW_CONFIG SNOW_DRAW; do
-            if ! grep -q "$token" <<< "$new_year_log"; then
-              printf '%s' "$new_year_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/new-year-smoke.log.b64"
-              detail="$(cat "$RUNNER_TEMP/new-year-smoke.log.b64")"
-              echo "::error title=New-year protocol missing $token (base64)::$detail"
-              exit 1
-            fi
-          done
-          ffi_log="$(cargo run ${{ matrix.target_args }} -- run examples/ffi_strlen.rn 2>&1)"
-          printf '%s\n' "$ffi_log"
-          grep -q '^7$' <<< "$ffi_log"
-          snake3d_log="$(cargo run ${{ matrix.target_args }} -- run examples/snake_3d.rn 2>&1)"
-          printf '%s\n' "$snake3d_log"
-          grep -q '\[3D-СЦЕНА\] объём 8×6×8' <<< "$snake3d_log"
-          grep -q '\[3D-КУБ\]' <<< "$snake3d_log"
-
-      - name: Smoke-test f64 math and time
-        shell: bash
-        run: |
-          output="$(cargo run ${{ matrix.target_args }} -- run examples/float_math.rn)"
-          printf '%s\n' "$output"
-          FLOAT_OUTPUT="$output" python3 - <<'PY'
-          import math, os
-          lines = os.environ['FLOAT_OUTPUT'].splitlines()
-          assert lines[:3] == ['3', '0', '1'], lines
-          assert abs(float(lines[3]) - math.pi / 4) < 1e-12, lines
-          assert lines[4:] == ['true', 'true', 'true'], lines
-          PY
-
-      - name: Smoke-test for, break, and continue
-        shell: bash
-        run: |
-          output="$(cargo run ${{ matrix.target_args }} -- run examples/control_flow.rn)"
-          printf '%s\n' "$output"
-          test "$output" = "19"
-
-      - name: Smoke-test JSON and filesystem standard modules
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP"
-          output="$(cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" ${{ matrix.target_args }} -- run "$GITHUB_WORKSPACE/examples/json_fs.rn")"
-          printf '%s\n' "$output"
-          expected="$(printf 'Ada\n42\ntrue\ntrue')"
-          test "$output" = "$expected"
-          test -f "$RUNNER_TEMP/player-save.json"
+          set -euo pipefail
+          cargo run ${{ matrix.target_args }} -- --version | grep -F 'Ran 1.0.0'
+          output="$(cargo run ${{ matrix.target_args }} -- run --check-leaks . | tr -d '\r')"
+          test "$output" = $'Привет, Ran!\n42'
+          dir="$RUNNER_TEMP/ran-native-demo"
+          cargo run ${{ matrix.target_args }} -- new "$dir"
+          output="$(cargo run ${{ matrix.target_args }} -- run --check-leaks "$dir" | tr -d '\r')"
+          test "$output" = $'ran-native-demo ready\n4\n160\nhigh'
 
       - name: Verify Ran self-hosting and the standalone desktop SDK
         if: matrix.os != 'windows-latest'
@@ -233,258 +161,6 @@ jobs:
           fi
           printf '%s\n' "$standalone_log"
 
-      - name: Compare byte-buffer C emission from the interpreter and C11
-        shell: bash
-        run: |
-          scratch="$(mktemp -d "$RUNNER_TEMP/ran-bootstrap.XXXXXX")"
-          trap 'rm -rf "$scratch"' EXIT
-          source="$GITHUB_WORKSPACE/examples/bootstrap_text.rn"
-          mkdir "$scratch/interpreted" "$scratch/compiled"
-          manifest="$GITHUB_WORKSPACE/Cargo.toml"
-          binary="$scratch/emit_text${{ matrix.suffix }}"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            # rn.exe receives these as arguments, not via a shell that translates paths.
-            binary_arg="$(cygpath -m "$binary")"
-          else
-            binary_arg="$binary"
-          fi
-          if ! build_log="$(cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser --backend c -o "$binary_arg" 2>&1)"; then
-            printf '%s\n' "$build_log"
-            detail="$(printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
-            echo "::error title=Byte-buffer C11 build failed (log tail base64)::$detail"
-            exit 1
-          fi
-          printf '%s\n' "$build_log"
-          interpreted="$(cd "$scratch/interpreted" && cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- run "$source" --ran-parser --check-leaks | tr -d '\r')"
-          compiled="$(cd "$scratch/compiled" && RAN_CHECK_LEAKS=1 "$binary" | tr -d '\r')"
-          printf 'Interpreter: %s\nC11: %s\n' "$interpreted" "$compiled"
-          test "$interpreted" = true
-          test "$compiled" = true
-          cmp "$scratch/interpreted/bootstrap-demo.c" "$scratch/compiled/bootstrap-demo.c"
-
-      - name: Smoke-test interpreter and native backend parity
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_conformance.rn"
-          expected="$(printf '3\nmiddle\n1\ntrue\n7')"
-          if ! interpreter="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>"$RUNNER_TEMP/parity-interpreter.stderr")"; then
-            cat "$RUNNER_TEMP/parity-interpreter.stderr" >&2
-            printf '%s\n' "$interpreter" "$(<"$RUNNER_TEMP/parity-interpreter.stderr")" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
-            echo "::error title=Interpreter parity execution failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
-            exit 1
-          fi
-          printf '%s\n' "$interpreter"
-          if [ "$interpreter" != "$expected" ]; then
-            actual_b64="$(printf '%s' "$interpreter" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Interpreter output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
-            exit 1
-          fi
-          binary="$RUNNER_TEMP/rnh26ny-backend-parity${{ matrix.suffix }}"
-          if ! build_log="$(cargo run ${{ matrix.target_args }} -- build "$source" -o "$binary" 2>&1)"; then
-            printf '%s\n' "$build_log"
-            printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/parity-error.b64"
-            echo "::error title=Native backend build failed (base64)::$(cat "$RUNNER_TEMP/parity-error.b64")"
-            exit 1
-          fi
-          printf '%s\n' "$build_log"
-          if ! actual="$("$binary" 2>&1 | tr -d '\r')"; then
-            echo "::error title=Native backend executable failed::${actual}"
-            exit 1
-          fi
-          printf '%s\n' "$actual"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error title=Native backend output mismatch::expected=[$expected] actual=[$actual]"
-            exit 1
-          fi
-
-      - name: Smoke-test generated C backend parity
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_conformance.rn"
-          expected="$(printf '3\nmiddle\n1\ntrue\n7')"
-          generated_c="$RUNNER_TEMP/rnh26ny-backend-parity.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-backend-c${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -o "$c_binary"
-          fi
-          c_actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$c_actual"
-          test "$c_actual" = "$expected"
-
-      - name: Smoke-test f64 parity in the generated C backend
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_f64.rn"
-          expected="$(printf '3.75\ntrue')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
-          test "$interpreted" = "$expected"
-          generated_c="$RUNNER_TEMP/rnh26ny-f64-backend.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-f64-backend${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -o "$c_binary"
-          fi
-          actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
-
-      - name: Smoke-test struct-field parity in the generated C backend
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_struct.rn"
-          expected="$(printf '3.75\n-2\nhome\ntrue\n1')"
-          if ! interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source" 2>"$RUNNER_TEMP/struct-interpreter.stderr")"; then
-            cat "$RUNNER_TEMP/struct-interpreter.stderr" >&2
-            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/struct-interpreter.stderr")"
-            echo "::error title=Struct interpreter failed (base64)::$detail"
-            exit 1
-          fi
-          printf 'interpreter output: [%s]\n' "$interpreted"
-          if [ "$interpreted" != "$expected" ]; then
-            actual_b64="$(printf '%s' "$interpreted" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Struct interpreter output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
-            exit 1
-          fi
-          generated_c="$RUNNER_TEMP/rnh26ny-struct-backend.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-struct-backend${{ matrix.suffix }}"
-          if ! emit_log="$(cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c" 2>&1)"; then
-            printf '%s\n' "$emit_log"
-            detail="$(printf '%s' "$emit_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Struct C emission failed (base64)::$detail"
-            exit 1
-          fi
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            compile_log="$(gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary" 2>&1)" || compile_status=$?
-          else
-            compile_log="$(cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -o "$c_binary" 2>&1)" || compile_status=$?
-          fi
-          if [ "${compile_status:-0}" -ne 0 ]; then
-            printf '%s\n' "$compile_log"
-            detail="$(printf '%s' "$compile_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Struct C compile failed (base64)::$detail"
-            exit 1
-          fi
-          actual="$("$c_binary" | tr -d '\r')"
-          printf 'C output: [%s]\n' "$actual"
-          if [ "$actual" != "$expected" ]; then
-            actual_b64="$(printf '%s' "$actual" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            expected_b64="$(printf '%s' "$expected" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-            echo "::error title=Struct C output mismatch (base64)::expected=$expected_b64 actual=$actual_b64"
-            exit 1
-          fi
-
-      - name: Smoke-test [i64] array parity in the generated C backend
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_arrays.rn"
-          expected="$(printf '21\n2\n7')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
-          test "$interpreted" = "$expected"
-          generated_c="$RUNNER_TEMP/rnh26ny-array-backend.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-array-backend${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -o "$c_binary"
-          fi
-          actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
-
-      - name: Smoke-test math and time calls in generated C
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_math_time.rn"
-          expected="$(printf '3\n2.5\n0\n0\n1\ntrue\ntrue\ntrue')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
-          test "$interpreted" = "$expected"
-          generated_c="$RUNNER_TEMP/rnh26ny-math-time-backend.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-math-time-backend${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -ldl -lm -o "$c_binary"
-          fi
-          actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
-
-      - name: Smoke-test functions in generated C
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_functions.rn"
-          expected="$(printf '5\n3\n5\n5')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
-          test "$interpreted" = "$expected"
-          generated_c="$RUNNER_TEMP/rnh26ny-functions-backend.c"
-          c_binary="$RUNNER_TEMP/rnh26ny-functions-backend${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -ldl -lm -o "$c_binary"
-          fi
-          actual="$("$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
-
-      - name: Smoke-test recursion, nested structs, enum/match, and defer parity
-        shell: bash
-        run: |
-          source="$GITHUB_WORKSPACE/examples/backend_language_features.rn"
-          expected="$(printf '55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run --check-leaks "$source")"
-          test "$interpreted" = "$expected"
-          generated_c="$RUNNER_TEMP/ran-language-features.c"
-          c_binary="$RUNNER_TEMP/ran-language-features${{ matrix.suffix }}"
-          cargo run ${{ matrix.target_args }} -- emit-c "$source" -o "$generated_c"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            gcc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -o "$c_binary"
-          else
-            cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -ldl -lm -o "$c_binary"
-          fi
-          actual="$(RAN_CHECK_LEAKS=1 "$c_binary" | tr -d '\r')"
-          printf '%s\n' "$actual"
-          test "$actual" = "$expected"
-
-      - name: Smoke-test rn new templates and Reef Runner showcase game
-        shell: bash
-        run: |
-          run_checked() {
-            local label="$1"
-            shift
-            local out
-            if ! out="$("$@" 2>&1)"; then
-              printf '%s\n' "$out"
-              local b64
-              b64="$(printf '%s' "$out" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-              echo "::error title=${label} (base64)::${b64}"
-              exit 1
-            fi
-            printf '%s\n' "$out"
-          }
-          for tpl in game 3d cli; do
-            dir="$RUNNER_TEMP/ran-smoke-$tpl"
-            rm -rf "$dir"
-            run_checked "rn new $tpl" cargo run ${{ matrix.target_args }} -- new "$dir" --template "$tpl"
-            run_checked "rn check $tpl" cargo run ${{ matrix.target_args }} -- check "$dir"
-            run_checked "rn run $tpl" cargo run ${{ matrix.target_args }} -- run --check-leaks "$dir"
-            rm -rf "$dir"
-          done
-          run_checked "rn check reef_runner" cargo run ${{ matrix.target_args }} -- check examples/reef_runner.rn
-          reef_out="$(run_checked "rn run reef_runner" cargo run ${{ matrix.target_args }} -- run --check-leaks examples/reef_runner.rn)"
-          grep -q 'REEF RUNNER' <<< "$reef_out"
-          grep -q '\[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК\]' <<< "$reef_out"
-
       - name: Build C ABI test library
         shell: bash
         run: |
@@ -536,8 +212,8 @@ jobs:
           binary="$RUNNER_TEMP/singularity-f64"
           cargo run ${{ matrix.target_args }} -- build examples/singularity_f64.rn --backend native -o "$binary"
           native="$("$binary")"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run examples/singularity_f64.rn)"
-          test "$native" = "$interpreted"
+          c11_output="$(cargo run ${{ matrix.target_args }} -- run examples/singularity_f64.rn | tr -d '\r')"
+          test "$native" = "$c11_output"
           test "$native" = "$(printf '%s\n' -2 true false true false)"
           if cargo run ${{ matrix.target_args }} -- build examples/concurrency.rn --backend native -o "$RUNNER_TEMP/must-not-exist"; then
             echo 'strict native mode unexpectedly accepted spawn' >&2
@@ -568,21 +244,7 @@ jobs:
           printf '%s\n' "$fallback_log"
           grep -q 'C backend' <<< "$fallback_log"
           "$RUNNER_TEMP/rnh26ny-concurrency${{ matrix.suffix }}"
-          test_log="$(cargo run ${{ matrix.target_args }} -- build test/RnH26NY.rn -o "$RUNNER_TEMP/rnh26ny-test${{ matrix.suffix }}" 2>&1)"
-          printf '%s\n' "$test_log"
-          "$RUNNER_TEMP/rnh26ny-test${{ matrix.suffix }}"
-          run_log="$(cargo run ${{ matrix.target_args }} -- run test/ 2>&1)"
-          printf '%s\n' "$run_log"
-          grep -q 'capsule_shooter.rn' <<< "$run_log"
-          default_log="$(printf '\n' | cargo run ${{ matrix.target_args }} -- run 2>&1)"
-          printf '%s\n' "$default_log"
-          grep -q 'RAN MINI FPS' <<< "$default_log"
-          fps_log="$(cargo run ${{ matrix.target_args }} -- run examples/capsule_shooter.rn 2>&1)"
-          printf '%s\n' "$fps_log"
-          grep -q 'объём 16×5×16' <<< "$fps_log"
-          grep -q 'CAMERA3D' <<< "$fps_log"
-
-      - name: Test Ran frontend and public C ABI header
+      - name: Test the compiler and native CLI
         shell: bash
         run: |
           if ! cargo test ${{ matrix.target_args }} > "$RUNNER_TEMP/cargo-test.log" 2>&1; then
@@ -594,7 +256,6 @@ jobs:
             exit 1
           fi
           cat "$RUNNER_TEMP/cargo-test.log"
-          ${CC:-cc} -std=c11 -I include -fsyntax-only tests/ran_abi_header.c
 
 
       - name: Build compiler release binary
@@ -622,102 +283,6 @@ jobs:
         with:
           name: singularity-standalone-${{ matrix.os }}
           path: ${{ runner.temp }}/singularity-sdk.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
-  android:
-    name: Android signed release APK + cgui JNI
-    runs-on: ubuntu-latest
-    env:
-      ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-      - name: Install Android SDK, NDK, and CMake
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
-      - name: Set up Rust Android targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          target: aarch64-linux-android,x86_64-linux-android
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Build RnH26NY APK with cgui
-        shell: bash
-        run: |
-          set +e
-          cargo run --quiet -- build main.rn --android -o "$RUNNER_TEMP/rnh26ny-debug.apk" > "$RUNNER_TEMP/android-build.log" 2>&1
-          result=$?
-          if [ "$result" -ne 0 ]; then
-            tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
-            tail -n 70 "$RUNNER_TEMP/android-build.log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-tail.b64"
-            android_detail="$(cat "$RUNNER_TEMP/android-build-tail.b64")"
-            echo "::error title=Android build tail (base64)::$android_detail"
-            details="$(tail -n 35 "$RUNNER_TEMP/android-build.log")"
-            details="${details//'%'/'%25'}"
-            details="${details//$'\\r'/'%0D'}"
-            details="${details//$'\\n'/'%0A'}"
-            echo "::error title=Android build diagnostics::${details}"
-            grep -iE '(\.java:[0-9]+: error:|error:|error\[|^e: |^FAILURE:|Caused by:|compilation failed)' "$RUNNER_TEMP/android-build.log" | tail -n 20 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())' > "$RUNNER_TEMP/android-build-errors.b64"
-            echo "::error title=Android compiler diagnostics (base64)::$(cat "$RUNNER_TEMP/android-build-errors.b64")"
-            exit "$result"
-          fi
-          cat "$RUNNER_TEMP/android-build.log"
-          set -e
-      - name: Verify Singularity published the debug APK
-        shell: bash
-        run: cmp "$RUNNER_TEMP/rnh26ny-debug.apk" app/build/outputs/apk/debug/app-debug.apk
-      - name: Verify Android JNI dependency names
-        shell: bash
-        run: |
-          set -euo pipefail
-          jni_library="$(find app/build/intermediates -path '*merged_native_libs*' -name libcgui_jni.so -print -quit)"
-          if [ -z "$jni_library" ]; then
-            echo "libcgui_jni.so was not found in merged APK libraries" >&2
-            exit 1
-          fi
-          readelf -d "$jni_library" | tee "$RUNNER_TEMP/android-jni-dependencies.txt"
-          if grep -F "Shared library: [$GITHUB_WORKSPACE/" "$RUNNER_TEMP/android-jni-dependencies.txt"; then
-            echo "JNI library contains an absolute build path in DT_NEEDED" >&2
-            exit 1
-          fi
-          grep -Fq 'Shared library: [libran.so]' "$RUNNER_TEMP/android-jni-dependencies.txt"
-      - name: Build persistently signed release APK
-        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
-        shell: bash
-        run: |
-          gradle --no-daemon --stacktrace :app:assembleRelease > "$RUNNER_TEMP/android-release-build.log" 2>&1 || {
-            tail -n 60 "$RUNNER_TEMP/android-release-build.log" >&2
-            exit 1
-          }
-          cat "$RUNNER_TEMP/android-release-build.log"
-      - name: Explain unsigned release fallback
-        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 == '' || env.ANDROID_KEYSTORE_PASSWORD == '' || env.ANDROID_KEY_ALIAS == '' || env.ANDROID_KEY_PASSWORD == '' }}
-        run: echo "::warning::Persistent release signing secrets are not configured; only the debug-signed APK will be uploaded. Add ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to repository Actions secrets."
-      - name: Upload debug APK (fallback)
-        uses: actions/upload-artifact@v6
-        with:
-          name: rnh26ny-android-apk-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload persistently signed release APK
-        if: ${{ env.ANDROID_SIGNING_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: rnh26ny-android-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
 

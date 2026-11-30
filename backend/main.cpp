@@ -458,7 +458,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         ++line_number;
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
-        if (fields[0] == "GAME" && fields.size() == 3) continue;
+        if (fields[0] == "GAME") throw std::runtime_error("game: legacy VM host removed; graphical programs need a native host");
         if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn не поддерживается нативным генератором");
@@ -585,7 +585,8 @@ static CProgramIR parse_c_program(const std::vector<std::string>& source_lines) 
     for (const auto& line : source_lines) {
         const auto fields = split(line, '\t');
         if (fields.empty()) continue;
-        if (fields[0] == "FFI_DECL" || fields[0] == "GAME") continue;
+        if (fields[0] == "GAME") throw std::runtime_error("game: legacy VM host removed; graphical programs need a native host");
+        if (fields[0] == "FFI_DECL") continue;
         if (fields[0] == "FUNC_BEGIN") {
             if (active_function || in_main || fields.size() != 3 || !identifier(fields[1]))
                 throw std::runtime_error("повреждённый FUNC_BEGIN в IR");
@@ -700,7 +701,7 @@ static void emit_c_statements(
         ++line_number;
         const auto fields = split(current, '\t');
         if (fields.empty()) continue;
-        if (fields[0] == "GAME" && fields.size() == 3) continue;
+        if (fields[0] == "GAME") throw std::runtime_error("game: legacy VM host removed; graphical programs need a native host");
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
         if (fields[0] == "TASK_BEGIN" && fields.size() == 2) {
             if (!is_main) throw std::runtime_error("spawn допускается только в main");

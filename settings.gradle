@@ -10,7 +10,6 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "RnH26NY"
-include(":app")
 if (providers.gradleProperty('ranAotLibs').isPresent()) {
     include(':android-aot')
 }

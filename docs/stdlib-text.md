@@ -1,6 +1,6 @@
 # Text and byte buffers for compiler bootstrapping
 
-These operations are available in the interpreter and in compiled programs through the C11 runtime. `rn build` selects its C fallback when Singularity does not support an operation. They do not require `unsafe` or consume the C FFI surface.
+These operations are available in compiled programs through the C11 runtime. `rn build` selects its C fallback when Singularity does not support an operation. They do not require `unsafe` or consume the C FFI surface.
 
 | Import | Function | Contract |
 | --- | --- | --- |
@@ -13,9 +13,9 @@ The buffer is ordinary `[i64]` storage; each slot stores a byte in `0..255`. Cap
 
 To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode UTF-8 separately when a Unicode scalar or source column is needed. To emit code, keep `used` beside the buffer and append each fragment with `used = text_copy_bytes(buffer, used, fragment);`. `write_bytes` can save that prefix directly, without first constructing another string. This is a fixed-capacity builder, not yet a dynamically growing `StringBuilder`.
 
-[`examples/bootstrap_text.rn`](../examples/bootstrap_text.rn) demonstrates emitting a small valid C translation unit. Run it from a scratch directory: it writes `bootstrap-demo.c` to the current working directory. CI compares the files emitted by the interpreter and the compiled emitter byte for byte. The example proves the output path, not that the compiler can generate C from arbitrary Ran source or rebuild itself.
+[`examples/bootstrap_text.rn`](../examples/bootstrap_text.rn) demonstrates emitting a small valid C translation unit. Run it from a scratch directory: it writes `bootstrap-demo.c` to the current working directory. CI compares the generated file against its expected bytes. The example proves the output path, not that the compiler can generate C from arbitrary Ran source or rebuild itself.
 
-`read_file`, `write_file`, `file_exists` and JSON retain their [separate interpreter-only contract](stdlib-json-fs.md).
+`read_file`, `write_file`, `file_exists` and JSON were [retired with the VM](stdlib-json-fs.md).
 
 ### Project source I/O
 
@@ -25,4 +25,4 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 
 `import "text";` also makes `unicode_class(scalar: i64) -> i64` available: 1 for alphabetic characters, 2 for other numeric characters, 3 for whitespace, 0 otherwise. The standalone C runtime uses the checked-in Unicode 16 table; `tools/gen-unicode-class.rs` regenerates it with a Rust toolchain using that Unicode version.
 
-`import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `rn run program.rn -- arguments...` to pass arguments to the interpreter. Source evaluation through the embedding API has no program arguments.
+`import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `rn run program.rn -- arguments...` to pass arguments to the temporary native executable.
