@@ -141,7 +141,8 @@ fn draw_jelly(jx: i64, jy: i64, frame: i64) {
 fn draw_diver(px: i64, py: i64, frame: i64, dash: i64, hurt: i64) {
     let mut suit = 0x38bdf8;
     if (dash > 0) { suit = 0x22d3ee; }
-    if (hurt > 0 && mod_pos(hurt, 2) == 0) { suit = 0xfb7185; }
+    let hurt_blink = mod_pos(hurt, 2) == 0;
+    if (hurt > 0 && hurt_blink) { suit = 0xfb7185; }
     let fin_step = mod_pos(frame / 3, 2);
     // Пузырьки дыхания и след рывка
     if (dash > 0) {

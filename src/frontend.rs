@@ -7,6 +7,7 @@ use lexer::{lex_with_spans, Span, Token};
 mod runtime;
 #[path = "json.rs"]
 mod json;
+#[allow(unused_imports)]
 pub use runtime::{run_source, run_source_checked, run_source_with_event};
 
 
@@ -2287,6 +2288,7 @@ pub(crate) fn game_entries(ir: &str) -> Result<Vec<(String, String)>, String> {
     Ok(entries)
 }
 
+#[allow(dead_code)]
 pub fn list_games(src: &str) -> Result<String, String> {
     let ir = compile(src)?;
     let mut result = String::new();

@@ -1017,6 +1017,7 @@ pub fn run_source_checked(src: &str) -> Result<String, String> {
     run_source_with_options(src, None, true)
 }
 
+#[allow(dead_code)]
 pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<String, String> {
     run_source_with_options(src, clicked_id, false)
 }
