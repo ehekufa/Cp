@@ -1,0 +1,79 @@
+{
+  "name": "ran-lang",
+  "displayName": "Ran Language (.rn / .rh)",
+  "description": "Syntax highlighting, snippets, bracket/folding configuration, and color theme for the Ran programming language (.rn and .rh).",
+  "version": "1.0.0",
+  "publisher": "ehekufa",
+  "license": "MIT",
+  "icon": "icon.png",
+  "homepage": "https://github.com/ehekufa/ranlang",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ehekufa/ranlang.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ehekufa/ranlang/issues"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Themes"
+  ],
+  "keywords": [
+    "ran",
+    "ranlang",
+    "rn",
+    "rh",
+    "syntax",
+    "language",
+    "snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ran",
+        "aliases": [
+          "Ran",
+          "ran",
+          "ranlang"
+        ],
+        "extensions": [
+          ".rn",
+          ".rh"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ran",
+        "scopeName": "source.ran",
+        "path": "./syntaxes/ran.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "ran",
+        "path": "./snippets/ran.code-snippets"
+      }
+    ],
+    "themes": [
+      {
+        "label": "Ran Deep Sea",
+        "uiTheme": "vs-dark",
+        "path": "./themes/ran-sea-color-theme.json"
+      }
+    ]
+  },
+  "scripts": {
+    "verify": "python3 scripts/verify-grammar.py",
+    "package": "python3 scripts/package-vsix.py"
+  }
+}

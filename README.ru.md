@@ -29,6 +29,14 @@ cargo run -- build examples/hello.rn -o hello
 ## Где скачать?
 Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/ranlang/releases).
 
+## Плагин для VS Code (`.rn` / `.rh`)
+Подсветка синтаксиса, 26 сниппетов, автозакрытие скобок/фолдинг и опциональная цветовая тема **Ran Deep Sea** находятся в [`editors/vscode`](editors/vscode/README.md):
+
+```sh
+python3 editors/vscode/scripts/package-vsix.py
+code --install-extension editors/vscode/ran-lang-1.0.0.vsix
+```
+
 ## 🤖 О разработке
 Проект создан в формате AI-assisted разработки: я отвечал за архитектуру языка, связку модулей (Raylib, физика, сборка под Android) и общую концепцию, а нейросети использовал как инструмент для ускорения написания кода и прототипирования. Буду рад конструктивной критике, баг-репортам и пул-реквестам!
 

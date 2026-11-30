@@ -582,3 +582,21 @@ jobs:
           path: build/ios/cgui.xcframework
           if-no-files-found: error
           retention-days: 14
+
+  vscode-extension:
+    name: VS Code extension (.rn / .rh)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Verify TextMate grammar, snippets, and theme
+        run: python3 editors/vscode/scripts/verify-grammar.py
+      - name: Package installable VSIX archive
+        run: python3 editors/vscode/scripts/package-vsix.py -o build/ran-lang-1.0.0.vsix
+      - name: Upload VS Code extension (.vsix)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ran-vscode-extension-vsix
+          path: build/ran-lang-1.0.0.vsix
+          if-no-files-found: error
+          retention-days: 14
