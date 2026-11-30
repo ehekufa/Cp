@@ -26,7 +26,7 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^(10[1-9]|11[0123])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+        if [[ $code =~ ^(10[1-9]|11[0-4])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
             origin=$(cat error.path)
             if [[ $origin == input.rn ]]; then origin=$source; fi
             printf '%s:%s:%s: bootstrap error %s\n' "$origin" "$line" "$column" "$code" >&2
@@ -47,6 +47,8 @@ expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leak
 [[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
 expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-leaks)
 [[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
+expected_literals=$(cargo run --quiet -- run examples/bootstrap_array_literals.rn --check-leaks)
+[[ $expected_literals == $'1\n11\n30\n42\n0\n1\n2' ]]
 expected_unicode=$(cargo run --quiet -- run examples/bootstrap_unicode.rn --check-leaks)
 [[ $expected_unicode == $'45\nПривет, 世界 🦀7 ??/' ]]
 expected_time=$(cargo run --quiet -- run examples/bootstrap_time.rn --check-leaks)
@@ -55,6 +57,13 @@ expected_ffi=$(cargo run --quiet -- run examples/ffi_strlen.rn --check-leaks)
 [[ $expected_ffi == 7 ]]
 expected_project=$(cargo run --quiet -- run examples/bootstrap_project/main.rn --check-leaks)
 [[ $expected_project == $'42\n3' ]]
+shared_fixtures=(backend_arrays backend_conformance backend_f64 backend_functions backend_language_features backend_math_time backend_struct)
+shared_expected=()
+for fixture in "${shared_fixtures[@]}"; do
+    shared_expected+=("$(cargo run --quiet -- run "examples/$fixture.rn" --check-leaks)")
+done
+expected_concurrency=$(cargo run --quiet -- run examples/concurrency.rn --check-leaks)
+[[ $expected_concurrency == $'Main starts two workers:\nMain continues while workers run\nWorker A is running\n100\nWorker B is running\n200' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -69,13 +78,19 @@ compile_c stage3.c stage3
 emit stage3 "$seed"
 cmp stage3.c output.c
 
-compare_fixture() {
-    local fixture=$1 expected_output=$2 actual
+build_fixture() {
+    local fixture=$1
+    shift
     emit stage2 "$fixture"
     mv output.c fixture-stage2.c
     emit stage3 "$fixture"
     cmp fixture-stage2.c output.c
-    compile_c output.c fixture
+    compile_c output.c fixture "$@"
+}
+
+compare_fixture() {
+    local fixture=$1 expected_output=$2 actual
+    build_fixture "$fixture"
     actual=$(RAN_CHECK_LEAKS=1 ./fixture)
     [[ $actual == "$expected_output" ]] || {
         printf '%s expected:\n%s\nActual:\n%s\n' "$fixture" "$expected_output" "$actual" >&2
@@ -87,6 +102,7 @@ compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
 compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
 compare_fixture "$root/examples/bootstrap_f64.rn" "$expected_float"
 compare_fixture "$root/examples/bootstrap_arrays.rn" "$expected_arrays"
+compare_fixture "$root/examples/bootstrap_array_literals.rn" "$expected_literals"
 compare_fixture "$root/examples/bootstrap_unicode.rn" "$expected_unicode"
 # Neither the host compiler's identifier rules nor its source charset matter.
 LC_ALL=C tr -d '\000-\177' < output.c > non-ascii
@@ -101,6 +117,59 @@ emit stage3 "$root/examples/ffi_linked.rn"
 cmp linked-stage2.c output.c
 compile_c output.c ffi-linked "$root/tests/ffi_test_library.c"
 [[ $(RAN_CHECK_LEAKS=1 ./ffi-linked) == 42 ]]
+
+for i in "${!shared_fixtures[@]}"; do
+    compare_fixture "$root/examples/${shared_fixtures[$i]}.rn" "${shared_expected[$i]}"
+done
+
+same_lines() {
+    diff -u <(printf '%s\n' "$1" | LC_ALL=C sort) <(printf '%s\n' "$2" | LC_ALL=C sort)
+}
+
+build_fixture "$root/examples/concurrency.rn"
+concurrency=$(RAN_CHECK_LEAKS=1 ./fixture)
+same_lines "$expected_concurrency" "$concurrency"
+printf '%s\n' "$concurrency" | awk '
+    /^Main starts two workers:$/ { main = NR }
+    /^Main continues while workers run$/ { tail = NR }
+    /^Worker A is running$/ { a = NR }
+    /^Worker B is running$/ { b = NR }
+    /^100$/ { a_done = NR }
+    /^200$/ { b_done = NR }
+    END { exit !(main == 1 && tail > main && a > main && b > main && a_done > a && b_done > b) }
+'
+
+build_fixture "$root/examples/bootstrap_spawn.rn"
+expected_tasks=$'main starts\nmain returns\nmain cleanup\nworker one\n3\nworker two\n5'
+same_lines "$expected_tasks" "$(RAN_CHECK_LEAKS=1 ./fixture)"
+cp output.c tasks.c
+cat > stop-before-task.rn <<'RAN'
+fn main() {
+    if (true) { return; }
+    spawn { print("not started"); }
+}
+RAN
+build_fixture stop-before-task.rn
+[[ -z $(RAN_CHECK_LEAKS=1 ./fixture) ]]
+# Redirect only the generated unit; the runtime and test hooks still use
+# the real thread functions. This does not depend on linker interposition.
+cat > injected-tasks.c <<'C'
+#define rn_spawn rn_test_spawn
+#define rn_await rn_test_await
+#include "tasks.c"
+C
+compile_c injected-tasks.c task-failures "$root/tests/bootstrap_task_failures.c"
+status=0
+RAN_CHECK_LEAKS=1 RAN_TEST_FAIL_SPAWN=1 ./task-failures > task.out 2> task.err || status=$?
+[[ $status == 1 ]]
+same_lines $'main starts\nmain cleanup\nworker one\n3' "$(cat task.out)"
+[[ $(cat task.err) == $'Ran test: worker launch failed\nRan test: worker joined' ]]
+
+status=0
+RAN_CHECK_LEAKS=1 RAN_TEST_FAIL_JOIN=1 ./task-failures > task.out 2> task.err || status=$?
+[[ $status == 1 ]]
+same_lines "$expected_tasks" "$(cat task.out)"
+[[ $(cat task.err) == $'Ran test: worker joined\nRan test: worker joined' ]]
 
 mkdir ffi-project
 (
@@ -317,6 +386,25 @@ reject 1:79 113 'unsafe extern "C" { fn ping() -> i64; } fn main() { print(unsaf
 reject 1:85 107 'unsafe extern "C" { fn ping(x: *const u8) -> i64; } fn main() { print(unsafe { ping(0) }); }'
 reject 1:79 109 'unsafe extern "C" { fn ping(x: i64) -> i64; } fn main() { print(unsafe { ping() }); }'
 reject 1:19 110 'fn main() { print(now_ms()); }'
+reject 1:22 107 'fn main() { let a = [true]; }'
+reject 1:31 108 'fn main() { let a = [1]; free(a); }'
+reject 1:27 108 'fn main() { if (array_len([1]) == 1) {} }'
+reject 1:27 114 'fn main() { spawn { print([1]); } }'
+reject 1:43 114 'let global = 1; fn main() { spawn { print(global); } }'
+reject 1:38 114 'fn main() { let x = 1; spawn { print(x); } }'
+reject 1:21 114 'fn main() { spawn { spawn {} } }'
+reject 1:21 114 'fn main() { spawn { let n = 1; } }'
+reject 1:27 114 'fn main() { spawn { print(match true { _ => 1 }); } }'
+reject 1:59 114 'fn value() -> i64 { return 7; } fn main() { spawn { print(value()); } }'
+reject 1:27 114 'fn main() { spawn { print(array_len(alloc_array(1))); } }'
+reject 1:90 114 'unsafe extern "C" { fn strlen(x: *const u8) -> i64; } fn main() { spawn { print(unsafe { strlen("x") }); } }'
+reject 1:19 114 'fn main() { defer spawn {} }'
+reject 1:13 114 'fn task() { spawn {} } fn main() {}'
+reject 1:53 114 'fn main() { for (let mut i = 0; i < 2; i = i + 1) { spawn {} } }'
+worker_limit=$'fn main() {\n'
+for ((i = 0; i < 65; i++)); do worker_limit+=$'spawn {}\n'; done
+reject 66:1 103 "$worker_limit}"
+
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -353,4 +441,4 @@ status=0
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI and project fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI, spawn and project fixtures pass; shared fixtures match the interpreter.\n'

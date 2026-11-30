@@ -181,7 +181,7 @@ jobs:
           fi
           printf '%s\n' "$bootstrap_log"
 
-      - name: Verify explicit bootstrap project paths on Windows
+      - name: Verify bootstrap project paths and spawn on Windows
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
@@ -212,6 +212,18 @@ jobs:
           origin = (work / 'error.path').read_text(encoding='utf-8')
           assert Path(origin) == project / 'lib' / 'extra.rh', origin
           assert not (work / 'output.c').exists()
+
+          repo = Path.cwd()
+          worker_source = repo / 'examples' / 'concurrency.rn'
+          reply = subprocess.check_output([command[0], str(worker_source)], env=env, cwd=work).strip()
+          assert reply == b'1', reply
+          worker = work / 'worker.exe'
+          subprocess.check_call(['gcc', '-std=c11', '-O2', '-I', str(repo / 'runtime'),
+                                 str(work / 'output.c'), str(repo / 'runtime' / 'ran_runtime.c'),
+                                 '-o', str(worker)])
+          reply = subprocess.check_output([str(worker)], env=env, cwd=work).splitlines()
+          assert sorted(reply) == sorted([b'Main starts two workers:', b'Main continues while workers run',
+                                          b'Worker A is running', b'100', b'Worker B is running', b'200']), reply
           PYCODE
 
       - name: Compare byte-buffer C emission from the interpreter and C11

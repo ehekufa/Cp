@@ -39,6 +39,10 @@ let mut ffi_flags = alloc_array(2049);
 let mut ffi_depth = 0;
 let mut ffi_calls = 0;
 let mut in_body = false;
+let mut in_worker = false;
+let mut task_count = 0;
+let mut task_used = 0;
+let mut task_bytes = alloc_array(524288);
 let mut param_count = 0;
 let mut scope_base = 0;
 let mut loop_depth = 0;
@@ -69,6 +73,8 @@ let mut match_patterns = alloc_array(8192);
 let mut patterns_used = 0;
 let mut match_slots = 0;
 let mut allow_struct_literal = true;
+let mut allow_array_literal = false;
+let mut array_temp_count = 0;
 let mut defer_bytes = alloc_array(524288);
 let mut defers = alloc_array(8192);
 let mut loop_defers = alloc_array(64);
@@ -565,8 +571,16 @@ fn require(expected: i64, actual: i64, offset: i64) {
     if (expected != actual) { fail_at(7, offset); }
 }
 
+fn worker_builtin(id: i64) -> bool {
+    return id == -3 || id == -15 || (id >= -12 && id <= -8) || (id >= -21 && id <= -19);
+}
+
 fn call(id: i64, depth: i64, offset: i64) -> i64 {
     if (id == 0) { fail_at(6, offset); return 0; }
+    if (in_worker) {
+        let thread_safe = worker_builtin(id);
+        if (!thread_safe) { fail_at(14, offset); return 0; }
+    }
     if (id == main_id) { fail_at(9, offset); return 0; }
     if (id > 0) {
         if (!in_body) { fail_at(9, offset); return 0; }
@@ -1298,6 +1312,54 @@ fn match_locals(at: i64) {
     move_tail(at, tail);
 }
 
+fn array_temp(slot: i64) { emit("rn_arr_tmp_"); decimal(slot); }
+
+// A literal creates one reference in a statement-local NULL-initialized
+// slot. A lazy branch can leave its slot empty. Binding or assignment retains
+// its result before these temporary references are released.
+fn array_literal(depth: i64) -> i64 {
+    if (in_worker) { fail(14); return 0; }
+    if (!allow_array_literal) { fail(8); return 0; }
+    if (array_temp_count >= 4096) { fail(3); return 0; }
+    let slot = array_temp_count;
+    array_temp_count = array_temp_count + 1;
+    next(); emit("("); array_temp(slot); emit(" = rn_array_literal(");
+    if (scan.kind == 93) { next(); emit("0, NULL))"); return 4; }
+    let count_at = used;
+    emit(", (const int64_t[]){");
+    let mut count = 0;
+    while (problem == 0 && scan.kind != 93) {
+        if (count >= 4096) { fail(3); break; }
+        if (count != 0) { emit(", "); }
+        let item_at = scan.first;
+        let item = expression(1, depth + 1);
+        require(1, item, item_at);
+        count = count + 1;
+        let comma = eat(44);
+        if (!comma) { break; }
+    }
+    need(93); emit("}))");
+    let tail = used;
+    decimal(count); move_tail(count_at, tail);
+    return 4;
+}
+
+fn finish_array_temps(at: i64, base: i64) {
+    if (problem != 0 || array_temp_count == base) { return; }
+    let tail = used;
+    let mut slot = 0;
+    slot = base;
+    while (slot < array_temp_count && problem == 0) {
+        emit("rn_i64_array *"); array_temp(slot); emit(" = NULL;\n");
+        slot = slot + 1;
+    }
+    move_tail(at, tail);
+    while (slot > base && problem == 0) {
+        slot = slot - 1;
+        emit("rn_array_release("); array_temp(slot); emit(");\n");
+    }
+}
+
 fn expression(minimum: i64, depth: i64) -> i64 {
     if (depth > 64) { fail(3); return 0; }
     let start = used;
@@ -1323,12 +1385,16 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         ty = 6; emit("strtod(\""); copy(); next(); emit("\", NULL)");
     } else if (scan.kind == 258) {
         ty = 3; c_string(); next();
-    } else if (scan.kind == 256) {
+    } else if (scan.kind == 91) { ty = array_literal(depth); }
+    else if (scan.kind == 256) {
         let select = word("match");
         let foreign = word("unsafe");
         let yes = word("true");
         let no = word("false");
-        if (select) { ty = match_node(true, depth + 1); }
+        if (select) {
+            if (in_worker) { fail_at(14, offset); return 0; }
+            ty = match_node(true, depth + 1);
+        }
         else if (foreign) {
             next(); need(123); emit("(");
             ffi_depth = ffi_depth + 1;
@@ -1361,6 +1427,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
                     struct_literal(aggregate, depth + 1);
                     ty = aggregate;
                 } else {
+                    if (in_worker) { fail_at(14, offset); return 0; }
                     let slot = variable(offset, end);
                     if (slot < 0) { fail_at(6, offset); return 0; }
                     variable_name(slot);
@@ -1427,12 +1494,15 @@ fn binding(mode: DeclMode) {
         if (slot < 0) { fail_at(6, offset); return; }
     }
     let start = used;
+    let temp_base = array_temp_count;
     binding_name(slot);
     let init_start = used;
     emit(" = ");
     let value_at = used;
     let mut ty = 0;
+    allow_array_literal = true;
     ty = expression(1, 1);
+    allow_array_literal = false;
     if (ty == 0) { fail_at(8, offset); }
     if (problem != 0) { return; }
     let owner = ty == 5;
@@ -1441,7 +1511,7 @@ fn binding(mode: DeclMode) {
         DeclMode::Local | DeclMode::Global => true,
         DeclMode::Initialize => false,
     };
-    if (mode == DeclMode::Global) { used = init_start; }
+    if (mode == DeclMode::Global) { used = init_start; array_temp_count = temp_base; }
     else if (has_array[ty] != 0 && !owner) {
         let tail = used;
         hold_name(ty); emit("("); move_tail(value_at, tail); emit(")");
@@ -1452,6 +1522,7 @@ fn binding(mode: DeclMode) {
         typing(start, ty);
     }
     need(59); emit(";\n");
+    finish_array_temps(start, temp_base);
     if (mode == DeclMode::Local && has_array[ty] != 0) { drop_at_scope_exit(slot, ty); }
 }
 
@@ -1462,6 +1533,8 @@ fn statement_name() {
     id = builtin();
     if (id == 0) { id = function_id(offset, end); }
     let start = used;
+    let temp_base = array_temp_count;
+    allow_array_literal = true;
     callee(id);
     let called = eat(40);
     if (called) {
@@ -1500,7 +1573,9 @@ fn statement_name() {
             if (has_array[ty] != 0) { emit(")"); }
         }
     }
+    allow_array_literal = false;
     need(59); emit(";\n");
+    finish_array_temps(start, temp_base);
 }
 
 fn condition() {
@@ -1654,6 +1729,68 @@ fn loop_body(depth: i64) {
     loop_depth = loop_depth - 1;
 }
 
+fn print_tail(offset: i64) {
+    next(); need(40);
+    let print_start = used;
+    let temp_base = array_temp_count;
+    allow_array_literal = !in_worker;
+    let ty = expression(1, 1);
+    allow_array_literal = false;
+    if (ty == 3) { prefix(print_start, "rn_print_str("); }
+    else if (ty == 2) { prefix(print_start, "rn_print_bool("); }
+    else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
+    else if (ty == 6) { prefix(print_start, "rn_print_f64("); }
+    else { fail_at(7, offset); }
+    need(41); need(59); emit(");\n");
+    finish_array_temps(print_start, temp_base);
+}
+
+// A worker is a file-scope C function, so it cannot retain a main stack slot.
+// Keep worker definitions separately until function/match locations are fixed.
+fn spawn_tail(depth: i64, offset: i64) {
+    if (!in_main || depth != 1 || defer_depth != 0) { fail_at(14, offset); return; }
+    if (task_count >= 64) { fail_at(3, offset); return; }
+    next(); need(123);
+    let body_at = used;
+    emit("static void *rn_worker_"); decimal(task_count);
+    emit("(void *unused) {\n(void)unused;\n");
+    in_worker = true;
+    while (problem == 0 && scan.kind != 125) {
+        let printing = word("print");
+        if (!printing) { fail(14); break; }
+        print_tail(scan.first);
+    }
+    in_worker = false;
+    need(125);
+    emit("return NULL;\n}\n");
+    if (problem != 0) { return; }
+    if (task_used + used - body_at > 524288) { fail_at(3, offset); return; }
+    let mut i = 0;
+    i = body_at;
+    while (i < used) {
+        task_bytes[task_used] = dst[i];
+        task_used = task_used + 1; i = i + 1;
+    }
+    used = body_at;
+    emit("if (rn_spawn(&rn_tasks["); decimal(task_count); emit("], rn_worker_");
+    decimal(task_count); emit(") != 0) {\nrn_task_failed = 1;\n");
+    emit_defers(0);
+    emit("return;\n}\n");
+    task_count = task_count + 1;
+}
+
+fn emit_tasks(at: i64) {
+    if (task_count == 0 || problem != 0) { return; }
+    let tail = used;
+    emit("static rn_task rn_tasks["); decimal(task_count); emit("];\nstatic int rn_task_failed;\n");
+    if (used + task_used > 524288) { fail(3); return; }
+    let mut i = 0;
+    while (i < task_used && problem == 0) {
+        dst[used] = task_bytes[i]; used = used + 1; i = i + 1;
+    }
+    move_tail(at, tail);
+}
+
 fn statement(depth: i64) {
     let offset = scan.first;
     let declaration = word("let");
@@ -1666,11 +1803,13 @@ fn statement(depth: i64) {
     let printing = word("print");
     let select = word("match");
     let delayed = word("defer");
+    let spawning = word("spawn");
     if (declaration) { binding(DeclMode::Local); }
     else if (branch) { if_tail(depth); }
     else if (counted) { for_tail(depth); }
     else if (select) { let unused = match_node(false, depth + 1); }
     else if (delayed) { defer_tail(depth); }
+    else if (spawning) { spawn_tail(depth, offset); }
     else if (loop) {
         emit("while ("); next(); condition(); emit(") ");
         loop_body(depth + 1);
@@ -1679,17 +1818,8 @@ fn statement(depth: i64) {
         if (loop_depth == 0 || (defer_depth != 0 && loop_depth <= defer_loop_floor)) { fail_at(9, offset); return; }
         emit_defers(loop_defers[loop_depth - 1]);
         copy(); next(); need(59); emit(";\n");
-    } else if (printing) {
-        next(); need(40);
-        let print_start = used;
-        let ty = expression(1, 1);
-        if (ty == 3) { prefix(print_start, "rn_print_str("); }
-        else if (ty == 2) { prefix(print_start, "rn_print_bool("); }
-        else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
-        else if (ty == 6) { prefix(print_start, "rn_print_f64("); }
-        else { fail_at(7, offset); }
-        need(41); need(59); emit(");\n");
-    } else if (scan.kind == 256) { statement_name(); }
+    } else if (printing) { print_tail(offset); }
+    else if (scan.kind == 256) { statement_name(); }
     else if (scan.kind == 123) { block(depth + 1); }
     else { fail(2); }
 }
@@ -1853,6 +1983,7 @@ fn function(prototype: bool) {
         in_main = main;
         has_return = false;
         match_slots = 0;
+        array_temp_count = 0;
         in_body = true;
         emit(" "); block(1);
         in_body = false;
@@ -2214,12 +2345,20 @@ fn compile() {
     global_vars = vars;
     project_functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
+    let task_prelude = used;
+    project_functions(false);
+    emit_tasks(task_prelude);
     emit("int main(int argc, char **argv) {\nrn_set_arguments(argc, argv);\n");
     let locals = used;
     match_slots = 0;
+    array_temp_count = 0;
     project_globals(DeclMode::Initialize);
     match_locals(locals);
     emit("rn_fn_"); decimal(main_id); emit("();\n");
+    if (task_count != 0) {
+        emit("for (int rn_i = 0; rn_i < "); decimal(task_count);
+        emit("; ++rn_i) { if (rn_await(&rn_tasks[rn_i]) != 0) rn_task_failed = 1; }\n");
+    }
     let mut slot = 0;
     slot = global_vars;
     while (slot > 0 && problem == 0) {
@@ -2227,8 +2366,8 @@ fn compile() {
         let ty = variables[slot * 5 + 2];
         if (has_array[ty] != 0) { drop_binding(slot, ty); }
     }
-    emit("return 0;\n}\n");
-    project_functions(false);
+    if (task_count == 0) { emit("return 0;\n}\n"); }
+    else { emit("return rn_task_failed;\n}\n"); }
 }
 
 fn entry_name() -> i64 {
@@ -2252,7 +2391,7 @@ fn main() {
         free(enums); free(variants); free(variant_types);
         free(match_patterns); free(bound_fields); free(match_types);
         free(match_results); free(has_array);
-        free(defer_bytes); free(defers); free(loop_defers);
+        free(defer_bytes); free(defers); free(loop_defers); free(task_bytes);
     }
     entry_length = argument_into(0, entry_bytes);
     let extra = argument_into(1, file_arg);
