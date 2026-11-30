@@ -15,7 +15,9 @@ work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -- "$work/forbidden" "$work/project sources" "$work/build area" "$work/link libs"
 cp -R -- "$root/examples/bootstrap_project/." "$work/project sources/"
-cp -- "$root/examples/"backend_*.rn "$root/examples/ffi_linked.rn" "$root/examples/concurrency.rn" "$work/"
+cp -- "$root/examples/"backend_*.rn "$root/examples/ffi_linked.rn" "$root/examples/concurrency.rn" \
+    "$root/examples/"{android_aot,array_arguments,bootstrap_eval_order,bootstrap_match,bootstrap_text,countdown,control_flow,float_math,hello,manual_memory,singularity_f64}.rn \
+    "$work/"
 cp -- "$root/tests/ffi_test_library.c" "$work/link libs/"
 
 for tool in cargo rustc rustup c++ g++ clang++; do
@@ -24,7 +26,7 @@ for tool in cargo rustc rustup c++ g++ clang++; do
 printf '%s\n' "$0" >> "$RAN_FORBIDDEN_LOG"
 exit 97
 SH
-    chmod +x -- "$work/forbidden/$tool"
+    chmod +x "$work/forbidden/$tool"
 done
 export RAN_FORBIDDEN_LOG=$work/forbidden.log
 export PATH="$work/forbidden:$PATH" CARGO="$work/forbidden/cargo" \
@@ -72,6 +74,32 @@ compile_and_compare backend_functions $'5\n3\n5\n5'
 compile_and_compare backend_language_features $'55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21'
 compile_and_compare backend_math_time $'3\n2.5\n0\n0\n1\ntrue\ntrue\ntrue'
 compile_and_compare backend_struct $'3.75\n-2\nhome\ntrue\n1'
+compile_and_compare android_aot $'Singularity Android AOT\n42\nПривет, Android!'
+compile_and_compare array_arguments $'12\n34\n13\n34'
+compile_and_compare bootstrap_eval_order $'33\n-1\n12\n6\n7\n89'
+compile_and_compare bootstrap_match $'12\non\ntrue'
+compile_and_compare bootstrap_text true
+# The same native example writes its output in the caller's working directory.
+grep -F 'puts("Hello from Ran");' bootstrap-demo.c
+compile_and_compare countdown $'5\n4\n3\n2\n1\nСтарт!'
+compile_and_compare control_flow 19
+compile_and_compare float_math $'3\n0\n1\n0.7853981633974483\ntrue\ntrue\ntrue'
+compile_and_compare hello $'Привет, Ran!\n42'
+compile_and_compare manual_memory $'43\n7\n3'
+compile_and_compare singularity_f64 $'-2\ntrue\nfalse\ntrue\nfalse'
+
+cat > lazy.rn <<'RN'
+let mut current = 5;
+fn effect() -> bool { print("not lazy"); return true; }
+fn advance() -> i64 { current = 6; return current; }
+fn main() {
+    print(false && effect());
+    print(true || effect());
+    print(current + advance());
+}
+RN
+lazy_output=$("$standalone" run lazy.rn | tr -d '\r')
+[[ $lazy_output == $'false\ntrue\n11' ]]
 
 "$standalone" build ../concurrency.rn -o "tasks$suffix" >/dev/null
 same_lines() {
@@ -153,7 +181,7 @@ cat > "$work/failing cc" <<'SH'
 printf 'called\n' >> "$RAN_TEST_CC_LOG"
 exit 37
 SH
-chmod +x -- "$work/failing cc"
+chmod +x "$work/failing cc"
 export RAN_TEST_CC_LOG=$work/cc.log
 printf 'old artifact\n' > preserved
 printf 'let extra = missing;\n' > '../project sources/lib/extra.rh'

@@ -22,7 +22,7 @@ let mut files_used = 0;
 let mut ordered = 0;
 let mut current_file = 0;
 let mut error_file = 0;
-let mut dst = alloc_array(524288);
+let mut dst = alloc_array(1000000);
 let mut key = alloc_array(309);
 let mut used = 0;
 let mut problem = 0;
@@ -42,7 +42,7 @@ let mut in_body = false;
 let mut in_worker = false;
 let mut task_count = 0;
 let mut task_used = 0;
-let mut task_bytes = alloc_array(524288);
+let mut task_bytes = alloc_array(1000000);
 let mut param_count = 0;
 let mut scope_base = 0;
 let mut loop_depth = 0;
@@ -72,10 +72,12 @@ let mut variants_count = 0;
 let mut match_patterns = alloc_array(8192);
 let mut patterns_used = 0;
 let mut match_slots = 0;
+let mut eval_slots = 0;
+let mut eval_types = alloc_array(8192);
 let mut allow_struct_literal = true;
 let mut allow_array_literal = false;
 let mut array_temp_count = 0;
-let mut defer_bytes = alloc_array(524288);
+let mut defer_bytes = alloc_array(1000000);
 let mut defers = alloc_array(8192);
 let mut loop_defers = alloc_array(64);
 let mut defer_used = 0;
@@ -317,7 +319,7 @@ fn need(token: i64) {
 fn emit(text: str) {
     if (problem != 0) { return; }
     let n = text_byte_len(text);
-    if (used + n > 524288) { fail(3); return; }
+    if (used + n > 1000000) { fail(3); return; }
     used = text_copy_bytes(dst, used, text);
 }
 
@@ -325,7 +327,7 @@ fn copy() { copy_span(scan.first, scan.pos); }
 
 fn copy_span(s: i64, e: i64) {
     if (problem != 0) { return; }
-    if (used + e - s > 524288) { fail(3); return; }
+    if (used + e - s > 1000000) { fail(3); return; }
     let mut i = 0;
     i = s;
     while (i < e) {
@@ -337,7 +339,7 @@ fn copy_span(s: i64, e: i64) {
 
 fn open_gap(at: i64, n: i64) {
     if (problem != 0) { return; }
-    if (used + n > 524288) { fail(3); return; }
+    if (used + n > 1000000) { fail(3); return; }
     let mut i = 0;
     i = used;
     while (i > at) {
@@ -364,14 +366,14 @@ fn c_string_span(s: i64, e: i64) {
     while (i < e && problem == 0) {
         let c = src[i];
         if (c >= 128 || c == 63) {
-            if (used + 4 > 524288) { fail(3); return; }
+            if (used + 4 > 1000000) { fail(3); return; }
             dst[used] = 92;
             dst[used + 1] = 48 + c / 64;
             dst[used + 2] = 48 + c / 8 - c / 64 * 8;
             dst[used + 3] = 48 + c - c / 8 * 8;
             used = used + 4;
         } else {
-            if (used >= 524288) { fail(3); return; }
+            if (used >= 1000000) { fail(3); return; }
             dst[used] = c; used = used + 1;
         }
         i = i + 1;
@@ -432,7 +434,7 @@ fn decimal(n: i64) {
     let digits = text_copy_bytes(key, 0, "0123456789");
     let tens = n / 10;
     if (tens != 0) { decimal(tens); }
-    if (used >= 524288) { fail(3); return; }
+    if (used >= 1000000) { fail(3); return; }
     if (digits == 10 && problem == 0) {
         dst[used] = key[n - tens * 10];
         used = used + 1;
@@ -575,7 +577,29 @@ fn worker_builtin(id: i64) -> bool {
     return id == -3 || id == -15 || (id >= -12 && id <= -8) || (id >= -21 && id <= -19);
 }
 
-fn call(id: i64, depth: i64, offset: i64) -> i64 {
+// Comma expressions sequence evaluations without moving them out of their
+// branch, loop iteration, or deferred body. Slots are locals of the C function.
+fn eval_name(slot: i64) { emit("rn_e_"); decimal(slot); }
+
+fn eval_reserve(count: i64, offset: i64) -> i64 {
+    let base = eval_slots;
+    if (count > 8192 - base) { fail_at(3, offset); return 0; }
+    eval_slots = base + count;
+    return base;
+}
+
+fn eval_locals(at: i64, base: i64) {
+    if (problem != 0 || eval_slots == base) { return; }
+    let tail = used;
+    let mut slot = base;
+    while (slot < eval_slots && problem == 0) {
+        typing(used, eval_types[slot]); eval_name(slot); emit(";\n");
+        slot = slot + 1;
+    }
+    move_tail(at, tail);
+}
+
+fn call(id: i64, depth: i64, offset: i64, at: i64) -> i64 {
     if (id == 0) { fail_at(6, offset); return 0; }
     if (in_worker) {
         let thread_safe = worker_builtin(id);
@@ -599,23 +623,44 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
         fail_at(10, offset); return 0;
     }
     let count = argument_count(id);
+    let sequenced = count > 1;
+    let name_end = used;
+    let mut base = 0;
+    if (sequenced) { base = eval_reserve(count, offset); }
+    else { emit("("); }
     let mut index = 0;
-    emit("(");
     if (scan.kind != 41) {
         while (problem == 0) {
             if (index >= count) { fail_at(9, scan.first); break; }
             let expected = argument_type(id, index);
             let arg_at = scan.first;
+            if (sequenced) {
+                eval_types[base + index] = expected;
+                emit("("); eval_name(base + index); emit(" = ");
+            }
             let actual = expression(1, depth);
             require(expected, actual, arg_at);
+            if (sequenced) { emit("), "); }
             index = index + 1;
             let more = eat(44);
             if (!more) { break; }
-            emit(", ");
+            if (!sequenced) { emit(", "); }
         }
     }
     if (count != index) { fail_at(9, scan.first); }
-    need(41); emit(")");
+    need(41);
+    if (sequenced && problem == 0) {
+        move_tail(at, name_end);
+        prefix(at, "("); emit("(");
+        index = 0;
+        while (index < count && problem == 0) {
+            if (index != 0) { emit(", "); }
+            eval_name(base + index);
+            index = index + 1;
+        }
+        emit(")");
+    }
+    emit(")");
     return result_type(id);
 }
 
@@ -1364,6 +1409,25 @@ fn finish_array_temps(at: i64, base: i64) {
     }
 }
 
+fn eval_binary(ty: i64, op: i64, op_at: i64, op_end: i64, pair: i64) {
+    let mut helper = "";
+    if (ty == 6 && op == 47) { helper = "rn_bootstrap_fdiv"; }
+    else if (ty == 1 && op == 43) { helper = "rn_i64_add"; }
+    else if (ty == 1 && op == 45) { helper = "rn_i64_sub"; }
+    else if (ty == 1 && op == 42) { helper = "rn_i64_mul"; }
+    else if (ty == 1 && op == 47) { helper = "rn_i64_div"; }
+    if (ty == 3) { helper = "strcmp"; }
+    if (helper != "") {
+        emit(helper); emit("("); eval_name(pair); emit(", "); eval_name(pair + 1); emit(")");
+        if (ty == 3) {
+            if (op == 260) { emit(" == 0"); }
+            else { emit(" != 0"); }
+        }
+    } else {
+        eval_name(pair); emit(" "); copy_span(op_at, op_end); emit(" "); eval_name(pair + 1);
+    }
+}
+
 fn expression(minimum: i64, depth: i64) -> i64 {
     if (depth > 64) { fail(3); return 0; }
     let start = used;
@@ -1419,7 +1483,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             callee(id);
             let called = eat(40);
             if (called) {
-                ty = call(id, depth + 1, offset);
+                ty = call(id, depth + 1, offset, name_end);
                 if (ty == 0) { fail_at(7, offset); }
             } else {
                 used = name_end;
@@ -1461,21 +1525,32 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         let tagged = payload_type(ty);
         if (equality && ((ty >= 1 && ty <= 3) || (ty > 1024 && !tagged))) { expected = ty; }
         require(expected, ty, op_at);
-        let string_cmp = equality && ty == 3;
-        if (ty == 6 && op == 47) { prefix(start, "rn_bootstrap_fdiv("); emit(", "); }
-        else if (ty == 1 && op == 43) { prefix(start, "rn_i64_add("); emit(", "); }
-        else if (ty == 1 && op == 45) { prefix(start, "rn_i64_sub("); emit(", "); }
-        else if (ty == 1 && op == 42) { prefix(start, "rn_i64_mul("); emit(", "); }
-        else if (ty == 1 && op == 47) { prefix(start, "rn_i64_div("); emit(", "); }
-        else if (string_cmp) { prefix(start, "(strcmp("); emit(", "); }
-        else { prefix(start, "("); emit(" "); copy(); emit(" "); }
-        next();
-        let right = expression(power + 1, depth + 1);
-        require(expected, right, op_at);
-        if (power <= 2 && ffi_calls != calls_at_start) { fail_at(13, op_at); }
-        if (string_cmp && op == 260) { emit(") == 0)"); }
-        else if (string_cmp) { emit(") != 0)"); }
-        else { emit(")"); }
+        if (problem != 0) { return 0; }
+        if (power <= 2) {
+            // C already sequences && and || and does not evaluate the RHS eagerly.
+            prefix(start, "("); emit(" "); copy(); emit(" ");
+            next();
+            let right = expression(power + 1, depth + 1);
+            require(expected, right, op_at);
+            if (ffi_calls != calls_at_start) { fail_at(13, op_at); }
+            emit(")");
+        } else {
+            let op_end = scan.pos;
+            let pair = eval_reserve(2, op_at);
+            if (problem != 0) { return 0; }
+            eval_types[pair] = expected;
+            eval_types[pair + 1] = expected;
+            let tail = used;
+            emit("(("); eval_name(pair); emit(" = ");
+            move_tail(start, tail);
+            emit("), ("); eval_name(pair + 1); emit(" = ");
+            next();
+            let right = expression(power + 1, depth + 1);
+            require(expected, right, op_at);
+            emit("), ");
+            eval_binary(ty, op, op_at, op_end, pair);
+            emit(")");
+        }
         if (power <= 3) { ty = 2; }
     }
     return ty;
@@ -1542,7 +1617,7 @@ fn statement_name() {
     callee(id);
     let called = eat(40);
     if (called) {
-        let result = call(id, 1, offset);
+        let result = call(id, 1, offset, start);
         if (result == 5) { fail_at(8, offset); }
     } else {
         used = start;
@@ -1643,7 +1718,7 @@ fn emit_defers(base: i64) {
         n = n - 1;
         let start = defers[n * 2];
         let end = defers[n * 2 + 1];
-        if (used + end - start > 524288) { fail(3); return; }
+        if (used + end - start > 1000000) { fail(3); return; }
         let mut i = 0;
         i = start;
         while (i < end) {
@@ -1685,7 +1760,7 @@ fn defer_tail(depth: i64) {
 
 fn save_cleanup(start: i64) {
     if (problem != 0) { return; }
-    if (defer_used + used - start > 524288) { fail(3); return; }
+    if (defer_used + used - start > 1000000) { fail(3); return; }
     if (defers_count >= 4096) { fail(3); return; }
     let bytes_base = defer_used;
     let mut i = 0;
@@ -1758,6 +1833,8 @@ fn spawn_tail(depth: i64, offset: i64) {
     let body_at = used;
     emit("static void *rn_worker_"); decimal(task_count);
     emit("(void *unused) {\n(void)unused;\n");
+    let locals = used;
+    let outer_slots = eval_slots;
     in_worker = true;
     while (problem == 0 && scan.kind != 125) {
         let printing = word("print");
@@ -1767,8 +1844,10 @@ fn spawn_tail(depth: i64, offset: i64) {
     in_worker = false;
     need(125);
     emit("return NULL;\n}\n");
+    eval_locals(locals, outer_slots);
+    eval_slots = outer_slots;
     if (problem != 0) { return; }
-    if (task_used + used - body_at > 524288) { fail_at(3, offset); return; }
+    if (task_used + used - body_at > 1000000) { fail_at(3, offset); return; }
     let mut i = 0;
     i = body_at;
     while (i < used) {
@@ -1787,7 +1866,7 @@ fn emit_tasks(at: i64) {
     if (task_count == 0 || problem != 0) { return; }
     let tail = used;
     emit("static rn_task rn_tasks["); decimal(task_count); emit("];\nstatic int rn_task_failed;\n");
-    if (used + task_used > 524288) { fail(3); return; }
+    if (used + task_used > 1000000) { fail(3); return; }
     let mut i = 0;
     while (i < task_used && problem == 0) {
         dst[used] = task_bytes[i]; used = used + 1; i = i + 1;
@@ -1855,7 +1934,7 @@ fn block(depth: i64) {
         else { emit("0"); }
         emit(";\n");
     } else { emit_defers(cleanup_base); }
-    if (depth == 1) { match_locals(locals); }
+    if (depth == 1) { match_locals(locals); eval_locals(locals, 0); }
     defers_count = cleanup_base;
     defer_used = bytes_base;
     vars = scope_base;
@@ -1950,7 +2029,7 @@ fn function(prototype: bool) {
                 parameters[param_count] = ty;
                 param_count = param_count + 1;
             } else {
-                let slot = add_variable(name_start, name_end, ty, false, false);
+                let slot = add_variable(name_start, name_end, ty, ty == 4, false);
                 if (slot != saved + count) { fail_at(6, name_start); }
             }
             typing(used, ty);
@@ -1992,6 +2071,7 @@ fn function(prototype: bool) {
         in_main = main;
         has_return = false;
         match_slots = 0;
+        eval_slots = 0;
         array_temp_count = 0;
         in_body = true;
         emit(" "); block(1);
@@ -2360,9 +2440,11 @@ fn compile() {
     emit("int main(int argc, char **argv) {\nrn_set_arguments(argc, argv);\n");
     let locals = used;
     match_slots = 0;
+    eval_slots = 0;
     array_temp_count = 0;
     project_globals(DeclMode::Initialize);
     match_locals(locals);
+    eval_locals(locals, 0);
     emit("rn_fn_"); decimal(main_id); emit("();\n");
     if (task_count != 0) {
         emit("for (int rn_i = 0; rn_i < "); decimal(task_count);
@@ -2399,7 +2481,7 @@ fn main() {
         free(structs); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
         free(match_patterns); free(bound_fields); free(match_types);
-        free(match_results); free(has_array);
+        free(match_results); free(has_array); free(eval_types);
         free(defer_bytes); free(defers); free(loop_defers); free(task_bytes);
     }
     entry_length = argument_into(0, entry_bytes);
