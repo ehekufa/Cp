@@ -39,6 +39,23 @@ pub unsafe extern "C" fn ran_run_source_with_event(source: *const c_char, event_
     }
 }
 
+/// Load a Ran source file and expand local `.rh`/`.rn` imports relative to the project root.
+#[no_mangle]
+pub unsafe extern "C" fn ran_load_project_source(path: *const c_char) -> *mut c_char {
+    if path.is_null() {
+        return into_c_string("Ошибка: пустой путь к файлу.".to_owned());
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let path = CStr::from_ptr(path).to_str().map_err(|_| "Ошибка: путь должен быть UTF-8.".to_owned())?;
+        compiler::load_project_source(std::path::Path::new(path)).map_err(|error| format!("Ошибка: {error}"))
+    }));
+    match result {
+        Ok(Ok(source)) => into_c_string(source),
+        Ok(Err(error)) => into_c_string(error),
+        Err(_) => into_c_string("Ошибка: внутренняя ошибка компилятора.".to_owned()),
+    }
+}
+
 /// Return main.rn's game menu as tab-separated hexadecimal UTF-8 fields.
 #[no_mangle]
 pub unsafe extern "C" fn ran_list_games(source: *const c_char) -> *mut c_char {

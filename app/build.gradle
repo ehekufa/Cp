@@ -119,20 +119,55 @@ tasks.register('buildRustCompilerRuntime') {
 
 tasks.register('prepareRanProjectAssets', Sync) {
     def projectAssets = ['**/*.rn', '**/*.rh', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.ppm', '**/*.ttf', '**/*.otf', '**/*.wav', '**/*.ogg', '**/*.mp3', '**/*.m4a', '**/*.aac']
-    inputs.files(rootProject.file('main.rn'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.rh' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
-    from rootProject.file('main.rn')
-    from(rootProject.file('test')) {
-        includes = projectAssets
-        into 'test'
+    def customEntryProp = project.findProperty('ranEntry')?.toString()
+    def customProjectDirProp = project.findProperty('ranProjectDir')?.toString()
+    if (customEntryProp) {
+        def customEntryFile = file(customEntryProp)
+        def customProjectDir = customProjectDirProp ? file(customProjectDirProp) : customEntryFile.parentFile
+        inputs.file(customEntryFile)
+        inputs.dir(rootProject.file('include'))
+        from(customEntryFile) {
+            rename { 'main.rn' }
+        }
+        from(rootProject.file('include')) {
+            include '**/*.rh'
+            into 'include'
+        }
+        if (new File(customProjectDir, 'include').isDirectory()) {
+            from(new File(customProjectDir, 'include')) {
+                include '**/*.rh'
+                into 'include'
+            }
+        }
+        if (new File(customProjectDir, 'assets').isDirectory()) {
+            from(new File(customProjectDir, 'assets')) {
+                includes = projectAssets
+                into 'assets'
+            }
+        }
+        if (new File(customProjectDir, 'test').isDirectory()) {
+            from(new File(customProjectDir, 'test')) {
+                includes = projectAssets
+                into 'test'
+            }
+        }
+    } else {
+        inputs.files(rootProject.file('main.rn'), fileTree(rootProject.file('test')) { includes = projectAssets }, fileTree(rootProject.file('include')) { include '**/*.rh' }, fileTree(rootProject.file('assets')) { includes = projectAssets })
+        from rootProject.file('main.rn')
+        from(rootProject.file('test')) {
+            includes = projectAssets
+            into 'test'
+        }
+        from(rootProject.file('include')) {
+            include '**/*.rh'
+            into 'include'
+        }
+        from(rootProject.file('assets')) {
+            includes = projectAssets
+            into 'assets'
+        }
     }
-    from(rootProject.file('include')) {
-        include '**/*.rh'
-        into 'include'
-    }
-    from(rootProject.file('assets')) {
-        includes = projectAssets
-        into 'assets'
-    }
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
     into file("$buildDir/generated/ranAssets")
 }
 

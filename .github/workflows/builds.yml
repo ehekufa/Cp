@@ -349,7 +349,7 @@ jobs:
         run: |
           source="$GITHUB_WORKSPACE/examples/backend_language_features.rn"
           expected="$(printf '55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21')"
-          interpreted="$(cargo run ${{ matrix.target_args }} -- run "$source")"
+          interpreted="$(cargo run ${{ matrix.target_args }} -- run --check-leaks "$source")"
           test "$interpreted" = "$expected"
           generated_c="$RUNNER_TEMP/ran-language-features.c"
           c_binary="$RUNNER_TEMP/ran-language-features${{ matrix.suffix }}"
@@ -359,9 +359,38 @@ jobs:
           else
             cc -std=c11 -O2 -I runtime "$generated_c" runtime/ran_runtime.c -pthread -ldl -lm -o "$c_binary"
           fi
-          actual="$("$c_binary" | tr -d '\r')"
+          actual="$(RAN_CHECK_LEAKS=1 "$c_binary" | tr -d '\r')"
           printf '%s\n' "$actual"
           test "$actual" = "$expected"
+
+      - name: Smoke-test rn new templates and Reef Runner showcase game
+        shell: bash
+        run: |
+          run_checked() {
+            local label="$1"
+            shift
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              local b64
+              b64="$(printf '%s' "$out" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+              echo "::error title=${label} (base64)::${b64}"
+              exit 1
+            fi
+            printf '%s\n' "$out"
+          }
+          for tpl in game 3d cli; do
+            dir="$RUNNER_TEMP/ran-smoke-$tpl"
+            rm -rf "$dir"
+            run_checked "rn new $tpl" cargo run ${{ matrix.target_args }} -- new "$dir" --template "$tpl"
+            run_checked "rn check $tpl" cargo run ${{ matrix.target_args }} -- check "$dir"
+            run_checked "rn run $tpl" cargo run ${{ matrix.target_args }} -- run --check-leaks "$dir"
+            rm -rf "$dir"
+          done
+          run_checked "rn check reef_runner" cargo run ${{ matrix.target_args }} -- check examples/reef_runner.rn
+          reef_out="$(run_checked "rn run reef_runner" cargo run ${{ matrix.target_args }} -- run --check-leaks examples/reef_runner.rn)"
+          grep -q 'REEF RUNNER' <<< "$reef_out"
+          grep -q '\[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК\]' <<< "$reef_out"
 
       - name: Build C ABI test library
         shell: bash

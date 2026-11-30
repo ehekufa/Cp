@@ -19,12 +19,16 @@
 
 ```sh
 cargo test
-cargo run -- check examples/hello.rn
+cargo run -- new my_game              # создать шаблон проекта (--template game|3d|cli)
+cargo run -- check examples/reef_runner.rn
+cargo run -- run --check-leaks examples/backend_language_features.rn
 cargo run -- build examples/hello.rn -o hello
 ./hello
+# Сборка Android APK одной командой (требуется Android SDK + NDK):
+cargo run -- build my_game --android -o my_game.apk
 ```
 
-В комплекте есть базовый 3D-рендер через Raylib, физика Box2D/Box3D, GUI-библиотека на C11 и поддержка Android (JNI + OpenGL ES 3.0). Прямая и взаимная рекурсия, вложенные структуры, `enum`/`match` (как простые, так и с полями, в выражениях и инструкциях) и блочный LIFO-`defer` работают и в интерпретаторе, и в C11-бэкенде (см. `examples/backend_language_features.rn`). Проект в активной разработке!
+В комплекте есть 2D (`pixel_rect`) и 3D (`scene3d`/`box3d`/`camera3d`) рендер + звук и управление с клавиатуры/джойстика через Raylib desktop host (`desktop/raylib_host.c`), физика Box2D/Box3D, GUI-библиотека на C11 и поддержка Android (JNI + OpenGL ES 3.0). Прямая и взаимная рекурсия, вложенные структуры, `enum`/`match` (как простые, так и с полями, в выражениях и инструкциях), блочный LIFO-`defer`, точные ошибки с номером `строка:столбец` и сниппетом кода, а также отладочная проверка утечек `alloc_array` (`--check-leaks` / `RAN_CHECK_LEAKS=1`) работают и в интерпретаторе, и в C11-бэкенде. Полная демонстрационная 2D-игра с меню, анимацией, физикой AABB и звуком — `examples/reef_runner.rn` (и `test/reef_runner.rn` в каталоге Android)! Проект в активной разработке!
 
 ## Где скачать?
 Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/ranlang/releases).

@@ -368,6 +368,54 @@ fn call_ffi(name: &str, args: Vec<RuntimeValue>, ffi_functions: &HashMap<String,
 
 std::thread_local! {
     static JOYSTICK_VALUES: RefCell<HashMap<String, (i64, i64, bool)>> = RefCell::new(HashMap::new());
+    static MANUAL_ARRAY_TRACKER: RefCell<Option<Vec<Arc<Mutex<ArrayStorage>>>>> = RefCell::new(None);
+}
+
+struct LeakTrackerGuard(bool);
+
+impl LeakTrackerGuard {
+    fn start(enabled: bool) -> Self {
+        if enabled {
+            MANUAL_ARRAY_TRACKER.with(|tracker| {
+                *tracker.borrow_mut() = Some(Vec::new());
+            });
+        }
+        Self(enabled)
+    }
+
+    fn leaked_count(&self) -> usize {
+        if !self.0 { return 0; }
+        MANUAL_ARRAY_TRACKER.with(|tracker| {
+            tracker.borrow().as_ref().map(|items| {
+                items.iter().filter(|item| {
+                    let guard = item.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.manual && !guard.freed
+                }).count()
+            }).unwrap_or(0)
+        })
+    }
+}
+
+impl Drop for LeakTrackerGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            MANUAL_ARRAY_TRACKER.with(|tracker| {
+                *tracker.borrow_mut() = None;
+            });
+        }
+    }
+}
+
+fn track_manual_array(storage: &Arc<Mutex<ArrayStorage>>) {
+    MANUAL_ARRAY_TRACKER.with(|tracker| {
+        if let Some(items) = tracker.borrow_mut().as_mut() {
+            items.push(Arc::clone(storage));
+        }
+    });
+}
+
+fn env_check_leaks() -> bool {
+    std::env::var("RAN_CHECK_LEAKS").as_deref() == Ok("1")
 }
 
 fn clear_joystick_values() {
@@ -431,7 +479,9 @@ fn eval_postfix(
             let mut values = Vec::new();
             values.try_reserve_exact(length).map_err(|_| "не удалось выделить память для массива".to_owned())?;
             values.resize(length, 0);
-            stack.push(RuntimeValue::IntArray(Arc::new(Mutex::new(ArrayStorage { values, manual: true, freed: false }))));
+            let storage = Arc::new(Mutex::new(ArrayStorage { values, manual: true, freed: false }));
+            track_manual_array(&storage);
+            stack.push(RuntimeValue::IntArray(storage));
         } else if token == "ARRAY_LEN" {
             let array = match stack.pop() { Some(RuntimeValue::IntArray(values)) => values, _ => return Err("array_len ожидает массив [i64]".into()) };
             let array = array.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -960,10 +1010,20 @@ fn execute_ir_lines(
 }
 
 pub fn run_source(src: &str) -> Result<String, String> {
-    run_source_with_event(src, None)
+    run_source_with_options(src, None, env_check_leaks())
 }
 
+pub fn run_source_checked(src: &str) -> Result<String, String> {
+    run_source_with_options(src, None, true)
+}
+
+#[allow(dead_code)]
 pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<String, String> {
+    run_source_with_options(src, clicked_id, false)
+}
+
+fn run_source_with_options(src: &str, clicked_id: Option<&str>, check_leaks: bool) -> Result<String, String> {
+    let leak_guard = LeakTrackerGuard::start(check_leaks);
     enum Operation { Main(Vec<String>), Spawn(Vec<String>) }
     let ir = compile(src)?;
     let mut ffi_functions = HashMap::new();
@@ -1104,6 +1164,12 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
             if let Some(oldest_key) = sessions.keys().next().cloned() { sessions.remove(&oldest_key); }
         }
         sessions.insert(src.to_owned(), saved_globals);
+    }
+    let leaked = leak_guard.leaked_count();
+    if leaked > 0 {
+        return Err(format!(
+            "обнаружена утечка памяти: {leaked} массив(ов) alloc_array не освобождены через free(...) или defer free(...)"
+        ));
     }
     ui.append_protocol(&mut output);
     Ok(output)
