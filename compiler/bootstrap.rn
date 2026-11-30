@@ -1,0 +1,437 @@
+// Restricted self-hosting seed. Input: input.rn. Output on success: output.c.
+// See docs/bootstrap.md for the deliberately smaller grammar and protocol.
+import "fs";
+import "text";
+
+let mut src = alloc_array(65536);
+let mut dst = alloc_array(524288);
+let mut key = alloc_array(64);
+let mut size = 0;
+let mut used = 0;
+let mut pos = 0;
+let mut first = 0;
+let mut kind = 0;
+let mut problem = 0;
+let mut error_at = 0;
+let mut seen_main = 0;
+
+fn fail(code: i64) {
+    if (problem == 0) { problem = code; error_at = first; }
+    kind = 0;
+}
+
+fn byte(offset: i64) -> i64 {
+    if (offset >= size) { return 0; }
+    return src[offset];
+}
+
+fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+fn letter(c: i64) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95; }
+
+fn next() {
+    kind = 0;
+    if (problem != 0) { return; }
+    let mut c = 0;
+    let mut b = 0;
+    while (pos < size) {
+        c = byte(pos);
+        b = byte(pos + 1);
+        if (c == 32 || c == 9 || c == 10 || c == 13) { pos = pos + 1; }
+        else if (c == 47 && b == 47) {
+            pos = pos + 2;
+            while (pos < size && src[pos] != 10) { pos = pos + 1; }
+        }
+        else { break; }
+    }
+    first = pos;
+    if (pos == size) { return; }
+    pos = pos + 1;
+    let alpha = letter(c);
+    let numeric = digit(c);
+    if (alpha) {
+        kind = 256;
+        while (pos < size) {
+            b = byte(pos);
+            let name_char = letter(b);
+            let number_char = digit(b);
+            if (!name_char && !number_char) { break; }
+            pos = pos + 1;
+        }
+    } else if (numeric) {
+        kind = 257;
+        let mut n = c - 48;
+        while (pos < size) {
+            b = byte(pos);
+            let number_char = digit(b);
+            if (!number_char) { break; }
+            if (c == 48 || n > 922337203685477580 || (n == 922337203685477580 && b > 55)) { fail(1); return; }
+            n = n * 10 + (b - 48);
+            pos = pos + 1;
+        }
+    } else if (c == 34) {
+        kind = 258;
+        while (pos < size) {
+            b = byte(pos);
+            pos = pos + 1;
+            if (b == 34) { return; }
+            if (b == 92) {
+                b = byte(pos);
+                if (b != 34 && b != 92 && b != 110 && b != 114 && b != 116) { fail(1); return; }
+                pos = pos + 1;
+            } else if (b < 32 || b > 126 || b == 63) { fail(1); return; }
+        }
+        fail(1);
+    } else if (c == 45 && b == 62) { kind = 259; pos = pos + 1; }
+    else if (c == 61 && b == 61) { kind = 260; pos = pos + 1; }
+    else if (c == 33 && b == 61) { kind = 261; pos = pos + 1; }
+    else if (c == 60 && b == 61) { kind = 262; pos = pos + 1; }
+    else if (c == 62 && b == 61) { kind = 263; pos = pos + 1; }
+    else if (c == 38 && b == 38) { kind = 264; pos = pos + 1; }
+    else if (c == 124 && b == 124) { kind = 265; pos = pos + 1; }
+    else if (c == 33 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 47 || c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125) { kind = c; }
+    else { fail(1); }
+}
+
+fn spelling(text: str) -> bool {
+    let n = text_byte_len(text);
+    if (n != pos - first) { return false; }
+    let end = text_copy_bytes(key, 0, text);
+    let mut i = 0;
+    while (i < end) {
+        if (key[i] != src[first + i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn word(text: str) -> bool {
+    if (kind != 256) { return false; }
+    return spelling(text);
+}
+
+fn eat(token: i64) -> bool {
+    if (kind != token) { return false; }
+    next();
+    return true;
+}
+
+fn need(token: i64) {
+    let ok = eat(token);
+    if (!ok) { fail(2); }
+}
+
+fn emit(text: str) {
+    if (problem != 0) { return; }
+    let n = text_byte_len(text);
+    if (used + n > 524288) { fail(3); return; }
+    used = text_copy_bytes(dst, used, text);
+}
+
+fn copy() {
+    if (problem != 0) { return; }
+    if (used + pos - first > 524288) { fail(3); return; }
+    let mut i = 0;
+    i = first;
+    while (i < pos) {
+        dst[used] = src[i];
+        used = used + 1;
+        i = i + 1;
+    }
+}
+
+fn prefix(at: i64, text: str) {
+    if (problem != 0) { return; }
+    let n = text_byte_len(text);
+    if (used + n > 524288) { fail(3); return; }
+    let mut i = 0;
+    i = used;
+    while (i > at) {
+        i = i - 1;
+        dst[i + n] = dst[i];
+    }
+    let end = text_copy_bytes(dst, at, text);
+    used = used + (end - at);
+}
+
+fn name() {
+    if (kind != 256) { fail(2); return; }
+    emit("r_"); copy(); next();
+}
+
+fn precedence(op: i64) -> i64 {
+    if (op == 265) { return 1; }
+    if (op == 264) { return 2; }
+    if (op == 60 || op == 62 || (op >= 260 && op <= 263)) { return 3; }
+    if (op == 43 || op == 45) { return 4; }
+    if (op == 42 || op == 47) { return 5; }
+    return 0;
+}
+
+fn expression(minimum: i64, depth: i64) {
+    if (depth > 64) { fail(3); return; }
+    let start = used;
+    let paren = eat(40);
+    if (paren) {
+        emit("("); expression(1, depth + 1); need(41); emit(")");
+    } else if (kind == 45 || kind == 33) {
+        if (kind == 45) { emit("rn_i64_neg("); }
+        else { emit("(!"); }
+        next(); expression(6, depth + 1); emit(")");
+    } else if (kind == 257) {
+        emit("INT64_C("); copy(); next(); emit(")");
+    } else if (kind == 258) {
+        copy(); next();
+    } else if (kind == 256) {
+        let yes = word("true");
+        let no = word("false");
+        if (yes || no) {
+            if (yes) { emit("1"); } else { emit("0"); }
+            next();
+        } else {
+            name();
+            let call = eat(40);
+            if (call) {
+                emit("(");
+                if (kind != 41) {
+                    while (problem == 0) {
+                        expression(1, depth + 1);
+                        let more = eat(44);
+                        if (!more) { break; }
+                        emit(", ");
+                    }
+                }
+                need(41); emit(")");
+            } else {
+                let index = eat(91);
+                if (index) {
+                    prefix(start, "rn_array_get("); emit(", ");
+                    expression(1, depth + 1); need(93); emit(")");
+                }
+            }
+        }
+    } else { fail(2); }
+    while (problem == 0) {
+        let op = kind;
+        let power = precedence(op);
+        if (power < minimum) { break; }
+        if (op == 43) { prefix(start, "rn_i64_add("); emit(", "); }
+        else if (op == 45) { prefix(start, "rn_i64_sub("); emit(", "); }
+        else if (op == 42) { prefix(start, "rn_i64_mul("); emit(", "); }
+        else if (op == 47) { prefix(start, "rn_i64_div("); emit(", "); }
+        else { prefix(start, "("); emit(" "); copy(); emit(" "); }
+        next(); expression(power + 1, depth + 1); emit(")");
+    }
+}
+
+fn binding(mode: i64) {
+    next(); // let
+    let mutable = word("mut");
+    if (mutable) { next(); }
+    let start = used;
+    name(); need(61);
+    let array = word("alloc_array");
+    if (mode != 2) {
+        if (array) { prefix(start, "rn_i64_array *"); }
+        else { prefix(start, "int64_t "); }
+    }
+    if (mode == 1) {
+        // Global definitions have no C initializer. The entry wrapper sets them.
+        let saved = used;
+        expression(1, 1);
+        used = saved;
+    } else {
+        emit(" = "); expression(1, 1);
+    }
+    need(59); emit(";\n");
+}
+
+fn block(depth: i64) {
+    if (depth > 64) { fail(3); return; }
+    need(123); emit("{\n");
+    while (problem == 0 && kind != 125) {
+        let declaration = word("let");
+        let branch = word("if");
+        let loop = word("while");
+        let returning = word("return");
+        let breaking = word("break");
+        let printing = word("print");
+        if (declaration) { binding(0); }
+        else if (branch) { if_tail(depth); }
+        else if (loop) {
+            emit("while (");
+            next(); need(40); expression(1, 1); need(41); emit(") ");
+            block(depth + 1);
+        } else if (returning) {
+            emit("return"); next();
+            if (kind != 59) { emit(" "); expression(1, 1); }
+            need(59); emit(";\n");
+        } else if (breaking) {
+            next(); need(59); emit("break;\n");
+        } else if (printing) {
+            next(); need(40);
+            if (kind == 258) { emit("rn_print_str("); }
+            else { emit("rn_print_i64("); }
+            expression(1, 1); need(41); need(59); emit(");\n");
+        } else if (kind == 256) {
+            let start = used;
+            name();
+            let indexed = eat(91);
+            let called = eat(40);
+            if (indexed) {
+                prefix(start, "rn_array_set("); emit(", ");
+                expression(1, 1); need(93); need(61); emit(", ");
+                expression(1, 1); emit(")");
+            } else if (called) {
+                emit("(");
+                if (kind != 41) {
+                    while (problem == 0) {
+                        expression(1, 1);
+                        let more = eat(44);
+                        if (!more) { break; }
+                        emit(", ");
+                    }
+                }
+                need(41); emit(")");
+            } else {
+                need(61); emit(" = "); expression(1, 1);
+            }
+            need(59); emit(";\n");
+        } else { fail(2); }
+    }
+    need(125); emit("}\n");
+}
+
+fn if_tail(depth: i64) {
+    if (depth > 64) { fail(3); return; }
+    next(); need(40); emit("if ("); expression(1, 1); need(41); emit(") ");
+    block(depth + 1);
+    let otherwise = word("else");
+    if (otherwise) {
+        next(); emit("else ");
+        let chained = word("if");
+        if (chained) { if_tail(depth + 1); }
+        else { block(depth + 1); }
+    }
+}
+
+fn type_name() {
+    let number_type = word("i64");
+    let bool_type = word("bool");
+    let string_type = word("str");
+    if (number_type || bool_type) { emit("int64_t "); next(); }
+    else if (string_type) { emit("const char *"); next(); }
+    else {
+        need(91);
+        let element = word("i64");
+        if (!element) { fail(2); }
+        next(); need(93); emit("rn_i64_array *");
+    }
+}
+
+fn function(prototype: bool) {
+    next();
+    let main = word("main");
+    let start = used;
+    name(); need(40); emit("(");
+    if (main) {
+        if (kind != 41 || (prototype && seen_main != 0)) { fail(2); }
+        if (prototype) { seen_main = 1; }
+    }
+    if (kind == 41) { emit("void"); }
+    else {
+        while (problem == 0) {
+            let name_start = first;
+            let name_end = pos;
+            need(256); need(58);
+            type_name();
+            let after_pos = pos;
+            let after_first = first;
+            let after_kind = kind;
+            first = name_start; pos = name_end;
+            emit("r_"); copy();
+            pos = after_pos; first = after_first; kind = after_kind;
+            let more = eat(44);
+            if (!more) { break; }
+            emit(", ");
+        }
+    }
+    need(41); emit(")");
+    let result = eat(259);
+    if (result) {
+        if (main) { fail(2); }
+        let number_type = word("i64");
+        let bool_type = word("bool");
+        if (!number_type && !bool_type) { fail(2); }
+        prefix(start, "static int64_t "); next();
+    } else { prefix(start, "static void "); }
+    if (prototype) {
+        emit(";\n"); need(123);
+        let mut braces = 0;
+        braces = 1;
+        while (problem == 0 && braces != 0) {
+            if (kind == 0) { fail(2); }
+            else {
+                if (kind == 123) { braces = braces + 1; }
+                if (kind == 125) { braces = braces - 1; }
+                next();
+            }
+        }
+    } else { emit(" "); block(1); }
+}
+
+fn globals(mode: i64) {
+    while (problem == 0) {
+        let importing = word("import");
+        let declaration = word("let");
+        if (importing) {
+            next();
+            let fs = spelling("\"fs\"");
+            let text = spelling("\"text\"");
+            if (kind != 258 || (!fs && !text)) { fail(5); }
+            need(258); need(59);
+        } else if (declaration) { binding(mode); }
+        else { break; }
+    }
+}
+
+fn functions(prototype: bool) {
+    while (problem == 0 && kind != 0) {
+        let declared = word("fn");
+        if (!declared) { fail(2); }
+        else { function(prototype); }
+    }
+}
+
+fn compile() {
+    emit("#include \"ran_runtime.h\"\n");
+    emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_array_free_owned(a)\n");
+    emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
+    emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
+    next(); globals(1); functions(true);
+    if (problem == 0 && seen_main == 0) { fail(4); }
+    emit("int main(void) {\n");
+    pos = 0; next(); globals(2);
+    emit("r_main();\nreturn 0;\n}\n");
+    functions(false);
+}
+
+fn main() {
+    size = read_bytes_into("input.rn", src);
+    compile();
+    if (problem == 0) {
+        let written = write_bytes("output.c", dst, used);
+        if (written) { print(1); }
+    } else {
+        let mut line = 0;
+        let mut column = 0;
+        let mut i = 0;
+        line = 1; column = 1;
+        while (i < error_at) {
+            if (src[i] == 10) { line = line + 1; column = 1; }
+            else { column = column + 1; }
+            i = i + 1;
+        }
+        print(problem + 100); print(line); print(column);
+    }
+    free(src); free(dst); free(key);
+}

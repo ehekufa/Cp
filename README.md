@@ -32,7 +32,9 @@ It comes with 2D (`pixel_rect`) and 3D (`scene3d`/`box3d`/`camera3d`) rendering 
 
 [Singularity](docs/singularity.md) is the build driver behind `rn`. Use `--backend native` for strict Linux x86-64 assembly, `--backend c` for C11, or `emit-asm` to inspect the assembly. The Android path delegates packaging to Gradle in GitHub Actions.
 
-## First step toward a self-hosted compiler
+## Self-hosting the Ran core
+
+The [restricted bootstrap compiler](docs/bootstrap.md) is written in Ran. `bash tools/bootstrap-check.sh` builds it with `rn` once, then checks that the resulting compiler rebuilds itself and emits byte-identical C11 across stages without `rn`, Rust or the C++ generator. This is not yet self-hosting of the full language.
 
 The CLI can use the [lexer](compiler/lexer.rn), [expression and statement parser](compiler/parser.rn), and [function-header and block parser](compiler/declarations.rn) written in Ran:
 

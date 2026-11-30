@@ -169,9 +169,10 @@ jobs:
           test "$output" = "$expected"
           test -f "$RUNNER_TEMP/player-save.json"
 
-      - name: Run compiler and CLI regression tests
+      - name: Verify reproducible self-hosting of the Ran core
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test ${{ matrix.target_args }} --all-targets
+        shell: bash
+        run: bash tools/bootstrap-check.sh
 
       - name: Compare byte-buffer C emission from the interpreter and C11
         shell: bash
@@ -521,7 +522,7 @@ jobs:
         run: |
           if ! cargo test ${{ matrix.target_args }} > "$RUNNER_TEMP/cargo-test.log" 2>&1; then
             cat "$RUNNER_TEMP/cargo-test.log"
-            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/cargo-test.log")"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()[-12000:]).decode())' "$RUNNER_TEMP/cargo-test.log")"
             for ((offset=0, part=1; offset<${#detail}; offset+=2000, part++)); do
               echo "::error title=Ran test output chunk ${part} (base64)::${detail:offset:2000}"
             done
