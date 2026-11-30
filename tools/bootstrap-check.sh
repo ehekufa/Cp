@@ -42,6 +42,8 @@ expected_cleanup=$(cargo run --quiet -- run examples/bootstrap_defer.rn --check-
 [[ $expected_cleanup == $'second\nnested\n4\ninner\n99\n7\nbare\n23\n2\n1\n2\n0\n1\n2\n3\narm\nroot' ]]
 expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leaks)
 [[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
+expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-leaks)
+[[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -73,6 +75,7 @@ compare_fixture() {
 compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
 compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
 compare_fixture "$root/examples/bootstrap_f64.rn" "$expected_float"
+compare_fixture "$root/examples/bootstrap_arrays.rn" "$expected_arrays"
 
 # A rejected input must fail in the Ran frontend (before invoking the C compiler),
 # carry its exact source location, and leave no C output.
@@ -113,7 +116,7 @@ reject 1:37 106 'enum E { A } fn main() { let x = E::B; }'
 reject 1:50 107 'enum E { A } enum F { A } fn main() { print(E::A == F::A); }'
 reject 1:51 107 'enum E { A, B } fn main() { let mut x = E::A; x = 0; }'
 reject 1:41 107 'enum E { A } enum F { A } fn main() { f(F::A); } fn f(x: E) {}'
-reject 1:12 107 'enum E { A([i64]) } fn main() {}'
+reject 1:13 102 'enum E { A([bool]) } fn main() {}'
 reject 1:26 106 'struct E { x: i64 } enum E { A } fn main() {}'
 reject 1:72 109 'enum Light { Off, On } fn main() { match Light::Off { Light::Off => {} } }'
 reject 1:44 109 'fn main() { let n = match true { true => 1 }; }'
@@ -151,6 +154,9 @@ reject 1:19 110 'fn main() { print(sqrt(4.0)); }'
 reject 1:39 107 'import "math"; fn main() { print(sqrt(4)); }'
 reject 1:25 107 'fn main() { print(match 1.0 { _ => 0 }); }'
 reject 1:54 107 'fn main() { print(match true { true => 1.0, false => 0 }); }'
+reject 1:47 107 'struct S { a: [i64] } fn main() { let s = S { a: alloc_array(1) }; }'
+reject 1:46 107 'enum E { A([i64]) } fn main() { let e = E::A(alloc_array(1)); }'
+reject 1:53 108 'fn main() { let a = alloc_array(1); let b = a; free(b); }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -167,4 +173,24 @@ status=0
 test "$status" = 1
 grep -F 'Ran array:' arrays.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer and f64 fixtures match the interpreter.\n'
+cat > array-after-free.rn <<'RAN'
+enum E { Value([i64]), }
+fn main() {
+    let owned = alloc_array(1);
+    let saved = E::Value(owned);
+    match saved {
+        E::Value(items) => {
+            free(owned);
+            print(items[0]);
+        }
+    }
+}
+RAN
+emit stage3 array-after-free.rn
+compile_c output.c array-after-free
+status=0
+./array-after-free > alias.out 2> alias.err || status=$?
+test "$status" = 1
+grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
+
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64 and array fixtures match the interpreter.\n'

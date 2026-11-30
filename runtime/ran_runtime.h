@@ -45,6 +45,8 @@ int64_t rn_array_get(rn_i64_array *array, int64_t index);
 void rn_array_set(rn_i64_array *array, int64_t index, int64_t value);
 void rn_array_assign(rn_i64_array **destination, rn_i64_array *source);
 void rn_array_take_assign(rn_i64_array **destination, rn_i64_array *source);
+/* Retain the handle, not its data: NULL and explicitly freed handles are safe to copy. */
+void rn_array_retain(rn_i64_array *array);
 void rn_array_release(rn_i64_array *array);
 void rn_array_free(rn_i64_array *array);
 void rn_array_free_owned(rn_i64_array *array);

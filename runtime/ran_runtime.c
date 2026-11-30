@@ -292,11 +292,15 @@ void rn_array_release(rn_i64_array *array) {
     }
 }
 
+void rn_array_retain(rn_i64_array *array) {
+    if (!array) return;
+    if (array->references == SIZE_MAX) rn_array_abort("переполнение счётчика ссылок массива");
+    ++array->references;
+}
+
 void rn_array_assign(rn_i64_array **destination, rn_i64_array *source) {
     if (!destination) rn_array_abort("нулевой адрес переменной массива");
-    source = rn_array_checked(source);
-    if (source->references == SIZE_MAX) rn_array_abort("переполнение счётчика ссылок массива");
-    ++source->references;
+    rn_array_retain(rn_array_checked(source));
     rn_array_release(*destination);
     *destination = source;
 }

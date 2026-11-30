@@ -42,6 +42,8 @@ let mut variant_types = alloc_array(32768);
 let mut variant_types_count = 0;
 let mut bound_fields = alloc_array(6144);
 let mut match_types = alloc_array(1024);
+let mut match_results = alloc_array(1024);
+let mut has_array = alloc_array(1537);
 let mut enums_count = 0;
 let mut variants_count = 0;
 let mut match_patterns = alloc_array(8192);
@@ -670,6 +672,85 @@ fn reserved_type() -> bool {
     return is_i64 || is_int || is_bool || is_str || is_f64 || is_true || is_false;
 }
 
+// Aggregate expressions borrow their array components. Storage slots retain
+// those references on initialization/assignment and release them at scope exit.
+fn refs_name(ty: i64) { emit("rn_refs_"); decimal(ty); }
+fn hold_name(ty: i64) { emit("rn_hold_"); decimal(ty); }
+fn set_name(ty: i64) { emit("rn_set_"); decimal(ty); }
+
+fn ref_wrappers(ty: i64) {
+    emit("static "); typing(used, ty); hold_name(ty); emit("(");
+    typing(used, ty); emit("value) { "); refs_name(ty); emit("(&value, 1); return value; }\n");
+    emit("static void "); set_name(ty); emit("(");
+    typing(used, ty); emit("*slot, "); typing(used, ty); emit("value) {\nvalue = ");
+    hold_name(ty); emit("(value); "); refs_name(ty); emit("(slot, 0); *slot = value;\n}\n");
+}
+
+fn ref_header(ty: i64) {
+    emit("static void "); refs_name(ty); emit("("); typing(used, ty);
+    emit("*value, int hold) {\n");
+}
+
+fn array_ref_helpers() {
+    ref_header(4);
+    emit("if (hold) rn_array_retain(*value); else rn_array_release(*value);\n}\n");
+    ref_wrappers(4);
+}
+
+fn struct_ref_helpers(ty: i64, first_field: i64, count: i64) {
+    ref_header(ty);
+    let mut i = 0;
+    while (i < count && problem == 0) {
+        let field = (first_field + i) * 3;
+        let member_type = fields[field + 2];
+        if (has_array[member_type] != 0) {
+            refs_name(member_type); emit("(&value->r_");
+            let mut at = 0;
+            at = fields[field];
+            let end = fields[field + 1];
+            while (at < end && problem == 0) {
+                if (used >= 524288) { fail(3); break; }
+                dst[used] = src[at]; used = used + 1; at = at + 1;
+            }
+            emit(", hold);\n");
+        }
+        i = i + 1;
+    }
+    emit("}\n"); ref_wrappers(ty);
+}
+
+fn enum_ref_helpers(ty: i64) {
+    let row = (ty - 1024) * 6;
+    let base = enums[row + 2];
+    let arity = enums[row + 3];
+    ref_header(ty); emit("switch (value->tag) {\n");
+    let mut tag = 0;
+    while (tag < arity && problem == 0) {
+        let v = (base + tag) * 4;
+        emit("case "); decimal(tag); emit(":\n");
+        let mut i = 0;
+        while (i < variants[v + 3] && problem == 0) {
+            if (variant_types[variants[v + 2] + i] == 4) {
+                emit("rn_refs_4(&value->data.v"); decimal(tag);
+                emit(".f"); decimal(i); emit(", hold);\n");
+            }
+            i = i + 1;
+        }
+        emit("break;\n"); tag = tag + 1;
+    }
+    emit("}\n}\n"); ref_wrappers(ty);
+}
+
+fn drop_binding(slot: i64, ty: i64) {
+    refs_name(ty); emit("(&"); binding_name(slot); emit(", 0);\n");
+}
+
+fn drop_at_scope_exit(slot: i64, ty: i64) {
+    let at = used;
+    drop_binding(slot, ty);
+    save_cleanup(at);
+}
+
 fn enum_decl(mode: DeclMode) {
     next();
     if (mode == DeclMode::Initialize) { skip_type_body(); return; }
@@ -684,6 +765,7 @@ fn enum_decl(mode: DeclMode) {
     next(); need(123);
     let base = variants_count;
     let payload_start = variant_types_count;
+    let mut needs_refs = false;
     while (problem == 0 && scan.kind != 125) {
         if (scan.kind != 256) { fail(2); break; }
         let count = variants_count - base;
@@ -704,8 +786,9 @@ fn enum_decl(mode: DeclMode) {
                 let offset = scan.first;
                 let ty = parse_type();
                 let tagged = payload_type(ty);
-                if (ty == 4 || (ty > 16 && ty < 1024) || tagged) { fail_at(7, offset); }
+                if ((ty > 16 && ty < 1024) || tagged) { fail_at(7, offset); }
                 if (problem != 0) { break; }
+                if (ty == 4) { needs_refs = true; }
                 variant_types[variant_types_count] = ty;
                 variant_types_count = variant_types_count + 1;
                 let more = eat(44);
@@ -730,7 +813,9 @@ fn enum_decl(mode: DeclMode) {
         enums[row + 4] = 0;
         if (payload_fields != 0) {
             enums[row + 4] = 1;
-            enum_layout(enums_count + 1024);
+            let ty = enums_count + 1024;
+            enum_layout(ty);
+            if (needs_refs) { has_array[ty] = 1; enum_ref_helpers(ty); }
         }
     }
 }
@@ -750,6 +835,7 @@ fn struct_decl(mode: DeclMode) {
     let base = fields_count;
     let mut leaves = 0;
     let mut depth = 0;
+    let mut needs_refs = false;
     while (problem == 0 && scan.kind != 125) {
         let field_at = scan.first;
         let field_end = scan.pos;
@@ -761,7 +847,7 @@ fn struct_decl(mode: DeclMode) {
         name(); need(58);
         let ty = parse_type();
         if (problem != 0) { break; }
-        if (ty == 4) { fail_at(7, field_at); break; }
+        if (has_array[ty] != 0) { needs_refs = true; }
         if (ty > 16 && ty < 1024) {
             let child = (ty - 16) * 6;
             leaves = leaves + structs[child + 4];
@@ -787,6 +873,11 @@ fn struct_decl(mode: DeclMode) {
         let row = structs_count * 6;
         structs[row] = s; structs[row + 1] = e; structs[row + 2] = base;
         structs[row + 3] = fields_count - base; structs[row + 4] = leaves; structs[row + 5] = depth;
+        if (needs_refs) {
+            let ty = structs_count + 16;
+            has_array[ty] = 1;
+            struct_ref_helpers(ty, base, fields_count - base);
+        }
     }
 }
 
@@ -1008,22 +1099,48 @@ fn match_cases(slot: i64, ty: i64, as_expr: bool, depth: i64) -> i64 {
     return result;
 }
 
+fn match_result(slot: i64) { emit("rn_match_value_"); decimal(slot); }
+
+fn match_drop(slot: i64, ty: i64) {
+    refs_name(ty); emit("(&"); match_ref(slot); emit(", 0)");
+}
+
 fn match_node(as_expr: bool, depth: i64) -> i64 {
     if (depth > 64 || match_slots >= 1024) { fail(3); return 0; }
     let slot = match_slots;
     match_slots = match_slots + 1;
     if (as_expr) { emit("(("); } else { emit("{\n"); }
-    // Parse the scrutinee first to learn its type. Insert the assignment
-    // prefix before its C expression without re-evaluating it at runtime.
     let at = used;
     let ty = match_head(depth);
     match_types[slot] = ty;
+    match_results[slot] = 0;
+    let retained = has_array[ty] != 0;
     let tail = used;
     match_ref(slot); emit(" = ");
+    if (retained) { hold_name(ty); emit("("); }
     move_tail(at, tail);
+    if (retained) { emit(")"); }
     if (as_expr) { emit("), "); } else { emit(";\n"); }
+    let cleanup_base = defers_count;
+    let bytes_base = defer_used;
+    if (retained && !as_expr) {
+        let cleanup = used;
+        match_drop(slot, ty); emit(";\n");
+        save_cleanup(cleanup);
+    }
+    if (retained && as_expr) { emit("("); match_result(slot); emit(" = "); }
     let result = match_cases(slot, ty, as_expr, depth);
-    if (as_expr) { emit(")"); } else { emit("}\n"); }
+    if (retained && as_expr) {
+        match_results[slot] = result;
+        emit("), "); match_drop(slot, ty); emit(", "); match_result(slot);
+    }
+    if (as_expr) { emit(")"); }
+    else {
+        emit_defers(cleanup_base);
+        defers_count = cleanup_base;
+        defer_used = bytes_base;
+        emit("}\n");
+    }
     return result;
 }
 
@@ -1052,6 +1169,9 @@ fn match_locals(at: i64) {
     let mut slot = 0;
     while (slot < match_slots && problem == 0) {
         typing(used, match_types[slot]); match_ref(slot); emit(";\n");
+        if (match_results[slot] != 0) {
+            typing(used, match_results[slot]); match_result(slot); emit(";\n");
+        }
         slot = slot + 1;
     }
     move_tail(at, tail);
@@ -1179,9 +1299,10 @@ fn binding(mode: DeclMode) {
     binding_name(slot);
     let init_start = used;
     emit(" = ");
+    let value_at = used;
     let mut ty = 0;
     ty = expression(1, 1);
-    if (ty == 0 || ty == 4) { fail_at(8, offset); }
+    if (ty == 0) { fail_at(8, offset); }
     if (problem != 0) { return; }
     let owner = ty == 5;
     if (owner) { ty = 4; }
@@ -1190,12 +1311,17 @@ fn binding(mode: DeclMode) {
         DeclMode::Initialize => false,
     };
     if (mode == DeclMode::Global) { used = init_start; }
+    else if (has_array[ty] != 0 && !owner) {
+        let tail = used;
+        hold_name(ty); emit("("); move_tail(value_at, tail); emit(")");
+    }
     if (declare) {
         let index = add_variable(offset, end, ty, mutable, owner);
         if (index != slot) { fail_at(6, offset); }
         typing(start, ty);
     }
     need(59); emit(";\n");
+    if (mode == DeclMode::Local && has_array[ty] != 0) { drop_at_scope_exit(slot, ty); }
 }
 
 fn statement_name() {
@@ -1216,6 +1342,7 @@ fn statement_name() {
         if (slot < 0) { fail_at(6, offset); return; }
         if (variables[slot * 5 + 3] == 0) { fail_at(8, offset); return; }
         variable_name(slot);
+        let is_field = scan.kind == 46;
         let ty = field_chain(variables[slot * 5 + 2]);
         let indexed = eat(91);
         if (indexed) {
@@ -1230,11 +1357,16 @@ fn statement_name() {
             require(1, value_type, value_at);
             emit(")");
         } else {
-            if (ty == 4) { fail_at(8, offset); return; }
-            need(61); emit(" = ");
+            if (ty == 4 && !is_field) { fail_at(8, offset); return; }
+            need(61);
+            if (has_array[ty] != 0) {
+                let tail = used;
+                set_name(ty); emit("(&"); move_tail(start, tail); emit(", ");
+            } else { emit(" = "); }
             let value_at = scan.first;
             let value_type = expression(1, 1);
             require(ty, value_type, value_at);
+            if (has_array[ty] != 0) { emit(")"); }
         }
     }
     need(59); emit(";\n");
@@ -1287,7 +1419,7 @@ fn for_tail(depth: i64) {
     vars = base;
 }
 
-// Each active defer stores a byte range in the scratch arena. Capturing the
+// Each pending defer or drop stores a byte range in the scratch arena. Capturing the
 // checked C body once preserves lexical variable identities and lets us copy
 // it onto each exit path without parsing the source again.
 fn emit_defers(base: i64) {
@@ -1325,7 +1457,6 @@ fn defer_tail(depth: i64) {
     if (defer_depth >= 16 || depth >= 64 || defers_count >= 4096) { fail(3); return; }
     next();
     let start = used;
-    let bytes_base = defer_used;
     let saved_floor = defer_loop_floor;
     defer_loop_floor = loop_depth;
     defer_depth = defer_depth + 1;
@@ -1335,8 +1466,14 @@ fn defer_tail(depth: i64) {
     } else { scoped_statement(depth + 1); }
     defer_depth = defer_depth - 1;
     defer_loop_floor = saved_floor;
+    save_cleanup(start);
+}
+
+fn save_cleanup(start: i64) {
     if (problem != 0) { return; }
-    if (bytes_base + used - start > 524288) { fail(3); return; }
+    if (defer_used + used - start > 524288) { fail(3); return; }
+    if (defers_count >= 4096) { fail(3); return; }
+    let bytes_base = defer_used;
     let mut i = 0;
     i = start;
     while (i < used) {
@@ -1430,6 +1567,17 @@ fn block(depth: i64) {
     scope_base = vars;
     need(123); emit("{\n");
     let locals = used;
+    if (depth == 1) {
+        let mut slot = 0;
+        slot = global_vars;
+        while (slot < vars && problem == 0) {
+            if (variables[slot * 5 + 2] == 4) {
+                emit("rn_refs_4(&"); binding_name(slot); emit(", 1);\n");
+                drop_at_scope_exit(slot, 4);
+            }
+            slot = slot + 1;
+        }
+    }
     while (problem == 0 && scan.kind != 125) { statement(depth); }
     if (depth == 1 && return_type != 0) {
         if (!has_return) { fail(9); }
@@ -1614,6 +1762,8 @@ fn compile() {
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
+    has_array[4] = 1;
+    array_ref_helpers();
     next(); globals(DeclMode::Global);
     global_vars = vars;
     functions(true);
@@ -1623,7 +1773,15 @@ fn compile() {
     match_slots = 0;
     scan.pos = 0; next(); globals(DeclMode::Initialize);
     match_locals(locals);
-    emit("r_main();\nreturn 0;\n}\n");
+    emit("r_main();\n");
+    let mut slot = 0;
+    slot = global_vars;
+    while (slot > 0 && problem == 0) {
+        slot = slot - 1;
+        let ty = variables[slot * 5 + 2];
+        if (has_array[ty] != 0) { drop_binding(slot, ty); }
+    }
+    emit("return 0;\n}\n");
     functions(false);
 }
 
@@ -1634,6 +1792,7 @@ fn main() {
         free(structs); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
         free(match_patterns); free(bound_fields); free(match_types);
+        free(match_results); free(has_array);
         free(defer_bytes); free(defers); free(loop_defers);
     }
     scan.size = read_bytes_into("input.rn", src);
