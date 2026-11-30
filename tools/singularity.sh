@@ -8,12 +8,14 @@ Singularity standalone · Ran to C11
 Usage:
   singularity check <entry.rn|project-directory>
   singularity emit-c <entry.rn|project-directory> [-o file.c]
+  singularity run <entry.rn|project-directory> [--check-leaks]
+                  [--link-search directory] [--link-lib name] [-- args...]
   singularity build <entry.rn|project-directory> [-o executable] [--backend c]
                     [--link-search directory] [--link-lib name]
                     [--target android-arm64|android-x86_64]
   singularity --version
-A project directory uses main.rn. The build command requires a system C
-compiler (CC); check and emit-c use only the bundled Ran compiler.
+A project directory uses main.rn. Build and run require a system C compiler
+(CC); check and emit-c use only the bundled Ran compiler. Run uses no VM.
 USAGE
 }
 
@@ -23,7 +25,7 @@ fail() { printf 'Singularity: %s\n' "$1" >&2; exit 1; }
 case ${1:-} in
     -h|--help|help) usage; exit 0 ;;
     -V|--version|version) printf 'Singularity standalone (Ran/C11)\n'; exit 0 ;;
-    check|emit-c|build) command_name=$1; shift ;;
+    check|emit-c|build|run) command_name=$1; shift ;;
     '') usage >&2; exit 2 ;;
     *) cli_error "unknown command '$1' (see --help)" ;;
 esac
@@ -54,14 +56,25 @@ source_path=
 output_path=
 options=1
 link_args=()
+program_args=()
+check_leaks=0
 target=
 android_api=23
 while (( $# )); do
     if (( options )); then
         case $1 in
-            --) options=0; shift; continue ;;
+            --)
+                shift
+                if [[ $command_name == run && -n $source_path ]]; then
+                    program_args=("$@")
+                    break
+                fi
+                options=0; continue ;;
+            --check-leaks)
+                [[ $command_name == run ]] || cli_error '--check-leaks is supported only for run'
+                check_leaks=1; shift; continue ;;
             -o)
-                [[ $command_name != check && -z $output_path && -n ${2:-} ]] || cli_error 'expected one valid -o for emit-c or build'
+                [[ ( $command_name == build || $command_name == emit-c ) && -z $output_path && -n ${2:-} ]] || cli_error 'expected one valid -o for emit-c or build'
                 output_path=$2; shift 2; continue ;;
             --backend)
                 [[ $command_name == build && ${2:-} == c ]] || cli_error 'standalone desktop build supports only --backend c'
@@ -77,10 +90,10 @@ while (( $# )); do
             --android)
                 cli_error 'use build --target android-arm64 (or android-x86_64) for a native Android executable' ;;
             --link-lib)
-                [[ $command_name == build && ${2:-} =~ ^[a-zA-Z0-9_+.-]+$ ]] || cli_error '--link-lib expects a library name for build'
+                [[ ( $command_name == build || $command_name == run ) && ${2:-} =~ ^[a-zA-Z0-9_+.-]+$ ]] || cli_error '--link-lib expects a library name for build or run'
                 link_args+=("-l$2"); shift 2; continue ;;
             --link-search)
-                [[ $command_name == build && -n ${2:-} ]] || cli_error '--link-search expects a directory for build'
+                [[ ( $command_name == build || $command_name == run ) && -n ${2:-} ]] || cli_error '--link-search expects a directory for build or run'
                 library_dir=$(absolute_path "$2")
                 [[ -d $library_dir ]] || cli_error "library directory does not exist: $2"
                 link_args+=("-L$(host_path "$library_dir")"); shift 2; continue ;;
@@ -105,7 +118,7 @@ work=$(absolute_path "$work")
 output_work=
 cleanup() {
     rm -rf -- "$work"
-    if [[ -n $output_work ]]; then rm -rf -- "$output_work"; fi
+    if [[ -n $output_work && $output_work != "$work" ]]; then rm -rf -- "$output_work"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -149,27 +162,31 @@ if [[ $command_name == check ]]; then
 fi
 
 if [[ -n $target ]]; then suffix=; fi
-if [[ -z $output_path ]]; then
-    entry_name=${source_path##*/}
-    stem=${entry_name%.*}
-    if [[ -z $stem || $stem == "$entry_name" ]]; then stem=$entry_name-ran; fi
-    output_path=${source_path%/*}/$stem
-    if [[ $command_name == emit-c ]]; then
-        output_path+=.c
-    elif [[ -n $target ]]; then
-        output_path+=-$target
-    else
-        output_path+=$suffix
-    fi
+if [[ $command_name == run ]]; then
+    output_work=$work
 else
-    output_path=$(absolute_path "$output_path")
+    if [[ -z $output_path ]]; then
+        entry_name=${source_path##*/}
+        stem=${entry_name%.*}
+        if [[ -z $stem || $stem == "$entry_name" ]]; then stem=$entry_name-ran; fi
+        output_path=${source_path%/*}/$stem
+        if [[ $command_name == emit-c ]]; then
+            output_path+=.c
+        elif [[ -n $target ]]; then
+            output_path+=-$target
+        else
+            output_path+=$suffix
+        fi
+    else
+        output_path=$(absolute_path "$output_path")
+    fi
+    [[ ! -d $output_path ]] || cli_error "output is a directory: $output_path"
+    [[ ! $output_path -ef $source_path ]] || cli_error 'output would overwrite the Ran entry file'
+    output_dir=${output_path%/*}
+    [[ -n $output_dir ]] || output_dir=/
+    [[ -d $output_dir ]] || cli_error "output directory does not exist: $output_dir"
+    output_work=$(mktemp -d "$output_dir/.singularity.XXXXXX")
 fi
-[[ ! -d $output_path ]] || cli_error "output is a directory: $output_path"
-[[ ! $output_path -ef $source_path ]] || cli_error 'output would overwrite the Ran entry file'
-output_dir=${output_path%/*}
-[[ -n $output_dir ]] || output_dir=/
-[[ -d $output_dir ]] || cli_error "output directory does not exist: $output_dir"
-output_work=$(mktemp -d "$output_dir/.singularity.XXXXXX")
 
 if [[ $command_name == emit-c ]]; then
     artifact=$output_work/program.c
@@ -213,6 +230,14 @@ else
         exit "$status"
     fi
     [[ -s $artifact ]] || fail 'C compiler did not produce an executable'
+fi
+if [[ $command_name == run ]]; then
+    if (( check_leaks )); then export RAN_CHECK_LEAKS=1; fi
+    # Program arguments are data, not POSIX paths for MSYS to rewrite.
+    if (( windows )); then export MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1; fi
+    status=0
+    "$artifact" ${program_args[@]+"${program_args[@]}"} || status=$?
+    exit "$status"
 fi
 mv -f -- "$artifact" "$output_path"
 printf '%s\n' "$output_path"

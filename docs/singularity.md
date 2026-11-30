@@ -22,6 +22,7 @@ Use an existing bootstrap executable as a trusted seed. If you do not have one, 
 cargo run -- build compiler/bootstrap.rn --backend c -o /tmp/ran-seed
 bash tools/singularity-install.sh /tmp/ran-seed ./ran-sdk
 ./ran-sdk/bin/singularity check examples/bootstrap_project
+./ran-sdk/bin/singularity run --check-leaks examples/bootstrap_project
 ./ran-sdk/bin/singularity emit-c examples/backend_conformance.rn -o program.c
 ./ran-sdk/bin/singularity build examples/backend_language_features.rn -o program
 ./program
@@ -29,7 +30,7 @@ bash tools/singularity-install.sh /tmp/ran-seed ./ran-sdk
 
 On Windows, use Git Bash with MinGW GCC and a seed with an `.exe` suffix. Choose an existing parent directory and a new SDK destination. The installer builds a successor and verifies that it emits identical C11 for its own source before publishing the SDK. The installed directory is relocatable and contains the Ran compiler, a Bash launcher, the C runtime and Unicode data, and the Ran compiler source. It no longer needs the checkout, Cargo, `rustc`, or a C++ compiler. The desktop CI artifact `singularity-standalone-<host>` contains `singularity-sdk.tar.gz`; extract it on the matching host platform to preserve executable permissions. Add the SDK's `bin` directory to `PATH` or invoke its launcher directly.
 
-`check` and `emit-c` do not invoke `CC`. `build` requires a system C11 compiler and linker (`CC`, default `cc` or `gcc` on Windows) and accepts `--link-search` and `--link-lib` for linked C ABI symbols. Use `-o` to choose an output path; otherwise output is placed beside the entry file. The launcher uses private scratch directories, formats Ran diagnostics as `file:line:byte-column`, and replaces an existing artifact only after a successful build. A directory input selects `main.rn`.
+`check` and `emit-c` do not invoke `CC`. `build` and `run` require a system C11 compiler and linker (`CC`, default `cc` or `gcc` on Windows) and accepts `--link-search` and `--link-lib` for linked C ABI symbols. `run` compiles a temporary executable, invokes it directly in the caller’s working directory without a VM or interpreter fallback, forwards arguments after `--` and returns the child status. `--check-leaks` enables the C runtime’s allocation leak check. For `build` and `emit-c`, use `-o` to choose an output path; otherwise output is placed beside the entry file. The launcher uses private scratch directories, formats Ran diagnostics as `file:line:byte-column`, and replaces an existing artifact only after a successful build. A directory input selects `main.rn`.
 
 To build another compiler using only the installed SDK:
 

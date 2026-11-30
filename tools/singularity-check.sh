@@ -59,9 +59,7 @@ cmp -- self-before.c self-after.c
 
 compile_and_compare() {
     local name=$1 expected=$2 actual
-    local executable=./compiled$suffix
-    "$standalone" build "../$name.rn" -o "$executable" >/dev/null
-    actual=$("$executable" | tr -d '\r')
+    actual=$("$standalone" run --check-leaks "../$name.rn" | tr -d '\r')
     if [[ $actual != "$expected" ]]; then
         printf '%s expected:\n%s\nActual:\n%s\n' "$name" "$expected" "$actual" >&2
         return 1
@@ -82,6 +80,54 @@ same_lines() {
 same_lines $'Main starts two workers:\nWorker A is running\n100\nWorker B is running\n200\nMain continues while workers run' \
     "$("./tasks$suffix" | tr -d '\r')"
 
+# Native run preserves the caller's cwd, exact argument bytes (including an
+# empty argument), and child failures; it does not publish a local executable.
+cat > args.rn <<'RN'
+import "process";
+import "fs";
+fn main() {
+    let data = alloc_array(32);
+    defer free(data);
+    let first = argument_into(0, data);
+    print(first);
+    print(data[0]);
+    print(argument_into(1, data));
+    print(argument_into(2, data));
+    let third = argument_into(3, data);
+    print(third);
+    print(argument_into(4, data));
+    write_bytes("run-marker", data, 1);
+}
+RN
+args_output=$("$standalone" run args.rn -- '/a path' '' --literal 'é' | tr -d '\r')
+[[ $args_output == $'7\n47\n0\n9\n2\n-1' ]]
+[[ -s run-marker && ! -e args && ! -e args.exe ]]
+cat > leak.rn <<'RN'
+fn main() { let leaked = alloc_array(1); }
+RN
+status=0
+RAN_CHECK_LEAKS=0 "$standalone" run leak.rn --check-leaks > run.out 2> run.err || status=$?
+[[ $status == 1 ]]
+grep -F 'Ran leak detector: 1' run.err
+
+mkdir -p -- 'arena example/include'
+cp -- "$root/examples/arena_project/main.rn" 'arena example/'
+cp -- "$sdk/share/singularity/include/arena.rh" 'arena example/include/'
+arena_output=$("$standalone" run --check-leaks 'arena example' | tr -d '\r')
+[[ $arena_output == $'cleanup\n42\ncleanup\n-1\nnot initialized\ntrue\ntrue\n79\nfalse\nfull\ntrue\ntrue\nfalse\n0' ]]
+
+# Different enum declarations are nominally distinct across a call boundary.
+cat > enum-mismatch.rn <<'RN'
+enum A { Ok(i64) }
+enum B { Ok(i64) }
+fn consume(value: A) {}
+fn main() { consume(B::Ok(1)); }
+RN
+status=0
+CC=false "$standalone" run enum-mismatch.rn > run.out 2> run.err || status=$?
+[[ $status == 1 && ! -s run.out ]]
+grep -F 'error: incompatible type (Ran 107)' run.err
+
 # Directory entry points, paths with spaces, default output naming, and a C
 # library linked from the caller's relative search directory.
 "$standalone" build '../project sources' >/dev/null
@@ -97,6 +143,8 @@ if (( windows )); then cc=${CC:-gcc}; fi
     "$(host_path "$work/link libs/library.o")"
 "$standalone" build ../ffi_linked.rn --link-search '../link libs' --link-lib ran_stage_test -o "linked$suffix" >/dev/null
 [[ $("./linked$suffix" | tr -d '\r') == 42 ]]
+ffi_output=$("$standalone" run ../ffi_linked.rn --link-search '../link libs' --link-lib ran_stage_test | tr -d '\r')
+[[ $ffi_output == 42 ]]
 
 # An invalid source cannot invoke CC or overwrite a prior artifact. A failed
 # linker also cannot overwrite it. Test both independently of the toolchain.
