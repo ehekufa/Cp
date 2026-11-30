@@ -10,6 +10,7 @@ Usage:
   singularity emit-c <entry.rn|project-directory> [-o file.c]
   singularity build <entry.rn|project-directory> [-o executable] [--backend c]
                     [--link-search directory] [--link-lib name]
+                    [--target android-arm64|android-x86_64]
   singularity --version
 A project directory uses main.rn. The build command requires a system C
 compiler (CC); check and emit-c use only the bundled Ran compiler.
@@ -53,6 +54,8 @@ source_path=
 output_path=
 options=1
 link_args=()
+target=
+android_api=23
 while (( $# )); do
     if (( options )); then
         case $1 in
@@ -63,8 +66,16 @@ while (( $# )); do
             --backend)
                 [[ $command_name == build && ${2:-} == c ]] || cli_error 'standalone desktop build supports only --backend c'
                 shift 2; continue ;;
+            --target)
+                [[ $command_name == build && -z $target ]] || cli_error '--target is supported once, for build'
+                case ${2:-} in
+                    android-arm64) target=aarch64-linux-android ;;
+                    android-x86_64) target=x86_64-linux-android ;;
+                    *) cli_error '--target expects android-arm64 or android-x86_64' ;;
+                esac
+                shift 2; continue ;;
             --android)
-                cli_error 'Android is not supported by the standalone desktop driver; use the existing rn build --android' ;;
+                cli_error 'use build --target android-arm64 (or android-x86_64) for a native Android executable' ;;
             --link-lib)
                 [[ $command_name == build && ${2:-} =~ ^[a-zA-Z0-9_+.-]+$ ]] || cli_error '--link-lib expects a library name for build'
                 link_args+=("-l$2"); shift 2; continue ;;
@@ -137,12 +148,19 @@ if [[ $command_name == check ]]; then
     exit 0
 fi
 
+if [[ -n $target ]]; then suffix=; fi
 if [[ -z $output_path ]]; then
     entry_name=${source_path##*/}
     stem=${entry_name%.*}
     if [[ -z $stem || $stem == "$entry_name" ]]; then stem=$entry_name-ran; fi
     output_path=${source_path%/*}/$stem
-    if [[ $command_name == emit-c ]]; then output_path+=.c; else output_path+=$suffix; fi
+    if [[ $command_name == emit-c ]]; then
+        output_path+=.c
+    elif [[ -n $target ]]; then
+        output_path+=-$target
+    else
+        output_path+=$suffix
+    fi
 else
     output_path=$(absolute_path "$output_path")
 fi
@@ -158,7 +176,25 @@ if [[ $command_name == emit-c ]]; then
     cp -- "$work/output.c" "$artifact"
 else
     artifact=$output_work/program$suffix
-    if (( windows )); then
+    target_args=()
+    if [[ -n $target ]]; then
+        ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+        if [[ -z $ndk ]]; then
+            android_sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}
+            [[ -n $android_sdk ]] || cli_error 'set ANDROID_NDK_HOME (or ANDROID_SDK_ROOT with NDK 27.2.12479018 installed)'
+            ndk=$android_sdk/ndk/27.2.12479018
+        fi
+        case $os in
+            Linux) ndk_host=linux-x86_64; ndk_cc=clang ;;
+            Darwin) ndk_host=darwin-x86_64; ndk_cc=clang ;;
+            *) ndk_host=windows-x86_64; ndk_cc=clang.exe ;;
+        esac
+        ndk=$(absolute_path "$ndk")
+        cc=$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/$ndk_cc
+        [[ -x $cc ]] || cli_error "Android NDK Clang not found: $cc"
+        target_args=("--target=$target$android_api" -fPIE -pie -Wl,-z,max-page-size=16384)
+        system_libs=(-pthread -lm -ldl)
+    elif (( windows )); then
         cc=${CC:-gcc}
         system_libs=()
     else
@@ -168,7 +204,7 @@ else
     fi
     runtime=$sdk/runtime
     status=0
-    "$cc" -std=c11 -O2 -ffp-contract=off -I "$(host_path "$runtime")" \
+    "$cc" ${target_args[@]+"${target_args[@]}"} -std=c11 -O2 -ffp-contract=off -I "$(host_path "$runtime")" \
         "$(host_path "$work/output.c")" "$(host_path "$runtime/ran_runtime.c")" \
         ${link_args[@]+"${link_args[@]}"} ${system_libs[@]+"${system_libs[@]}"} \
         -o "$(host_path "$artifact")" || status=$?

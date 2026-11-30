@@ -37,7 +37,7 @@ To build another compiler using only the installed SDK:
 ./ran-sdk/bin/singularity build ./ran-sdk/share/singularity/bootstrap.rn -o ./ran-next
 ```
 
-The stage-only check (`bash tools/singularity-check.sh <seed>`) relocates the package, builds another compiler, compares self-translation byte for byte, and tests all seven shared `backend_*.rn` fixtures outside the checkout with Rust and C++ commands blocked. See [bootstrap.md](bootstrap.md) for the supported language subset. This SDK does **not** implement `--backend native`, `emit-asm`, or `--android`, and does not replace the production `rn` or any system compiler/linker.
+The stage-only check (`bash tools/singularity-check.sh <seed>`) relocates the package, builds another compiler, compares self-translation byte for byte, and tests all seven shared `backend_*.rn` fixtures outside the checkout with Rust and C++ commands blocked. See [bootstrap.md](bootstrap.md) for the supported language subset. This SDK does not implement `--backend native` or `emit-asm`, and does not replace the production `rn` or any system compiler/linker. Its Android targets use the NDK, as described below.
 
 ## Android and GitHub Actions
 
@@ -48,3 +48,35 @@ The APK links native Android host libraries and packages `.rn` assets. The host 
 ## Design influences
 
 The Zig-style ideas used here are explicit capability selection, distinguishable build failures and checked arithmetic. The Odin-style resource model keeps allocation and cleanup under the caller's control (`alloc_array`, `defer`, and explicit [text buffers](stdlib-text.md)), with a narrow C/host boundary. These are independently implemented ideas, not code copied from Zig or Odin. The [self-hosting roadmap](zig-odin-direction.md) tracks what remains.
+
+## Android AOT (native console programs)
+
+The standalone SDK can cross-compile its [supported Ran core](bootstrap.md) into
+an Android PIE executable. Install Android NDK 27.2.12479018 in the SDK, or set
+`ANDROID_NDK_HOME` to a compatible NDK directory. The targets are `android-arm64`
+(`arm64-v8a`) and `android-x86_64` (`x86_64`); both target Android API 23 or newer.
+`--target` uses NDK Clang, not the desktop `CC`.
+
+```sh
+./ran-sdk/bin/singularity build examples/android_aot.rn --target android-arm64 -o ran-aot
+adb push ran-aot /data/local/tmp/ran-aot
+adb shell chmod 755 /data/local/tmp/ran-aot
+adb shell /data/local/tmp/ran-aot
+```
+
+Use `android-x86_64` for an x86-64 emulator. For an installable, debug-signed APK
+with both ABIs, run this from the checkout with JDK 17, Gradle 8.9 and Android
+SDK/build-tools 35 installed (`GRADLE` can point to the executable):
+
+```sh
+bash tools/singularity-android-apk.sh ./ran-sdk/bin/singularity examples/android_aot.rn ./singularity-aot.apk
+adb install -r ./singularity-aot.apk
+adb shell am start -n dev.ran.aot/.MainActivity
+```
+
+This APK runs the packaged native executable as a child process, shows its stdout,
+stderr and exit status, and does not contain Ran source assets or Rust/JNI
+interpreter libraries. It is a console host for trusted programs, not a port of
+cgui, the playground, or the repository's default game. The existing `rn build
+--android` interpreter route and its release signing are unchanged. The AOT
+packager does not bundle project assets or custom native libraries.
