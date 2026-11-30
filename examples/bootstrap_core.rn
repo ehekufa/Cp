@@ -4,6 +4,7 @@ struct Point { x: i64, y: int, };
 struct Shape { point: Point, label: str, visibility: Visibility, }
 let default_shape = Shape { visibility: Visibility::Hidden(), point: Point { y: 8, x: 5 }, label: "origin", };
 let mut step = 4;
+let mut visits = 0;
 let mut values = alloc_array(3);
 
 fn main() {
@@ -32,6 +33,21 @@ fn main() {
     shape.visibility = toggle(before);
     print(shape.visibility == Visibility::Visible);
     print(before != shape.visibility);
+    let picked = match record_visit() {
+        -2 | -1 => match shape.label { "updated" => 31, _ => 0, },
+        _ => record_visit(),
+    };
+    print(picked);
+    print(visits);
+    let pair = (match true { true => 5, false => 0 }) + (match false { false => 6, _ => 0 });
+    print(pair);
+    for (let mut j = 0; j < 3; j = j + 1) {
+        match j {
+            0 => continue;
+            1 => print("step");
+            _ => { break; }
+        }
+    }
     free(values);
 }
 
@@ -43,6 +59,13 @@ fn label(ok: bool) -> str {
 }
 
 fn toggle(value: Visibility) -> Visibility {
-    if (value == Visibility::Hidden) { return Visibility::Visible(); }
-    return Visibility::Hidden;
+    return match value {
+        Visibility::Hidden() => Visibility::Visible,
+        Visibility::Visible => Visibility::Hidden,
+    };
+}
+
+fn record_visit() -> i64 {
+    visits = visits + 1;
+    return -2;
 }

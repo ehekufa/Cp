@@ -38,6 +38,10 @@ let mut enums = alloc_array(2052);
 let mut variants = alloc_array(8192);
 let mut enums_count = 0;
 let mut variants_count = 0;
+let mut match_patterns = alloc_array(8192);
+let mut patterns_used = 0;
+let mut match_slots = 0;
+let mut allow_struct_literal = true;
 
 fn fail_at(code: i64, offset: i64) {
     if (problem == 0) { problem = code; error_at = offset; }
@@ -115,6 +119,8 @@ fn next() {
     else if (c == 38 && b == 38) { scan.kind = 264; scan.pos = scan.pos + 1; }
     else if (c == 124 && b == 124) { scan.kind = 265; scan.pos = scan.pos + 1; }
     else if (c == 58 && b == 58) { scan.kind = 266; scan.pos = scan.pos + 1; }
+    else if (c == 61 && b == 62) { scan.kind = 267; scan.pos = scan.pos + 1; }
+    else if (c == 124) { scan.kind = 268; }
     else if (c == 33 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 46 || c == 47 || c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125) { scan.kind = c; }
     else { fail(1); }
 }
@@ -299,10 +305,12 @@ fn argument_type(id: i64, index: i64) -> i64 {
 
 fn result_type(id: i64) -> i64 {
     if (id > 0) { return signatures[id * 5 + 2]; }
-    if (id == -1) { return 5; }
-    if (id == -2) { return 0; }
-    if (id == -6) { return 2; }
-    return 1;
+    match id {
+        -1 => { return 5; }
+        -2 => { return 0; }
+        -6 => { return 2; }
+        _ => { return 1; }
+    }
 }
 
 fn require(expected: i64, actual: i64, offset: i64) {
@@ -464,15 +472,20 @@ fn unit_arguments() {
     }
 }
 
-fn enum_value(s: i64, e: i64) -> i64 {
-    let ty = enum_type(s, e);
-    if (ty == 0) { fail_at(6, s); return 0; }
+fn enum_tag(ty: i64) -> i64 {
     if (scan.kind != 256) { fail(2); return 0; }
     let row = (ty - 1024) * 4;
     let index = variant_index(enums[row + 2], enums[row + 3], scan.first, scan.pos);
     if (index < 0) { fail(6); return 0; }
     next();
     unit_arguments();
+    return index;
+}
+
+fn enum_value(s: i64, e: i64) -> i64 {
+    let ty = enum_type(s, e);
+    if (ty == 0) { fail_at(6, s); return 0; }
+    let index = enum_tag(ty);
     emit("INT64_C("); decimal(index); emit(")");
     return ty;
 }
@@ -604,6 +617,196 @@ fn precedence(op: i64) -> i64 {
     return 0;
 }
 
+fn scalar_match_type(ty: i64) -> bool { return (ty >= 1 && ty <= 3) || ty > 1024; }
+
+fn match_ref(slot: i64, ty: i64) {
+    emit("rn_matches["); decimal(slot);
+    if (ty == 3) { emit("].s"); } else { emit("].i"); }
+}
+
+fn remember_pattern(base: i64, ty: i64, value: i64, end: i64, offset: i64) {
+    if (problem != 0) { return; }
+    let mut i = 0;
+    i = base;
+    while (i < patterns_used) {
+        let before = match_patterns[i * 2];
+        let mut duplicate = before == value;
+        if (ty == 3) { duplicate = same(value, end, before, match_patterns[i * 2 + 1]); }
+        if (duplicate) { fail_at(6, offset); return; }
+        i = i + 1;
+    }
+    if (patterns_used >= 4096) { fail_at(3, offset); return; }
+    match_patterns[patterns_used * 2] = value;
+    match_patterns[patterns_used * 2 + 1] = end;
+    patterns_used = patterns_used + 1;
+}
+
+fn match_pattern(slot: i64, ty: i64, base: i64) {
+    let offset = scan.first;
+    let yes = word("true");
+    let no = word("false");
+    let minus = eat(45);
+    if (minus || scan.kind == 257) {
+        require(1, ty, offset);
+        if (scan.kind != 257) { fail(2); return; }
+        let mut value = 0;
+        let mut i = 0;
+        i = scan.first;
+        while (i < scan.pos) { value = value * 10 + (src[i] - 48); i = i + 1; }
+        if (minus) { value = -value; }
+        remember_pattern(base, ty, value, 0, offset);
+        match_ref(slot, ty); emit(" == ");
+        if (minus) { emit("-"); }
+        emit("INT64_C("); copy(); next(); emit(")");
+    } else if (scan.kind == 258) {
+        require(3, ty, offset);
+        remember_pattern(base, ty, scan.first, scan.pos, offset);
+        emit("strcmp("); match_ref(slot, ty); emit(", "); copy(); next(); emit(") == 0");
+    } else if (yes || no) {
+        require(2, ty, offset);
+        let mut value = 0;
+        if (yes) { value = 1; }
+        remember_pattern(base, ty, value, 0, offset);
+        match_ref(slot, ty); emit(" == "); decimal(value); next();
+    } else if (scan.kind == 256) {
+        let pattern_type = enum_type(scan.first, scan.pos);
+        if (pattern_type == 0) { fail(6); return; }
+        require(ty, pattern_type, offset);
+        next(); need(266);
+        let tag = enum_tag(pattern_type);
+        remember_pattern(base, ty, tag, 0, offset);
+        match_ref(slot, ty); emit(" == "); decimal(tag);
+    } else { fail(2); }
+}
+
+fn match_head(depth: i64) -> i64 {
+    next();
+    let parenthesized = eat(40);
+    let saved = allow_struct_literal;
+    allow_struct_literal = parenthesized;
+    let offset = scan.first;
+    let ty = expression(1, depth);
+    allow_struct_literal = saved;
+    if (parenthesized) { need(41); }
+    let valid = scalar_match_type(ty);
+    if (!valid) { fail_at(7, offset); }
+    need(123);
+    return ty;
+}
+
+fn match_cases(slot: i64, ty: i64, as_expr: bool, depth: i64) -> i64 {
+    let base = patterns_used;
+    let mut arm_count = 0;
+    let mut has_default = false;
+    let mut result = 0;
+    while (problem == 0 && scan.kind != 125) {
+        if (as_expr) { emit("(("); }
+        else if (arm_count == 0) { emit("if ("); }
+        else { emit("else if ("); }
+        let wildcard = word("_");
+        if (wildcard) {
+            has_default = true;
+            next(); emit("1");
+            if (scan.kind == 268) { fail(9); }
+        } else {
+            while (problem == 0) {
+                let invalid = word("_");
+                if (invalid) { fail(9); break; }
+                match_pattern(slot, ty, base);
+                let alternative = eat(268);
+                if (!alternative) { break; }
+                emit(" || ");
+            }
+        }
+        need(267);
+        let offset = scan.first;
+        if (as_expr) {
+            emit(") ");
+            // Write the C conditional operator without a question mark in a Ran string.
+            if (used >= 524288) { fail(3); }
+            else if (problem == 0) { dst[used] = 63; used = used + 1; }
+            emit(" ");
+            let arm_type = expression(1, depth);
+            let valid = scalar_match_type(arm_type);
+            if (!valid) { fail_at(7, offset); }
+            if (arm_count == 0) { result = arm_type; }
+            else { require(result, arm_type, offset); }
+            emit(" : ");
+        } else {
+            emit(") ");
+            if (scan.kind == 123) { block(depth); }
+            else {
+                let saved_base = scope_base;
+                scope_base = vars;
+                emit("{\n"); statement(depth); emit("}\n");
+                vars = scope_base;
+                scope_base = saved_base;
+            }
+        }
+        arm_count = arm_count + 1;
+        let comma = eat(44);
+        if (as_expr && !comma) { break; }
+    }
+    let seen = patterns_used - base;
+    patterns_used = base;
+    if (arm_count == 0) { fail(9); }
+    if (!has_default) {
+        if (ty > 1024 && seen != enums[(ty - 1024) * 4 + 3]) { fail(9); }
+        if (as_expr && (ty == 1 || ty == 3 || (ty == 2 && seen != 2))) { fail(9); }
+    }
+    need(125);
+    if (as_expr) {
+        if (result == 3) { emit("((const char *)0)"); }
+        else { emit("INT64_C(0)"); }
+        while (arm_count > 0 && problem == 0) { emit(")"); arm_count = arm_count - 1; }
+    }
+    return result;
+}
+
+fn match_node(as_expr: bool, depth: i64) -> i64 {
+    if (depth > 64 || match_slots >= 1024) { fail(3); return 0; }
+    let slot = match_slots;
+    match_slots = match_slots + 1;
+    if (as_expr) { emit("(("); } else { emit("{\n"); }
+    // Parse the scrutinee first to learn its type. Insert the assignment
+    // prefix before its C expression without re-evaluating it at runtime.
+    let at = used;
+    let ty = match_head(depth);
+    let tail = used;
+    match_ref(slot, ty); emit(" = ");
+    move_tail(at, tail);
+    if (as_expr) { emit("), "); } else { emit(";\n"); }
+    let result = match_cases(slot, ty, as_expr, depth);
+    if (as_expr) { emit(")"); } else { emit("}\n"); }
+    return result;
+}
+
+fn reverse_bytes(start: i64, end: i64) {
+    let mut i = 0;
+    let mut j = 0;
+    i = start;
+    j = end - 1;
+    while (i < j) {
+        let byte_at_i = dst[i];
+        dst[i] = dst[j]; dst[j] = byte_at_i;
+        i = i + 1; j = j - 1;
+    }
+}
+
+fn move_tail(at: i64, tail: i64) {
+    if (problem != 0) { return; }
+    reverse_bytes(at, tail);
+    reverse_bytes(tail, used);
+    reverse_bytes(at, used);
+}
+
+fn match_locals(at: i64) {
+    if (match_slots == 0 || problem != 0) { return; }
+    let tail = used;
+    emit("struct rn_match_slot rn_matches["); decimal(match_slots); emit("];\n");
+    move_tail(at, tail);
+}
+
 fn expression(minimum: i64, depth: i64) -> i64 {
     if (depth > 64) { fail(3); return 0; }
     let start = used;
@@ -625,9 +828,11 @@ fn expression(minimum: i64, depth: i64) -> i64 {
     } else if (scan.kind == 258) {
         ty = 3; copy(); next();
     } else if (scan.kind == 256) {
+        let select = word("match");
         let yes = word("true");
         let no = word("false");
-        if (yes || no) {
+        if (select) { ty = match_node(true, depth + 1); }
+        else if (yes || no) {
             ty = 2;
             if (yes) { emit("1"); } else { emit("0"); }
             next();
@@ -647,7 +852,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
                 let aggregate = struct_type(offset, end);
                 if (scan.kind == 266) {
                     next(); ty = enum_value(offset, end);
-                } else if (aggregate != 0 && scan.kind == 123) {
+                } else if (allow_struct_literal && aggregate != 0 && scan.kind == 123) {
                     next();
                     struct_literal(aggregate, depth + 1);
                     ty = aggregate;
@@ -723,8 +928,12 @@ fn binding(mode: DeclMode) {
     if (problem != 0) { return; }
     let owner = ty == 5;
     if (owner) { ty = 4; }
+    let declare = match mode {
+        DeclMode::Local | DeclMode::Global => true,
+        DeclMode::Initialize => false,
+    };
     if (mode == DeclMode::Global) { used = init_start; }
-    if (mode != DeclMode::Initialize) {
+    if (declare) {
         let index = add_variable(offset, end, ty, mutable, owner);
         if (index != slot) { fail_at(6, offset); }
         typing(start, ty);
@@ -823,55 +1032,61 @@ fn for_tail(depth: i64) {
     vars = base;
 }
 
+fn statement(depth: i64) {
+    let offset = scan.first;
+    let declaration = word("let");
+    let branch = word("if");
+    let loop = word("while");
+    let counted = word("for");
+    let returning = word("return");
+    let breaking = word("break");
+    let continuing = word("continue");
+    let printing = word("print");
+    let select = word("match");
+    if (declaration) { binding(DeclMode::Local); }
+    else if (branch) { if_tail(depth); }
+    else if (counted) { for_tail(depth); }
+    else if (select) { let unused = match_node(false, depth + 1); }
+    else if (loop) {
+        emit("while ("); next(); condition(); emit(") ");
+        loop_depth = loop_depth + 1;
+        block(depth + 1);
+        loop_depth = loop_depth - 1;
+    } else if (returning) {
+        emit("return"); next();
+        if (scan.kind != 59) {
+            if (return_type == 0) { fail_at(9, offset); }
+            emit(" ");
+            let actual = expression(1, 1);
+            require(return_type, actual, offset);
+            has_return = true;
+        } else if (return_type != 0) { fail_at(9, offset); }
+        need(59); emit(";\n");
+    } else if (breaking || continuing) {
+        if (loop_depth == 0) { fail_at(9, offset); }
+        copy(); next(); need(59); emit(";\n");
+    } else if (printing) {
+        next(); need(40);
+        let print_start = used;
+        let ty = expression(1, 1);
+        if (ty == 3) { prefix(print_start, "rn_print_str("); }
+        else if (ty == 2) { prefix(print_start, "rn_print_bool("); }
+        else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
+        else { fail_at(7, offset); }
+        need(41); need(59); emit(");\n");
+    } else if (scan.kind == 256) { statement_name(); }
+    else if (scan.kind == 123) { block(depth + 1); }
+    else { fail(2); }
+}
+
 fn block(depth: i64) {
     if (depth > 64) { fail(3); return; }
     let outer = scope_base;
     scope_base = vars;
     need(123); emit("{\n");
-    while (problem == 0 && scan.kind != 125) {
-        let offset = scan.first;
-        let declaration = word("let");
-        let branch = word("if");
-        let loop = word("while");
-        let counted = word("for");
-        let returning = word("return");
-        let breaking = word("break");
-        let continuing = word("continue");
-        let printing = word("print");
-        if (declaration) { binding(DeclMode::Local); }
-        else if (branch) { if_tail(depth); }
-        else if (counted) { for_tail(depth); }
-        else if (loop) {
-            emit("while ("); next(); condition(); emit(") ");
-            loop_depth = loop_depth + 1;
-            block(depth + 1);
-            loop_depth = loop_depth - 1;
-        } else if (returning) {
-            emit("return"); next();
-            if (scan.kind != 59) {
-                if (return_type == 0) { fail_at(9, offset); }
-                emit(" ");
-                let actual = expression(1, 1);
-                require(return_type, actual, offset);
-                has_return = true;
-            } else if (return_type != 0) { fail_at(9, offset); }
-            need(59); emit(";\n");
-        } else if (breaking || continuing) {
-            if (loop_depth == 0) { fail_at(9, offset); }
-            copy(); next(); need(59); emit(";\n");
-        } else if (printing) {
-            next(); need(40);
-            let print_start = used;
-            let ty = expression(1, 1);
-            if (ty == 3) { prefix(print_start, "rn_print_str("); }
-            else if (ty == 2) { prefix(print_start, "rn_print_bool("); }
-            else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
-            else { fail_at(7, offset); }
-            need(41); need(59); emit(");\n");
-        } else if (scan.kind == 256) { statement_name(); }
-        else if (scan.kind == 123) { block(depth + 1); }
-        else { fail(2); }
-    }
+    let locals = used;
+    while (problem == 0 && scan.kind != 125) { statement(depth); }
+    if (depth == 1) { match_locals(locals); }
     if (depth == 1 && return_type != 0) {
         if (!has_return) { fail(9); }
         emit("rn_missing_return(\"bootstrap function\");\nreturn 0;\n");
@@ -1000,6 +1215,7 @@ fn function(prototype: bool) {
         return_type = ty;
         in_main = main;
         has_return = false;
+        match_slots = 0;
         emit(" "); block(1);
         vars = saved;
     }
@@ -1037,6 +1253,7 @@ fn functions(prototype: bool) {
 
 fn compile() {
     emit("#include \"ran_runtime.h\"\n#include <string.h>\n");
+    emit("struct rn_match_slot { int64_t i; const char *s; };\n");
     emit("static void rn_bootstrap_release_slot(rn_i64_array **slot) { rn_array_free_owned(*slot); *slot = NULL; }\n");
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
@@ -1046,7 +1263,10 @@ fn compile() {
     functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
     emit("int main(void) {\n");
+    let locals = used;
+    match_slots = 0;
     scan.pos = 0; next(); globals(DeclMode::Initialize);
+    match_locals(locals);
     emit("r_main();\nreturn 0;\n}\n");
     functions(false);
 }
@@ -1072,5 +1292,5 @@ fn main() {
     free(src); free(dst); free(key);
     free(variables); free(signatures); free(parameters);
     free(structs); free(fields); free(literal_marks);
-    free(enums); free(variants);
+    free(enums); free(variants); free(match_patterns);
 }

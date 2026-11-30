@@ -37,7 +37,7 @@ emit() {
 cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue' ]]
+[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -102,6 +102,15 @@ reject 1:51 107 'enum E { A, B } fn main() { let mut x = E::A; x = 0; }'
 reject 1:41 107 'enum E { A } enum F { A } fn main() { f(F::A); } fn f(x: E) {}'
 reject 1:12 102 'enum E { A(i64) } fn main() {}'
 reject 1:26 106 'struct E { x: i64 } enum E { A } fn main() {}'
+reject 1:72 109 'enum Light { Off, On } fn main() { match Light::Off { Light::Off => {} } }'
+reject 1:44 109 'fn main() { let n = match true { true => 1 }; }'
+reject 1:38 109 'fn main() { let n = match 2 { 2 => 1 }; }'
+reject 1:51 107 'fn main() { let n = match false { true => 1, _ => "bad" }; }'
+reject 1:28 106 'fn main() { match 0 { -0 | 0 => {} } }'
+reject 1:36 106 'fn main() { match "a" { "a" => {}, "a" => {} } }'
+reject 1:58 107 'enum A { Yes } enum B { Yes } fn main() { match A::Yes { B::Yes => {} } }'
+reject 1:28 109 'fn main() { match true { _ | true => {} } }'
+reject 1:22 109 'fn main() { match 0 {} }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
