@@ -10,7 +10,7 @@ let mut scan = Scanner { size: 0, pos: 0, first: 0, kind: 0 };
 
 let mut src = alloc_array(65536);
 let mut dst = alloc_array(524288);
-let mut key = alloc_array(64);
+let mut key = alloc_array(309);
 let mut used = 0;
 let mut problem = 0;
 let mut error_at = 0;
@@ -29,6 +29,7 @@ let mut return_type = 0;
 let mut has_return = false;
 let mut has_text = false;
 let mut has_fs = false;
+let mut has_math = false;
 let mut structs = alloc_array(3078);
 let mut fields = alloc_array(12288);
 let mut literal_marks = alloc_array(4096);
@@ -70,6 +71,86 @@ fn byte(offset: i64) -> i64 {
 fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
 fn letter(c: i64) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95; }
 
+fn scan_digits() {
+    while (scan.pos < scan.size) {
+        let c = byte(scan.pos);
+        let numeric = digit(c);
+        if (!numeric) { break; }
+        scan.pos = scan.pos + 1;
+    }
+}
+
+fn finite_decimal(integer_end: i64, mantissa_end: i64, exponent: i64) -> bool {
+    let mut at = 0;
+    at = scan.first;
+    while (at < mantissa_end && (src[at] == 48 || src[at] == 46)) { at = at + 1; }
+    if (at == mantissa_end) { return true; }
+    let mut order = integer_end - at;
+    if (at < integer_end) { order = order - 1; }
+    order = order + exponent;
+    if (order < 308) { return true; }
+    if (order > 308) { return false; }
+    // Round-to-nearest overflow starts at the midpoint 2^1024 - 2^970.
+    // Compare normalized decimal digits exactly at that boundary.
+    let limit = text_copy_bytes(key, 0, "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792");
+    let mut i = 0;
+    while (i < limit) {
+        if (at < mantissa_end && src[at] == 46) { at = at + 1; }
+        let mut c = 48;
+        if (at < mantissa_end) { c = src[at]; at = at + 1; }
+        if (c != key[i]) { return c < key[i]; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn scan_number() {
+    scan_digits();
+    let integer_end = scan.pos;
+    let dot = byte(scan.pos);
+    let after_dot = byte(scan.pos + 1);
+    let fraction_digit = digit(after_dot);
+    let fraction = dot == 46 && fraction_digit;
+    if (fraction) { scan.pos = scan.pos + 1; scan_digits(); }
+    let mantissa_end = scan.pos;
+    let marker = byte(scan.pos);
+    let has_exponent = marker == 69 || marker == 101;
+    if (fraction || has_exponent) {
+        scan.kind = 269;
+        let mut exponent = 0;
+        if (has_exponent) {
+            scan.pos = scan.pos + 1;
+            let sign = byte(scan.pos);
+            if (sign == 43 || sign == 45) { scan.pos = scan.pos + 1; }
+            let exponent_start = scan.pos;
+            scan_digits();
+            if (scan.pos == exponent_start) { fail(1); return; }
+            let mut i = 0;
+            i = exponent_start;
+            // Saturation is above the length of any mantissa accepted here.
+            while (i < scan.pos && exponent <= 100000) {
+                exponent = exponent * 10 + (src[i] - 48);
+                i = i + 1;
+            }
+            if (sign == 45) { exponent = -exponent; }
+        }
+        let finite = finite_decimal(integer_end, mantissa_end, exponent);
+        if (!finite) { fail(1); }
+    } else {
+        scan.kind = 257;
+        if (src[scan.first] == 48 && scan.pos - scan.first != 1) { fail(1); return; }
+        let mut n = 0;
+        let mut i = 0;
+        i = scan.first;
+        while (i < scan.pos) {
+            let c = src[i];
+            if (n > 922337203685477580 || (n == 922337203685477580 && c > 55)) { fail(1); return; }
+            n = n * 10 + (c - 48);
+            i = i + 1;
+        }
+    }
+}
+
 fn next() {
     scan.kind = 0;
     if (problem != 0) { return; }
@@ -100,16 +181,7 @@ fn next() {
             scan.pos = scan.pos + 1;
         }
     } else if (numeric) {
-        scan.kind = 257;
-        let mut n = c - 48;
-        while (scan.pos < scan.size) {
-            b = byte(scan.pos);
-            let number_char = digit(b);
-            if (!number_char) { break; }
-            if (c == 48 || n > 922337203685477580 || (n == 922337203685477580 && b > 55)) { fail(1); return; }
-            n = n * 10 + (b - 48);
-            scan.pos = scan.pos + 1;
-        }
+        scan_number();
     } else if (c == 34) {
         scan.kind = 258;
         while (scan.pos < scan.size) {
@@ -208,7 +280,7 @@ fn name() {
     emit("r_"); copy(); next();
 }
 
-// Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array.
+// Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array, 6 f64.
 // Variables occupy five slots (source start/end, type, mutability, ownership). A block
 // restores the count on exit. Binding slot numbers also name the C variables.
 fn same(s: i64, e: i64, other: i64, end: i64) -> bool {
@@ -295,6 +367,12 @@ fn builtin() -> i64 {
     let reading = word("read_bytes_into");
     let writing = word("write_bytes");
     let array_length = word("array_len");
+    let sine = word("sin");
+    let cosine = word("cos");
+    let root = word("sqrt");
+    let absolute = word("abs_f64");
+    let angle = word("atan2");
+    let random = word("rand");
     if (alloc) { return -1; }
     if (release) { return -2; }
     if (length) { return -3; }
@@ -302,18 +380,26 @@ fn builtin() -> i64 {
     if (reading) { return -5; }
     if (writing) { return -6; }
     if (array_length) { return -7; }
+    if (sine) { return -8; }
+    if (cosine) { return -9; }
+    if (root) { return -10; }
+    if (absolute) { return -11; }
+    if (angle) { return -12; }
+    if (random) { return -13; }
     return 0;
 }
 
 fn argument_count(id: i64) -> i64 {
     if (id > 0) { return signatures[id * 5 + 4]; }
     if (id == -4 || id == -6) { return 3; }
-    if (id == -5) { return 2; }
+    if (id == -5 || id == -12) { return 2; }
+    if (id == -13) { return 0; }
     return 1;
 }
 
 fn argument_type(id: i64, index: i64) -> i64 {
     if (id > 0) { return parameters[signatures[id * 5 + 3] + index]; }
+    if (id <= -8) { return 6; }
     if (id == -1) { return 1; }
     if (id == -2 || id == -7) { return 4; }
     if (id == -3) { return 3; }
@@ -333,6 +419,7 @@ fn result_type(id: i64) -> i64 {
         -1 => { return 5; }
         -2 => { return 0; }
         -6 => { return 2; }
+        -8 | -9 | -10 | -11 | -12 | -13 => { return 6; }
         _ => { return 1; }
     }
 }
@@ -350,7 +437,7 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
         if (scan.kind != 256 || owner < 0) { fail(8); return 0; }
         if (variables[owner * 5 + 4] == 0 || (owner < global_vars && !in_main)) { fail(8); return 0; }
     }
-    if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6) && !has_fs)) {
+    if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6) && !has_fs) || (id <= -8 && !has_math)) {
         fail_at(10, offset); return 0;
     }
     let count = argument_count(id);
@@ -712,6 +799,7 @@ fn typing(at: i64, ty: i64) {
     } else if (ty > 16 && ty < 1024) { struct_prefix(at, ty); }
     else if (ty == 4) { prefix(at, "rn_i64_array *"); }
     else if (ty == 3) { prefix(at, "const char *"); }
+    else if (ty == 6) { prefix(at, "double "); }
     else if (ty == 0) { prefix(at, "void "); }
     else { prefix(at, "int64_t "); }
 }
@@ -888,7 +976,7 @@ fn match_cases(slot: i64, ty: i64, as_expr: bool, depth: i64) -> i64 {
             let arm_type = expression(1, depth);
             let valid = matchable_type(arm_type);
             let tagged = payload_type(arm_type);
-            if (!valid || tagged) { fail_at(7, offset); }
+            if ((!valid && arm_type != 6) || tagged) { fail_at(7, offset); }
             if (arm_count == 0) { result = arm_type; }
             else { require(result, arm_type, offset); }
             emit(" : ");
@@ -913,6 +1001,7 @@ fn match_cases(slot: i64, ty: i64, as_expr: bool, depth: i64) -> i64 {
     need(125);
     if (as_expr) {
         if (result == 3) { emit("((const char *)0)"); }
+        else if (result == 6) { emit("0.0"); }
         else { emit("INT64_C(0)"); }
         while (arm_count > 0 && problem == 0) { emit(")"); arm_count = arm_count - 1; }
     }
@@ -978,14 +1067,18 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         emit("("); ty = expression(1, depth + 1); need(41); emit(")");
     } else if (scan.kind == 45 || scan.kind == 33) {
         let op = scan.kind;
-        if (op == 45) { emit("rn_i64_neg("); ty = 1; }
-        else { emit("(!"); ty = 2; }
         next();
         let operand = expression(6, depth + 1);
-        require(ty, operand, offset);
+        if (op == 45) {
+            ty = 1;
+            if (operand == 6) { ty = 6; prefix(start, "(-"); }
+            else { require(1, operand, offset); prefix(start, "rn_i64_neg("); }
+        } else { ty = 2; require(2, operand, offset); prefix(start, "(!"); }
         emit(")");
     } else if (scan.kind == 257) {
         ty = 1; emit("INT64_C("); copy(); next(); emit(")");
+    } else if (scan.kind == 269) {
+        ty = 6; emit("strtod(\""); copy(); next(); emit("\", NULL)");
     } else if (scan.kind == 258) {
         ty = 3; copy(); next();
     } else if (scan.kind == 256) {
@@ -1042,15 +1135,17 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         if (power < minimum) { break; }
         let mut expected = 1;
         if (power <= 2) { expected = 2; }
+        else if (ty == 6) { expected = 6; }
         let equality = op == 260 || op == 261;
         let tagged = payload_type(ty);
         if (equality && ((ty >= 1 && ty <= 3) || (ty > 1024 && !tagged))) { expected = ty; }
         require(expected, ty, op_at);
         let string_cmp = equality && ty == 3;
-        if (op == 43) { prefix(start, "rn_i64_add("); emit(", "); }
-        else if (op == 45) { prefix(start, "rn_i64_sub("); emit(", "); }
-        else if (op == 42) { prefix(start, "rn_i64_mul("); emit(", "); }
-        else if (op == 47) { prefix(start, "rn_i64_div("); emit(", "); }
+        if (ty == 6 && op == 47) { prefix(start, "rn_bootstrap_fdiv("); emit(", "); }
+        else if (ty == 1 && op == 43) { prefix(start, "rn_i64_add("); emit(", "); }
+        else if (ty == 1 && op == 45) { prefix(start, "rn_i64_sub("); emit(", "); }
+        else if (ty == 1 && op == 42) { prefix(start, "rn_i64_mul("); emit(", "); }
+        else if (ty == 1 && op == 47) { prefix(start, "rn_i64_div("); emit(", "); }
         else if (string_cmp) { prefix(start, "(strcmp("); emit(", "); }
         else { prefix(start, "("); emit(" "); copy(); emit(" "); }
         next();
@@ -1319,6 +1414,7 @@ fn statement(depth: i64) {
         if (ty == 3) { prefix(print_start, "rn_print_str("); }
         else if (ty == 2) { prefix(print_start, "rn_print_bool("); }
         else if (ty == 1) { prefix(print_start, "rn_print_i64("); }
+        else if (ty == 6) { prefix(print_start, "rn_print_f64("); }
         else { fail_at(7, offset); }
         need(41); need(59); emit(");\n");
     } else if (scan.kind == 256) { statement_name(); }
@@ -1363,11 +1459,13 @@ fn if_tail(depth: i64) {
 fn parse_type() -> i64 {
     let number_type = word("i64");
     let int_alias = word("int");
+    let float_type = word("f64");
     let bool_type = word("bool");
     let string_type = word("str");
     if (number_type || int_alias) { next(); return 1; }
     if (bool_type) { next(); return 2; }
     if (string_type) { next(); return 3; }
+    if (float_type) { next(); return 6; }
     if (scan.kind == 256) {
         let mut ty = struct_type(scan.first, scan.pos);
         if (ty == 0) { ty = enum_type(scan.first, scan.pos); }
@@ -1485,9 +1583,11 @@ fn globals(mode: DeclMode) {
             next();
             let fs = spelling("\"fs\"");
             let text = spelling("\"text\"");
-            if (scan.kind != 258 || (!fs && !text)) { fail(5); }
+            let math = spelling("\"math\"");
+            if (scan.kind != 258 || (!fs && !text && !math)) { fail(5); }
             if (fs) { has_fs = true; }
             if (text) { has_text = true; }
+            if (math) { has_math = true; }
             need(258); need(59);
         } else if (aggregate) { struct_decl(mode); }
         else if (unit_enum) { enum_decl(mode); }
@@ -1505,7 +1605,11 @@ fn functions(prototype: bool) {
 }
 
 fn compile() {
-    emit("#include \"ran_runtime.h\"\n#include <string.h>\n");
+    emit("#include \"ran_runtime.h\"\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n");
+    emit("#define r_sin(x) sin(x)\n#define r_cos(x) cos(x)\n#define r_sqrt(x) sqrt(x)\n#define r_abs_f64(x) fabs(x)\n#define r_atan2(y,x) atan2(y,x)\n#define r_rand() rn_random_f64()\n");
+    emit("static double rn_bootstrap_fdiv(double left, double right) {\n");
+    emit("if (right != 0.0) return left / right;\nif (isnan(left) || left == 0.0) return NAN;\n");
+    emit("if ((signbit(left) != 0) != (signbit(right) != 0)) return -INFINITY;\nreturn INFINITY;\n}\n");
     emit("static void rn_bootstrap_release_slot(rn_i64_array **slot) { rn_array_free_owned(*slot); *slot = NULL; }\n");
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");

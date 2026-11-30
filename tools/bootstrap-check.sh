@@ -10,7 +10,7 @@ compile_c() {
     local source=$1 binary=$2
     local -a libraries=(-pthread -lm)
     if [[ $(uname -s) == Linux ]]; then libraries+=(-ldl); fi
-    "$cc" -std=c11 -O2 -Werror -Werror=return-type -I "$root/runtime" \
+    "$cc" -std=c11 -O2 -ffp-contract=off -Werror -Werror=return-type -I "$root/runtime" \
         "$source" "$root/runtime/ran_runtime.c" "${libraries[@]}" -o "$binary"
 }
 
@@ -40,6 +40,8 @@ expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
 [[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep\n42\nparsed\ntrue\nparsed\n7\n19' ]]
 expected_cleanup=$(cargo run --quiet -- run examples/bootstrap_defer.rn --check-leaks)
 [[ $expected_cleanup == $'second\nnested\n4\ninner\n99\n7\nbare\n23\n2\n1\n2\n0\n1\n2\n3\narm\nroot' ]]
+expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leaks)
+[[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -70,6 +72,7 @@ compare_fixture() {
 
 compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
 compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
+compare_fixture "$root/examples/bootstrap_f64.rn" "$expected_float"
 
 # A rejected input must fail in the Ran frontend (before invoking the C compiler),
 # carry its exact source location, and leave no C output.
@@ -138,6 +141,16 @@ reject 1:21 109 'fn main() { defer { return; } }'
 reject 1:34 109 'fn main() { while (true) { defer break; } }'
 reject 1:36 109 'fn main() { while (true) { defer { continue; } } }'
 reject 1:25 106 'fn main() { defer print(later); let later = 0; }'
+reject 1:19 101 'fn main() { print(1e+); }'
+reject 1:19 101 'fn main() { print(1.7976931348623159e308); }'
+reject 1:19 101 'fn main() { print(01e99999999999999); }'
+reject 1:23 107 'fn main() { print(1.0 + 2); }'
+reject 1:21 107 'fn main() { print(1 < 2.0); }'
+reject 1:17 107 'fn main() { if (1.0) {} }'
+reject 1:19 110 'fn main() { print(sqrt(4.0)); }'
+reject 1:39 107 'import "math"; fn main() { print(sqrt(4)); }'
+reject 1:25 107 'fn main() { print(match 1.0 { _ => 0 }); }'
+reject 1:54 107 'fn main() { print(match true { true => 1.0, false => 0 }); }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -154,4 +167,4 @@ status=0
 test "$status" = 1
 grep -F 'Ran array:' arrays.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core and defer fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer and f64 fixtures match the interpreter.\n'
