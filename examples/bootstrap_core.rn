@@ -1,7 +1,8 @@
 // Designed for the restricted compiler/bootstrap.rn grammar.
+enum Visibility { Hidden(), Visible, };
 struct Point { x: i64, y: int, };
-struct Shape { point: Point, label: str, visible: bool, }
-let default_shape = Shape { visible: false, point: Point { y: 8, x: 5 }, label: "origin", };
+struct Shape { point: Point, label: str, visibility: Visibility, }
+let default_shape = Shape { visibility: Visibility::Hidden(), point: Point { y: 8, x: 5 }, label: "origin", };
 let mut step = 4;
 let mut values = alloc_array(3);
 
@@ -25,9 +26,12 @@ fn main() {
     print(copy.x);
     shape.point = Point { x: copy.y, y: 10 };
     print(shape.point.x);
-    shape = Shape { point: copy, label: "updated", visible: true };
+    shape = Shape { point: copy, label: "updated", visibility: Visibility::Hidden };
     print(shape.label);
-    print(shape.visible);
+    let before = shape.visibility;
+    shape.visibility = toggle(before);
+    print(shape.visibility == Visibility::Visible);
+    print(before != shape.visibility);
     free(values);
 }
 
@@ -36,4 +40,9 @@ fn scale(n: i64) -> i64 { return n * step; }
 fn label(ok: bool) -> str {
     if (ok) { return "typed"; }
     return "unexpected";
+}
+
+fn toggle(value: Visibility) -> Visibility {
+    if (value == Visibility::Hidden) { return Visibility::Visible(); }
+    return Visibility::Hidden;
 }

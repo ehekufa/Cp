@@ -3,6 +3,7 @@
 import "fs";
 import "text";
 
+enum DeclMode { Local, Global, Initialize, }
 struct Scanner { size: i64, pos: i64, first: i64, kind: i64, }
 let mut scan = Scanner { size: 0, pos: 0, first: 0, kind: 0 };
 
@@ -33,6 +34,10 @@ let mut literal_marks = alloc_array(4096);
 let mut structs_count = 0;
 let mut fields_count = 0;
 let mut marks_used = 0;
+let mut enums = alloc_array(2052);
+let mut variants = alloc_array(8192);
+let mut enums_count = 0;
+let mut variants_count = 0;
 
 fn fail_at(code: i64, offset: i64) {
     if (problem == 0) { problem = code; error_at = offset; }
@@ -109,6 +114,7 @@ fn next() {
     else if (c == 62 && b == 61) { scan.kind = 263; scan.pos = scan.pos + 1; }
     else if (c == 38 && b == 38) { scan.kind = 264; scan.pos = scan.pos + 1; }
     else if (c == 124 && b == 124) { scan.kind = 265; scan.pos = scan.pos + 1; }
+    else if (c == 58 && b == 58) { scan.kind = 266; scan.pos = scan.pos + 1; }
     else if (c == 33 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 46 || c == 47 || c == 58 || c == 59 || c == 60 || c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125) { scan.kind = c; }
     else { fail(1); }
 }
@@ -384,7 +390,7 @@ fn field_chain(root: i64) -> i64 {
     while (problem == 0 && scan.kind == 46) {
         next();
         if (scan.kind != 256) { fail(2); break; }
-        if (ty <= 16) { fail(7); break; }
+        if (ty <= 16 || ty >= 1024) { fail(7); break; }
         let row = (ty - 16) * 6;
         let base = structs[row + 2];
         let count = structs[row + 3];
@@ -427,21 +433,117 @@ fn struct_literal(ty: i64, depth: i64) {
     need(125); emit("}");
 }
 
-fn struct_decl(mode: i64) {
+// Unit enum values use integer tags in generated C. The Ran type remains
+// nominal: two enum declarations with identical variants are distinct types.
+fn enum_type(s: i64, e: i64) -> i64 {
+    let mut id = enums_count;
+    while (id > 0) {
+        let row = id * 4;
+        let equal = same(s, e, enums[row], enums[row + 1]);
+        if (equal) { return id + 1024; }
+        id = id - 1;
+    }
+    return 0;
+}
+
+fn variant_index(base: i64, count: i64, s: i64, e: i64) -> i64 {
+    let mut i = 0;
+    while (i < count) {
+        let row = (base + i) * 2;
+        let equal = same(s, e, variants[row], variants[row + 1]);
+        if (equal) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn unit_arguments() {
+    if (scan.kind == 40) {
+        next();
+        need(41);
+    }
+}
+
+fn enum_value(s: i64, e: i64) -> i64 {
+    let ty = enum_type(s, e);
+    if (ty == 0) { fail_at(6, s); return 0; }
+    if (scan.kind != 256) { fail(2); return 0; }
+    let row = (ty - 1024) * 4;
+    let index = variant_index(enums[row + 2], enums[row + 3], scan.first, scan.pos);
+    if (index < 0) { fail(6); return 0; }
     next();
+    unit_arguments();
+    emit("INT64_C("); decimal(index); emit(")");
+    return ty;
+}
+
+fn skip_type_body() {
+    need(256); need(123);
+    while (scan.kind != 0 && scan.kind != 125) { next(); }
+    need(125);
+    if (scan.kind == 59) { next(); }
+}
+
+fn reserved_type() -> bool {
+    let is_i64 = word("i64");
+    let is_int = word("int");
+    let is_bool = word("bool");
+    let is_str = word("str");
+    let is_f64 = word("f64");
+    let is_true = word("true");
+    let is_false = word("false");
+    return is_i64 || is_int || is_bool || is_str || is_f64 || is_true || is_false;
+}
+
+fn enum_decl(mode: DeclMode) {
+    next();
+    if (mode == DeclMode::Initialize) { skip_type_body(); return; }
+    if (scan.kind != 256) { fail(2); return; }
+    let s = scan.first;
+    let e = scan.pos;
+    let older = enum_type(s, e);
+    let aggregate = struct_type(s, e);
+    let reserved = reserved_type();
+    if (older != 0 || aggregate != 0 || reserved) { fail(6); return; }
+    if (enums_count >= 512) { fail(3); return; }
+    next(); need(123);
+    let base = variants_count;
+    while (problem == 0 && scan.kind != 125) {
+        if (scan.kind != 256) { fail(2); break; }
+        let count = variants_count - base;
+        if (count >= 64 || variants_count >= 4096) { fail(3); break; }
+        let index = variant_index(base, count, scan.first, scan.pos);
+        if (index >= 0) { fail(6); break; }
+        variants[variants_count * 2] = scan.first;
+        variants[variants_count * 2 + 1] = scan.pos;
+        variants_count = variants_count + 1;
+        next();
+        unit_arguments();
+        let more = eat(44);
+        if (!more) { break; }
+    }
+    if (variants_count == base) { fail(9); }
+    need(125);
+    if (scan.kind == 59) { next(); }
+    if (problem == 0) {
+        enums_count = enums_count + 1;
+        let row = enums_count * 4;
+        enums[row] = s; enums[row + 1] = e;
+        enums[row + 2] = base; enums[row + 3] = variants_count - base;
+    }
+}
+
+fn struct_decl(mode: DeclMode) {
+    next();
+    if (mode == DeclMode::Initialize) { skip_type_body(); return; }
+    if (scan.kind != 256) { fail(2); return; }
     let s = scan.first;
     let e = scan.pos;
     let old_type = struct_type(s, e);
-    if (mode == 2) {
-        need(256); need(123);
-        while (scan.kind != 0 && scan.kind != 125) { next(); }
-        need(125);
-        if (scan.kind == 59) { next(); }
-        return;
-    }
-    if (old_type != 0) { fail(6); return; }
+    let unit_type = enum_type(s, e);
+    let reserved = reserved_type();
+    if (old_type != 0 || unit_type != 0 || reserved) { fail(6); return; }
     if (structs_count >= 512) { fail(3); return; }
-    if (scan.kind != 256) { fail(2); return; }
     emit("struct rn_t_"); copy(); next(); need(123); emit(" {\n");
     let base = fields_count;
     let mut leaves = 0;
@@ -458,7 +560,7 @@ fn struct_decl(mode: i64) {
         let ty = parse_type();
         if (problem != 0) { break; }
         if (ty == 4) { fail_at(7, field_at); break; }
-        if (ty > 16) {
+        if (ty > 16 && ty < 1024) {
             let child = (ty - 16) * 6;
             leaves = leaves + structs[child + 4];
             let child_depth = structs[child + 5] + 1;
@@ -486,7 +588,7 @@ fn struct_decl(mode: i64) {
 }
 
 fn typing(at: i64, ty: i64) {
-    if (ty > 16) { struct_prefix(at, ty); }
+    if (ty > 16 && ty < 1024) { struct_prefix(at, ty); }
     else if (ty == 4) { prefix(at, "rn_i64_array *"); }
     else if (ty == 3) { prefix(at, "const char *"); }
     else if (ty == 0) { prefix(at, "void "); }
@@ -543,7 +645,9 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             } else {
                 used = name_end;
                 let aggregate = struct_type(offset, end);
-                if (aggregate != 0 && scan.kind == 123) {
+                if (scan.kind == 266) {
+                    next(); ty = enum_value(offset, end);
+                } else if (aggregate != 0 && scan.kind == 123) {
                     next();
                     struct_literal(aggregate, depth + 1);
                     ty = aggregate;
@@ -573,7 +677,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         let mut expected = 1;
         if (power <= 2) { expected = 2; }
         let equality = op == 260 || op == 261;
-        if (equality && ty >= 1 && ty <= 3) { expected = ty; }
+        if (equality && ((ty >= 1 && ty <= 3) || ty > 1024)) { expected = ty; }
         require(expected, ty, op_at);
         let string_cmp = equality && ty == 3;
         if (op == 43) { prefix(start, "rn_i64_add("); emit(", "); }
@@ -593,7 +697,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
     return ty;
 }
 
-fn binding(mode: i64) {
+fn binding(mode: DeclMode) {
     next(); // let
     let mutable = word("mut");
     if (mutable) { next(); }
@@ -605,7 +709,7 @@ fn binding(mode: i64) {
     need(256); need(61);
     let mut slot = 0;
     slot = vars;
-    if (mode == 2) {
+    if (mode == DeclMode::Initialize) {
         slot = variable(offset, end);
         if (slot < 0) { fail_at(6, offset); return; }
     }
@@ -619,8 +723,8 @@ fn binding(mode: i64) {
     if (problem != 0) { return; }
     let owner = ty == 5;
     if (owner) { ty = 4; }
-    if (mode == 1) { used = init_start; }
-    if (mode != 2) {
+    if (mode == DeclMode::Global) { used = init_start; }
+    if (mode != DeclMode::Initialize) {
         let index = add_variable(offset, end, ty, mutable, owner);
         if (index != slot) { fail_at(6, offset); }
         typing(start, ty);
@@ -734,7 +838,7 @@ fn block(depth: i64) {
         let breaking = word("break");
         let continuing = word("continue");
         let printing = word("print");
-        if (declaration) { binding(0); }
+        if (declaration) { binding(DeclMode::Local); }
         else if (branch) { if_tail(depth); }
         else if (counted) { for_tail(depth); }
         else if (loop) {
@@ -799,7 +903,8 @@ fn parse_type() -> i64 {
     if (bool_type) { next(); return 2; }
     if (string_type) { next(); return 3; }
     if (scan.kind == 256) {
-        let ty = struct_type(scan.first, scan.pos);
+        let mut ty = struct_type(scan.first, scan.pos);
+        if (ty == 0) { ty = enum_type(scan.first, scan.pos); }
         if (ty == 0) { fail(6); }
         next(); return ty;
     }
@@ -850,7 +955,7 @@ fn function(prototype: bool) {
             need(256); need(58);
             let ty = parse_type();
             if (problem != 0) { break; }
-            if (ty > 16) { fail_at(7, name_start); break; }
+            if (ty > 16 && ty < 1024) { fail_at(7, name_start); break; }
             if (prototype) {
                 if (param_count >= 8192 || saved + count >= 2048) { fail(3); break; }
                 parameters[param_count] = ty;
@@ -873,7 +978,7 @@ fn function(prototype: bool) {
     if (result) {
         if (main) { fail(2); }
         ty = parse_type();
-        if (ty == 4 || ty > 16) { fail_at(7, offset); }
+        if (ty == 4 || (ty > 16 && ty < 1024)) { fail_at(7, offset); }
     }
     typing(start, ty);
     prefix(start, "static ");
@@ -901,10 +1006,11 @@ fn function(prototype: bool) {
     scope_base = 0;
 }
 
-fn globals(mode: i64) {
+fn globals(mode: DeclMode) {
     while (problem == 0) {
         let importing = word("import");
         let aggregate = word("struct");
+        let unit_enum = word("enum");
         let declaration = word("let");
         if (importing) {
             next();
@@ -915,6 +1021,7 @@ fn globals(mode: i64) {
             if (text) { has_text = true; }
             need(258); need(59);
         } else if (aggregate) { struct_decl(mode); }
+        else if (unit_enum) { enum_decl(mode); }
         else if (declaration) { binding(mode); }
         else { break; }
     }
@@ -934,12 +1041,12 @@ fn compile() {
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
-    next(); globals(1);
+    next(); globals(DeclMode::Global);
     global_vars = vars;
     functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
     emit("int main(void) {\n");
-    scan.pos = 0; next(); globals(2);
+    scan.pos = 0; next(); globals(DeclMode::Initialize);
     emit("r_main();\nreturn 0;\n}\n");
     functions(false);
 }
@@ -965,4 +1072,5 @@ fn main() {
     free(src); free(dst); free(key);
     free(variables); free(signatures); free(parameters);
     free(structs); free(fields); free(literal_marks);
+    free(enums); free(variants);
 }

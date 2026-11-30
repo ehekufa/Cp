@@ -37,7 +37,7 @@ emit() {
 cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue' ]]
+[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -95,6 +95,13 @@ reject 1:20 106 'struct T { nested: T } fn main() {}'
 reject 1:61 106 'struct T { x: i64 } fn main() { let t = T { x: 1 }; print(t.missing); }'
 reject 1:63 107 'struct T { x: i64 } fn main() { let mut t = T { x: 1 }; t.x = false; }'
 reject 1:53 108 'struct T { x: i64 } fn main() { let t = T { x: 1 }; t.x = 2; }'
+reject 1:13 106 'enum E { A, A } fn main() {}'
+reject 1:37 106 'enum E { A } fn main() { let x = E::B; }'
+reject 1:50 107 'enum E { A } enum F { A } fn main() { print(E::A == F::A); }'
+reject 1:51 107 'enum E { A, B } fn main() { let mut x = E::A; x = 0; }'
+reject 1:41 107 'enum E { A } enum F { A } fn main() { f(F::A); } fn f(x: E) {}'
+reject 1:12 102 'enum E { A(i64) } fn main() {}'
+reject 1:26 106 'struct E { x: i64 } enum E { A } fn main() {}'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
