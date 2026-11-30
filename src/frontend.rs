@@ -27,9 +27,13 @@ fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
     use Ty::{Bool, F64, Int, IntArray, Str};
     let signature = match name {
         "read_file" => ("fs", vec![Str], Str),
+        "argument_into" => ("process", vec![Int, IntArray], Int),
+        "source_parent_length" => ("fs", vec![IntArray, Int], Int),
+        "read_project_into" => ("fs", vec![IntArray, Int, IntArray, Int, IntArray, Int], Int),
         "read_source_into" => ("fs", vec![IntArray, Int, IntArray, Int], Int),
         "read_bytes_into" => ("fs", vec![Str, IntArray], Int),
         "write_bytes" => ("fs", vec![Str, IntArray, Int], Bool),
+        "unicode_class" => ("text", vec![Int], Int),
         "text_byte_len" => ("text", vec![Str], Int),
         "text_copy_bytes" => ("text", vec![IntArray, Int, Str], Int),
         "write_file" => ("fs", vec![Str, Str], Bool),
@@ -2388,7 +2392,7 @@ fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
     for (idx, line) in src.lines().enumerate() {
         let line_no = idx + 1;
         match parse_import_line(line).map_err(|err| format!("строка {line_no}, столбец 1: {err}"))? {
-            Some(module @ ("fs" | "json" | "math" | "time" | "text")) => {
+            Some(module @ ("fs" | "json" | "math" | "time" | "text" | "process")) => {
                 standard_modules.insert(module.to_owned());
                 source.push('\n');
             }
@@ -2510,7 +2514,7 @@ fn expand_project_file(
         let origin = SourceOrigin { file: origin_file.clone(), line: index + 1 };
         let context = |error| format!("{}:{}:1: {error}", origin.file.display(), origin.line);
         match parse_import_line(line).map_err(context)? {
-            Some(import @ ("json" | "fs" | "math" | "time" | "text")) => {
+            Some(import @ ("json" | "fs" | "math" | "time" | "text" | "process")) => {
                 body.text.push_str("import \"");
                 body.text.push_str(import);
                 body.text.push_str("\";\n");

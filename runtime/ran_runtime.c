@@ -1,5 +1,9 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+// Darwin hides O_NOFOLLOW under strict POSIX mode.
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 
 #include "ran_runtime.h"
@@ -340,26 +344,51 @@ static _Noreturn void rn_byte_io_error(const char *operation, const char *path, 
     exit(1);
 }
 
-static FILE *rn_open_bytes(const char *path, int writing) {
 #ifdef _WIN32
+static wchar_t *rn_wide_path(const char *path) {
     int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     if (length <= 0) { errno = EINVAL; return NULL; }
     if ((size_t)length > SIZE_MAX / sizeof(wchar_t)) { errno = ENOMEM; return NULL; }
-    wchar_t *wide_path = (wchar_t *)malloc((size_t)length * sizeof(*wide_path));
-    if (!wide_path) { errno = ENOMEM; return NULL; }
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path, length)) {
-        free(wide_path);
+    wchar_t *wide = (wchar_t *)malloc((size_t)length * sizeof(*wide));
+    if (!wide) { errno = ENOMEM; return NULL; }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, length)) {
+        free(wide);
         errno = EINVAL;
         return NULL;
     }
-    FILE *file = _wfopen(wide_path, writing ? L"wb" : L"rb");
+    return wide;
+}
+#endif
+
+static FILE *rn_open_bytes(const char *path, int writing) {
+#ifdef _WIN32
+    wchar_t *wide = rn_wide_path(path);
+    if (!wide) return NULL;
+    FILE *file = _wfopen(wide, writing ? L"wb" : L"rb");
     const int cause = errno;
-    free(wide_path);
+    free(wide);
     errno = cause;
     return file;
 #else
     return fopen(path, writing ? "wb" : "rb");
 #endif
+}
+
+static const struct { uint32_t first, last; uint8_t kind; } rn_unicode_ranges[] = {
+#include "unicode_class.inc"
+};
+
+int64_t rn_unicode_class(int64_t scalar) {
+    if (scalar < 0 || scalar > 0x10FFFF) return 0;
+    size_t first = 0;
+    size_t end = sizeof rn_unicode_ranges / sizeof rn_unicode_ranges[0];
+    while (first < end) {
+        const size_t mid = first + (end - first) / 2;
+        if (scalar < rn_unicode_ranges[mid].first) end = mid;
+        else if (scalar > rn_unicode_ranges[mid].last) first = mid + 1;
+        else return rn_unicode_ranges[mid].kind;
+    }
+    return 0;
 }
 
 int64_t rn_text_byte_len(const char *text) {
@@ -396,23 +425,116 @@ int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_b
     return (int64_t)length;
 }
 
-/* Load a regular project file under the working directory, without following
- * links. The compiler controls module identity/order; this only does I/O. */
-static FILE *rn_open_source(char *path) {
+#define RN_ENTRY_CAP 4096
+#define RN_IMPORT_CAP 240
+
+static int rn_argc;
+static char **rn_argv;
+
+void rn_set_arguments(int argc, char **argv) {
+    rn_argc = argc;
+    rn_argv = argv;
+}
+
+int64_t rn_argument_into(int64_t index, rn_i64_array *buffer, int release_buffer) {
+    buffer = rn_array_checked(buffer);
+    int64_t result = -1;
+    if (index >= 0 && index < rn_argc - 1) {
 #ifdef _WIN32
-    // Reject junctions/reparse points and do not allow devices or directories.
-    for (char *cursor = path; ; ++cursor) {
+        // The CRT's narrow argv may depend on the active Windows code page.
+        HMODULE shell = LoadLibraryExW(L"shell32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (shell) {
+            typedef LPWSTR *(WINAPI *parse_fn)(LPCWSTR, int *);
+            FARPROC symbol = GetProcAddress(shell, "CommandLineToArgvW");
+            parse_fn parse = NULL;
+            memcpy(&parse, &symbol, sizeof(parse));
+            int count = 0;
+            LPWSTR *argv = parse ? parse(GetCommandLineW(), &count) : NULL;
+            if (argv && index < count - 1) {
+                const wchar_t *arg = argv[index + 1];
+                const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, arg, -1, NULL, 0, NULL, NULL);
+                result = -2;
+                if (bytes > 0 && (size_t)(bytes - 1) <= buffer->length) {
+                    char *utf8 = (char *)malloc((size_t)bytes);
+                    if (utf8) {
+                        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, arg, -1, utf8, bytes, NULL, NULL)) {
+                            for (int i = 0; i < bytes - 1; ++i) buffer->values[i] = (unsigned char)utf8[i];
+                            result = bytes - 1;
+                        }
+                        free(utf8);
+                    }
+                }
+            }
+            if (argv) LocalFree(argv);
+            FreeLibrary(shell);
+        }
+#else
+        const unsigned char *arg = (const unsigned char *)rn_argv[index + 1];
+        const size_t count = strlen((const char *)arg);
+        result = -2;
+        if (count <= buffer->length) {
+            for (size_t i = 0; i < count; ++i) buffer->values[i] = arg[i];
+            result = (int64_t)count;
+        }
+#endif
+    }
+    if (release_buffer) rn_array_release(buffer);
+    return result;
+}
+
+#ifdef _WIN32
+static DWORD rn_source_attributes(const char *path) {
+    wchar_t *wide = rn_wide_path(path);
+    if (!wide) return INVALID_FILE_ATTRIBUTES;
+    const DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    return attrs;
+}
+#else
+static FILE *rn_source_stream(int fd) {
+    if (fd < 0) return NULL;
+    struct stat info;
+    FILE *file = NULL;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) file = fdopen(fd, "rb");
+    if (!file) close(fd);
+    return file;
+}
+#endif
+
+static FILE *rn_open_entry(const char *path) {
+#ifdef _WIN32
+    const DWORD attrs = rn_source_attributes(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_DIRECTORY))) return NULL;
+    return rn_open_bytes(path, 0);
+#else
+    return rn_source_stream(open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+#endif
+}
+
+/* The caller's explicit entry path selects the root. Paths from Ran source
+ * are limited to relative regular files and cannot traverse links. */
+static FILE *rn_open_source(const char *root, char *path) {
+#ifdef _WIN32
+    char full[RN_ENTRY_CAP + RN_IMPORT_CAP + 1];
+    const size_t base = strlen(root);
+    memcpy(full, root, base);
+    strcpy(full + base, path);
+    for (char *cursor = full + base; ; ++cursor) {
         if (*cursor != '/' && *cursor != '\0') continue;
         const char saved = *cursor;
         *cursor = '\0';
-        const DWORD attrs = GetFileAttributesA(path);
+        const DWORD attrs = rn_source_attributes(full);
         *cursor = saved;
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) return NULL;
         if (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != (saved == '/')) return NULL;
-        if (!saved) return rn_open_bytes(path, 0);
+        if (!saved) return rn_open_bytes(full, 0);
     }
 #else
     int parent = AT_FDCWD;
+    if (*root) {
+        parent = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (parent < 0) return NULL;
+    }
     char *component = path;
     for (char *cursor = path; ; ++cursor) {
         if (*cursor != '/' && *cursor != '\0') continue;
@@ -423,63 +545,112 @@ static FILE *rn_open_source(char *path) {
         *cursor = saved;
         if (parent != AT_FDCWD) close(parent);
         if (opened < 0) return NULL;
-        if (!saved) {
-            struct stat info;
-            FILE *file = NULL;
-            if (fstat(opened, &info) == 0 && S_ISREG(info.st_mode)) file = fdopen(opened, "rb");
-            if (!file) close(opened);
-            return file;
-        }
+        if (!saved) return rn_source_stream(opened);
         parent = opened;
         component = cursor + 1;
     }
 #endif
 }
 
-int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask) {
-    path_bytes = rn_array_checked(path_bytes);
-    buffer = rn_array_checked(buffer);
-    char path[241];
-    int64_t result = -1;
-    if (length < 1 || length > 240 || (uint64_t)length > path_bytes->length) goto done;
+static int rn_import_path(rn_i64_array *path_bytes, int64_t length, char *path) {
+    if (length < 1 || length > RN_IMPORT_CAP || (uint64_t)length > path_bytes->length) return 0;
     size_t segment = 0;
     for (int64_t i = 0; i < length; ++i) {
         const int64_t c = path_bytes->values[i];
         const int letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
         if (c == '/') {
-            if (segment == 0 || path[i - 1] == '.') goto done;
+            if (segment == 0 || path[i - 1] == '.') return 0;
             segment = 0;
         } else {
-            if (!letter && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.') goto done;
-            if (segment == 0 && c == '.') goto done;
+            if (!letter && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.') return 0;
+            if (segment == 0 && c == '.') return 0;
             ++segment;
         }
         path[i] = (char)c;
     }
-    if (segment == 0 || path[length - 1] == '.') goto done;
+    if (segment == 0 || path[length - 1] == '.') return 0;
     path[length] = '\0';
-    if (offset < 0 || (uint64_t)offset > buffer->length) { result = -2; goto done; }
-    FILE *file = rn_open_source(path);
-    if (file) {
-        const size_t capacity = buffer->length - (size_t)offset;
-        unsigned char *bytes = (unsigned char *)malloc(capacity + 1);
-        if (bytes) {
-            const size_t count = fread(bytes, 1, capacity + 1, file);
-            const int failed = ferror(file);
-            const int close_failed = fclose(file);
-            if (!failed && !close_failed) {
-                if (count > capacity) result = -2;
-                else {
-                    for (size_t i = 0; i < count; ++i) buffer->values[(size_t)offset + i] = bytes[i];
-                    result = (int64_t)count;
-                }
+    return 1;
+}
+
+static int64_t rn_source_read(FILE *file, rn_i64_array *buffer, size_t offset) {
+    if (!file) return -1;
+    int64_t result = -1;
+    const size_t capacity = buffer->length - offset;
+    unsigned char *bytes = (unsigned char *)malloc(capacity + 1);
+    if (bytes) {
+        const size_t count = fread(bytes, 1, capacity + 1, file);
+        const int failed = ferror(file);
+        const int close_failed = fclose(file);
+        if (!failed && !close_failed) {
+            if (count > capacity) result = -2;
+            else {
+                for (size_t i = 0; i < count; ++i) buffer->values[offset + i] = bytes[i];
+                result = (int64_t)count;
             }
-            free(bytes);
-        } else fclose(file);
-    }
-done:
+        }
+        free(bytes);
+    } else fclose(file);
+    return result;
+}
+
+static int64_t rn_read_source(const char *root, rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset) {
+    char path[RN_IMPORT_CAP + 1];
+    if (!rn_import_path(path_bytes, length, path)) return -1;
+    if (offset < 0 || (uint64_t)offset > buffer->length) return -2;
+    return rn_source_read(rn_open_source(root, path), buffer, (size_t)offset);
+}
+
+int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask) {
+    const int64_t result = rn_read_source("", rn_array_checked(path_bytes), length, rn_array_checked(buffer), offset);
     if (release_mask & 1) rn_array_release(path_bytes);
     if (release_mask & 2) rn_array_release(buffer);
+    return result;
+}
+
+static int64_t rn_source_parent(rn_i64_array *entry, int64_t length) {
+    if (length < 1 || length > RN_ENTRY_CAP || (uint64_t)length > entry->length) return 0;
+    int64_t parent = 0;
+    for (int64_t i = 0; i < length; ++i) {
+        const int64_t byte = entry->values[i];
+        if (byte == '/') parent = i + 1;
+#ifdef _WIN32
+        if (byte == '\\' || (byte == ':' && i == 1)) parent = i + 1;
+#endif
+    }
+    return parent;
+}
+
+int64_t rn_source_parent_length(rn_i64_array *entry, int64_t length, int release_buffer) {
+    const int64_t parent = rn_source_parent(rn_array_checked(entry), length);
+    if (release_buffer) rn_array_release(entry);
+    return parent;
+}
+
+int64_t rn_read_project_into(rn_i64_array *entry, int64_t entry_length, rn_i64_array *path, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask) {
+    entry = rn_array_checked(entry);
+    path = rn_array_checked(path);
+    buffer = rn_array_checked(buffer);
+    int64_t result = -1;
+    char root[RN_ENTRY_CAP + 1];
+    if (entry_length < 1 || entry_length > RN_ENTRY_CAP || (uint64_t)entry_length > entry->length) goto done;
+    for (int64_t i = 0; i < entry_length; ++i) {
+        const int64_t byte = entry->values[i];
+        if (byte < 1 || byte > 255) goto done;
+        root[i] = (char)byte;
+    }
+    if (length == 0) {
+        root[entry_length] = '\0';
+        if (offset < 0 || (uint64_t)offset > buffer->length) result = -2;
+        else result = rn_source_read(rn_open_entry(root), buffer, (size_t)offset);
+    } else {
+        root[rn_source_parent(entry, entry_length)] = '\0';
+        result = rn_read_source(root, path, length, buffer, offset);
+    }
+done:
+    if (release_mask & 1) rn_array_release(entry);
+    if (release_mask & 2) rn_array_release(path);
+    if (release_mask & 4) rn_array_release(buffer);
     return result;
 }
 

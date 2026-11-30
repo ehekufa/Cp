@@ -51,11 +51,17 @@ void rn_array_release(rn_i64_array *array);
 void rn_array_free(rn_i64_array *array);
 void rn_array_free_owned(rn_i64_array *array);
 /* Byte-buffer intrinsics called by generated C. The release flag is for owned temporaries. */
+int64_t rn_unicode_class(int64_t scalar);
 int64_t rn_text_byte_len(const char *text);
 int64_t rn_text_copy_bytes(rn_i64_array *buffer, int64_t offset, const char *text, int release_buffer);
 int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_buffer);
 /* Project-relative ASCII path from a byte buffer; returns size, -1 on invalid/unreadable paths or -2 on overflow. */
 int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
+void rn_set_arguments(int argc, char **argv);
+int64_t rn_argument_into(int64_t index, rn_i64_array *buffer, int release_buffer);
+int64_t rn_source_parent_length(rn_i64_array *entry, int64_t length, int release_buffer);
+/* A zero relative length reads entry itself; otherwise resolve under its directory. */
+int64_t rn_read_project_into(rn_i64_array *entry, int64_t entry_length, rn_i64_array *path, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
 int rn_write_bytes(const char *path, rn_i64_array *buffer, int64_t length, int release_buffer);
 int rn_spawn(rn_task *task, rn_task_fn function);
 int rn_await(rn_task *task);

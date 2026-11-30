@@ -25,7 +25,7 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^(10[1-9]|11[01])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+        if [[ $code =~ ^(10[1-9]|11[012])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
             origin=$(cat error.path)
             if [[ $origin == input.rn ]]; then origin=$source; fi
             printf '%s:%s:%s: bootstrap error %s\n' "$origin" "$line" "$column" "$code" >&2
@@ -46,6 +46,8 @@ expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leak
 [[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
 expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-leaks)
 [[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
+expected_unicode=$(cargo run --quiet -- run examples/bootstrap_unicode.rn --check-leaks)
+[[ $expected_unicode == $'45\nПривет, 世界 🦀7 ??/' ]]
 expected_project=$(cargo run --quiet -- run examples/bootstrap_project/main.rn --check-leaks)
 [[ $expected_project == $'42\n3' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
@@ -80,6 +82,10 @@ compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
 compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
 compare_fixture "$root/examples/bootstrap_f64.rn" "$expected_float"
 compare_fixture "$root/examples/bootstrap_arrays.rn" "$expected_arrays"
+compare_fixture "$root/examples/bootstrap_unicode.rn" "$expected_unicode"
+# Neither the host compiler's identifier rules nor its source charset matter.
+LC_ALL=C tr -d '\000-\177' < output.c > non-ascii
+[[ ! -s non-ascii ]]
 
 mkdir project
 cp -R -- "$root/examples/bootstrap_project/." project/
@@ -123,9 +129,38 @@ cp -R -- "$root/examples/bootstrap_project/." project/
     ln -s ../include/common.rh lib/extra.rh
     reject_project 'lib/values.rn:2:8: bootstrap error 105'
     rm lib/extra.rh
-    dd if=/dev/zero of=lib/extra.rh bs=262144 count=1 status=none
+    dd if=/dev/zero of=lib/extra.rh bs=262144 count=1 2>/dev/null
     reject_project 'lib/values.rn:2:8: bootstrap error 103'
 )
+
+cli_project='explicit проект'
+cli_source="$cli_project/вход с пробелом.rn"
+mkdir -- "$cli_project"
+cp -R -- "$root/examples/bootstrap_project/." "$cli_project/"
+mv -- "$cli_project/main.rn" "$cli_source"
+rm -f -- input.rn output.c error.path
+[[ $(RAN_CHECK_LEAKS=1 ./stage1 "$work/$cli_source") == 1 ]]
+mv -- output.c explicit-stage1.c
+[[ $(RAN_CHECK_LEAKS=1 ./stage2 "./$cli_source") == 1 ]]
+cmp explicit-stage1.c output.c
+rm -- output.c
+[[ $(RAN_CHECK_LEAKS=1 ./stage3 "$cli_source") == 1 ]]
+cmp explicit-stage1.c output.c
+compile_c output.c explicit-project
+[[ $(RAN_CHECK_LEAKS=1 ./explicit-project) == "$expected_project" ]]
+rm -- output.c
+[[ $(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run "$seed" --check-leaks -- "$work/$cli_source") == 1 ]]
+cmp explicit-stage1.c output.c
+[[ ! -e input.rn && ! -e "$cli_project/output.c" ]]
+
+rm -- output.c
+printf 'let extra = неизвестно;\n' > "$cli_project/lib/extra.rh"
+[[ $(RAN_CHECK_LEAKS=1 ./stage3 "$cli_source") == $'106\n1\n13' ]]
+[[ $(cat error.path) == "$cli_project/lib/extra.rh" && ! -e output.c ]]
+[[ $(RAN_CHECK_LEAKS=1 ./stage3 "$cli_source" unexpected) == $'112\n1\n1' ]]
+[[ $(cat error.path) == "$cli_source" && ! -e output.c ]]
+[[ $(RAN_CHECK_LEAKS=1 ./stage3 "$cli_project/не существует.rn") == $'105\n1\n1' ]]
+[[ $(cat error.path) == "$cli_project/не существует.rn" && ! -e output.c ]]
 
 # A rejected input must fail in the Ran frontend (before invoking the C compiler),
 # carry its exact source location, and leave no C output.
@@ -140,6 +175,12 @@ reject() {
     test ! -e output.c
 }
 
+reject 1:31 106 'fn main() { let а = 1; print(нет); }'
+reject 1:17 101 'fn main() { let 🦀 = 1; }'
+reject 1:17 101 $'fn main() { let \xc0\xaf = 1; }'
+reject 1:20 101 $'fn main() { print("\xed\xa0\x80"); }'
+reject 1:4 101 $'// \xf4\x90\x80\x80'
+reject 1:4 101 $'// \xe2\x82'
 reject 1:13 101 'fn main() { @ }'
 reject 2:13 102 $'fn main() {\n    let x = ;\n}'
 reject 1:8 105 $'import "module.rh";\nfn main() {}'
@@ -243,4 +284,4 @@ status=0
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array and project fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode and project fixtures match the interpreter.\n'

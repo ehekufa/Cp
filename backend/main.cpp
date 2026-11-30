@@ -114,14 +114,18 @@ static Value pop_value(std::vector<Value>& values, const std::string& what) {
 struct ByteBuiltin {
     std::vector<Type> params;
     Type result;
-    std::optional<std::size_t> buffer_arg;
+    std::vector<std::size_t> buffers;
 };
 static const std::map<std::string, ByteBuiltin> byte_builtins = {
+    {"unicode_class", {{Type::Integer}, Type::Integer, {}}},
     {"text_byte_len", {{Type::String}, Type::Integer, {}}},
-    {"text_copy_bytes", {{Type::IntArray, Type::Integer, Type::String}, Type::Integer, 0}},
-    {"read_source_into", {{Type::IntArray, Type::Integer, Type::IntArray, Type::Integer}, Type::Integer, {}}},
-    {"read_bytes_into", {{Type::String, Type::IntArray}, Type::Integer, 1}},
-    {"write_bytes", {{Type::String, Type::IntArray, Type::Integer}, Type::Boolean, 1}},
+    {"text_copy_bytes", {{Type::IntArray, Type::Integer, Type::String}, Type::Integer, {0}}},
+    {"read_source_into", {{Type::IntArray, Type::Integer, Type::IntArray, Type::Integer}, Type::Integer, {0, 2}}},
+    {"source_parent_length", {{Type::IntArray, Type::Integer}, Type::Integer, {0}}},
+    {"read_project_into", {{Type::IntArray, Type::Integer, Type::IntArray, Type::Integer, Type::IntArray, Type::Integer}, Type::Integer, {0, 2, 4}}},
+    {"argument_into", {{Type::Integer, Type::IntArray}, Type::Integer, {1}}},
+    {"read_bytes_into", {{Type::String, Type::IntArray}, Type::Integer, {1}}},
+    {"write_bytes", {{Type::String, Type::IntArray, Type::Integer}, Type::Boolean, {1}}},
 };
 
 static std::string decode_c_text(const std::string& hex) {
@@ -203,8 +207,12 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
                     if (i) call << ", ";
                     call << args[i].code;
                 }
-                if (name == "read_source_into") call << ", " << (int(args[0].owns_array) + 2 * int(args[2].owns_array));
-                if (signature.buffer_arg) call << ", " << (args[*signature.buffer_arg].owns_array ? "1" : "0");
+                if (!signature.buffers.empty()) {
+                    unsigned release_mask = 0;
+                    for (std::size_t i = 0; i < signature.buffers.size(); ++i)
+                        if (args[signature.buffers[i]].owns_array) release_mask |= 1u << i;
+                    call << ", " << release_mask;
+                }
                 call << ')';
                 values.push_back({call.str(), signature.result});
                 continue;
@@ -1048,7 +1056,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
         output << "static void *ran_worker_" << i << "(void *arg) {\n    (void)arg;\n";
         output << task_bodies[i] << "    return NULL;\n}\n\n";
     }
-    output << "int main(void) {\n";
+    output << "int main(int argc, char **argv) {\n    rn_set_arguments(argc, argv);\n";
     for (std::size_t i = 0; i < task_bodies.size(); ++i) output << "    rn_task ran_task_" << i << " = {0};\n";
     if (!task_bodies.empty()) output << "    int ran_exit_code = 0;\n";
     output << global_inits.str();

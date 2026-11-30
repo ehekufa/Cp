@@ -170,9 +170,49 @@ jobs:
           test -f "$RUNNER_TEMP/player-save.json"
 
       - name: Verify reproducible self-hosting of the Ran core
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os != 'windows-latest'
         shell: bash
-        run: bash tools/bootstrap-check.sh
+        run: |
+          if ! bootstrap_log="$(bash tools/bootstrap-check.sh 2>&1)"; then
+            printf '%s\n' "$bootstrap_log"
+            detail="$(printf '%s' "$bootstrap_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Ran bootstrap failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$bootstrap_log"
+
+      - name: Verify explicit bootstrap project paths on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/ran-bootstrap-cli.XXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          export RAN_BOOTSTRAP_TEST_DIR="$(cygpath -m "$scratch")"
+          cargo run ${{ matrix.target_args }} -- build compiler/bootstrap.rn --backend c -o "$RAN_BOOTSTRAP_TEST_DIR/stage1.exe"
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          work = Path(os.environ['RAN_BOOTSTRAP_TEST_DIR'])
+          source = Path('examples/bootstrap_project')
+          project = work / 'explicit проект'
+          shutil.copytree(source, project)
+          entry = project / 'вход с пробелом.rn'
+          (project / 'main.rn').rename(entry)
+          command = [str(work / 'stage1.exe'), str(entry)]
+          env = dict(os.environ, RAN_CHECK_LEAKS='1')
+          reply = subprocess.check_output(command, env=env, cwd=work).strip()
+          assert reply == b'1' and (work / 'output.c').is_file(), reply
+          (work / 'output.c').unlink()
+          (project / 'lib' / 'extra.rh').write_text('let extra = missing;\n', encoding='utf-8')
+          reply = subprocess.check_output(command, env=env, cwd=work)
+          assert reply.splitlines() == [b'106', b'1', b'13'], reply
+          origin = (work / 'error.path').read_text(encoding='utf-8')
+          assert Path(origin) == project / 'lib' / 'extra.rh', origin
+          assert not (work / 'output.c').exists()
+          PYCODE
 
       - name: Compare byte-buffer C emission from the interpreter and C11
         shell: bash
@@ -189,7 +229,13 @@ jobs:
           else
             binary_arg="$binary"
           fi
-          cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser --backend c -o "$binary_arg"
+          if ! build_log="$(cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser --backend c -o "$binary_arg" 2>&1)"; then
+            printf '%s\n' "$build_log"
+            detail="$(printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Byte-buffer C11 build failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$build_log"
           interpreted="$(cd "$scratch/interpreted" && cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- run "$source" --ran-parser --check-leaks | tr -d '\r')"
           compiled="$(cd "$scratch/compiled" && RAN_CHECK_LEAKS=1 "$binary" | tr -d '\r')"
           printf 'Interpreter: %s\nC11: %s\n' "$interpreted" "$compiled"

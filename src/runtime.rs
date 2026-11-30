@@ -230,7 +230,61 @@ fn call_byte_library(name: &str, args: &[RuntimeValue]) -> Result<RuntimeValue, 
     let checked_text = |text: &str| {
         if text.contains('\0') { Err(error("строка содержит NUL")) } else { Ok(text.len()) }
     };
+    let source_path = |path: &Arc<Mutex<ArrayStorage>>, length: i64, max: i64| -> Result<Option<String>, String> {
+        let path = path.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if path.freed { return Err(error("буфер уже освобождён")); }
+        if !(1..=max).contains(&length) { return Ok(None); }
+        let Some(values) = path.values.get(..length as usize) else { return Ok(None); };
+        let bytes = values.iter().map(|&c| u8::try_from(c)).collect::<Result<Vec<_>, _>>();
+        Ok(bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()).filter(|path| !path.contains('\0')))
+    };
+    let source_parent = |entry: &str| -> usize {
+        entry.bytes().enumerate().filter_map(|(i, c)| {
+            (c == b'/' || (cfg!(windows) && (c == b'\\' || (c == b':' && i == 1)))).then_some(i + 1)
+        }).last().unwrap_or(0)
+    };
+    let is_source = |path: &std::path::Path, directory: bool| {
+        let Ok(info) = std::fs::symlink_metadata(path) else { return false; };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if info.file_attributes() & 0x400 != 0 { return false; }
+        }
+        if directory { info.is_dir() } else { info.is_file() }
+    };
+    let import_path = |mut root: std::path::PathBuf, path: &str| -> Option<std::path::PathBuf> {
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if part.is_empty() || part.starts_with('.') || part.ends_with('.') ||
+                !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)) {
+                return None;
+            }
+            root.push(part);
+            if !is_source(&root, parts.peek().is_some()) { return None; }
+        }
+        Some(root)
+    };
+    let read_source = |file: Option<std::path::PathBuf>, buffer: &Arc<Mutex<ArrayStorage>>, offset: i64| {
+        let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if buffer.freed { return Err(error("буфер уже освобождён")); }
+        let Some(file) = file else { return Ok(Int(-1)); };
+        let Some(offset) = usize::try_from(offset).ok().filter(|&start| start <= buffer.values.len()) else { return Ok(Int(-2)); };
+        let capacity = buffer.values.len() - offset;
+        let mut bytes = Vec::new();
+        if std::fs::File::open(file).and_then(|file| file.take(capacity as u64 + 1).read_to_end(&mut bytes)).is_err() {
+            return Ok(Int(-1));
+        }
+        if bytes.len() > capacity { return Ok(Int(-2)); }
+        for (slot, byte) in buffer.values[offset..].iter_mut().zip(bytes.iter().copied()) { *slot = i64::from(byte); }
+        Ok(Int(bytes.len() as i64))
+    };
     match (name, args) {
+        ("unicode_class", [Int(scalar)]) => Ok(Int(match u32::try_from(*scalar).ok().and_then(char::from_u32) {
+            Some(c) if c.is_whitespace() => 3,
+            Some(c) if c.is_alphabetic() => 1,
+            Some(c) if c.is_numeric() => 2,
+            _ => 0,
+        })),
         ("text_byte_len", [Str(text)]) => Ok(Int(checked_text(text)? as i64)),
         ("text_copy_bytes", [IntArray(buffer), Int(offset), Str(text)]) => {
             let size = checked_text(text)?;
@@ -243,46 +297,23 @@ fn call_byte_library(name: &str, args: &[RuntimeValue]) -> Result<RuntimeValue, 
             Ok(Int(end as i64))
         }
         ("read_source_into", [IntArray(path), Int(length), IntArray(buffer), Int(offset)]) => {
-            let path = {
-                let path = path.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if path.freed { return Err(error("буфер уже освобождён")); }
-                if !(1..=240).contains(length) { return Ok(Int(-1)); }
-                let Some(values) = path.values.get(..*length as usize) else { return Ok(Int(-1)); };
-                let bytes = values.iter().map(|&c| u8::try_from(c)).collect::<Result<Vec<_>, _>>();
-                match bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
-                    Some(path) => path,
-                    None => return Ok(Int(-1)),
-                }
+            let path = source_path(path, *length, 240)?.and_then(|path| import_path(std::path::PathBuf::new(), &path));
+            read_source(path, buffer, *offset)
+        }
+        ("source_parent_length", [IntArray(entry), Int(length)]) => {
+            Ok(Int(source_path(entry, *length, 4096)?.map_or(0, |entry| source_parent(&entry)) as i64))
+        }
+        ("read_project_into", [IntArray(entry), Int(entry_length), IntArray(path), Int(length), IntArray(buffer), Int(offset)]) => {
+            let Some(entry) = source_path(entry, *entry_length, 4096)? else { return Ok(Int(-1)); };
+            let entry = std::path::PathBuf::from(entry);
+            let file = if *length == 0 {
+                is_source(&entry, false).then_some(entry)
+            } else {
+                let text = entry.to_str().expect("decoded UTF-8 entry");
+                let root = std::path::PathBuf::from(&text[..source_parent(text)]);
+                source_path(path, *length, 240)?.and_then(|path| import_path(root, &path))
             };
-            let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if buffer.freed { return Err(error("буфер уже освобождён")); }
-            let Some(offset) = usize::try_from(*offset).ok().filter(|&start| start <= buffer.values.len()) else { return Ok(Int(-2)); };
-            let mut relative = std::path::PathBuf::new();
-            let mut parts = path.split('/').peekable();
-            while let Some(part) = parts.next() {
-                if part.is_empty() || part.starts_with('.') || part.ends_with('.') ||
-                    !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)) {
-                    return Ok(Int(-1));
-                }
-                relative.push(part);
-                let Ok(info) = std::fs::symlink_metadata(&relative) else { return Ok(Int(-1)); };
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if info.file_attributes() & 0x400 != 0 { return Ok(Int(-1)); }
-                }
-                if (parts.peek().is_some() && !info.is_dir()) || (parts.peek().is_none() && !info.is_file()) {
-                    return Ok(Int(-1));
-                }
-            }
-            let capacity = buffer.values.len() - offset;
-            let mut bytes = Vec::new();
-            if std::fs::File::open(relative).and_then(|file| file.take(capacity as u64 + 1).read_to_end(&mut bytes)).is_err() {
-                return Ok(Int(-1));
-            }
-            if bytes.len() > capacity { return Ok(Int(-2)); }
-            for (slot, byte) in buffer.values[offset..].iter_mut().zip(bytes.iter().copied()) { *slot = i64::from(byte); }
-            Ok(Int(bytes.len() as i64))
+            read_source(file, buffer, *offset)
         }
         ("read_bytes_into", [Str(path), IntArray(buffer)]) => {
             checked_path(path)?;
@@ -326,7 +357,7 @@ fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<Run
         }
     };
     let result = match name {
-        "text_byte_len" | "text_copy_bytes" | "read_source_into" | "read_bytes_into" | "write_bytes" => call_byte_library(name, args),
+        "unicode_class" | "text_byte_len" | "text_copy_bytes" | "read_source_into" | "source_parent_length" | "read_project_into" | "read_bytes_into" | "write_bytes" => call_byte_library(name, args),
         "read_file" => {
             let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
             if path.is_empty() || path.contains('\0') { return fail("read_file: путь пуст или содержит NUL".into()); }
@@ -600,7 +631,22 @@ fn eval_postfix(
             if stack.len() < count { return Err(format!("не хватает аргументов для {name}")); }
             let first_arg = stack.len() - count;
             let args: Vec<RuntimeValue> = stack.drain(first_arg..).collect();
-            if let Some(result) = call_standard_library(name, &args) {
+            if name == "argument_into" {
+                let [RuntimeValue::Int(index), RuntimeValue::IntArray(buffer)] = args.as_slice() else {
+                    return Err("argument_into: неверные аргументы".into());
+                };
+                let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if buffer.freed { return Err("argument_into: буфер уже освобождён".into()); }
+                let count = match globals.get(&format!("$arg:{index}")) {
+                    Some(RuntimeValue::Str(arg)) if arg.len() <= buffer.values.len() => {
+                        for (slot, byte) in buffer.values.iter_mut().zip(arg.bytes()) { *slot = i64::from(byte); }
+                        arg.len() as i64
+                    }
+                    Some(RuntimeValue::Str(_)) => -2,
+                    _ => -1,
+                };
+                stack.push(RuntimeValue::Int(count));
+            } else if let Some(result) = call_standard_library(name, &args) {
                 stack.push(result?);
             } else {
                 stack.push(call_ffi(name, args, ffi_functions)?);
@@ -1122,8 +1168,9 @@ fn run_source_with_options(src: &str, clicked_id: Option<&str>, check_leaks: boo
     execute_program(&ir, Some((src, clicked_id)), HashMap::new(), check_leaks)
 }
 
-pub(crate) fn run_compiled(ir: &str, src: &str, check_leaks: bool) -> Result<String, String> {
-    execute_program(ir, Some((src, None)), HashMap::new(), check_leaks || env_check_leaks())
+pub(crate) fn run_compiled(ir: &str, src: &str, check_leaks: bool, args: &[String]) -> Result<String, String> {
+    let globals = args.iter().enumerate().map(|(index, arg)| (format!("$arg:{index}"), RuntimeValue::Str(arg.clone()))).collect();
+    execute_program(ir, Some((src, None)), globals, check_leaks || env_check_leaks())
 }
 
 // Private bootstrap bridge: only embedded compiler code receives these buffers.

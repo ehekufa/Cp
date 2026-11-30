@@ -20,3 +20,9 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 ### Project source I/O
 
 `import "fs";` also exposes `read_source_into(path_bytes: [i64], length: i64, buffer: [i64], offset: i64) -> i64` for the standalone compiler. It reads a regular file relative to the current directory without accepting absolute paths, dot components, or links. The path uses slash-separated ASCII components (letters, digits, `_`, `-`, and interior `.`), with a maximum of 240 bytes. The return is the number of bytes copied starting at `offset`, `-1` for an invalid or unreadable path, or `-2` if the file does not fit at that offset. Failure leaves the destination unchanged. This is a project-loader primitive, not a filesystem sandbox.
+
+`read_project_into(entry_bytes, entry_length, relative_bytes, relative_length, buffer, offset)` uses the same return codes and buffer rules. With a zero relative length it reads the explicit entry path, otherwise it resolves a restricted project-relative path below the entry's parent. `source_parent_length(entry_bytes, entry_length)` returns the byte length of that parent prefix (including the final separator, if present).
+
+`import "text";` also makes `unicode_class(scalar: i64) -> i64` available: 1 for alphabetic characters, 2 for other numeric characters, 3 for whitespace, 0 otherwise. The standalone C runtime uses the checked-in Unicode 16 table; `tools/gen-unicode-class.rs` regenerates it with a Rust toolchain using that Unicode version.
+
+`import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `rn run program.rn -- arguments...` to pass arguments to the interpreter. Source evaluation through the embedding API has no program arguments.

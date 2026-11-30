@@ -2,6 +2,7 @@
 // See docs/bootstrap.md for the deliberately smaller grammar and protocol.
 import "fs";
 import "text";
+import "process";
 
 enum DeclMode { Local, Global, Initialize, }
 enum CompileResult { Success, Error(i64, i64, i64), }
@@ -13,6 +14,9 @@ let mut files = alloc_array(384);
 let mut file_order = alloc_array(64);
 let mut paths = alloc_array(15360);
 let mut file_arg = alloc_array(240);
+let mut entry_bytes = alloc_array(4096);
+let mut entry_length = 0;
+let mut entry_dir_length = 0;
 let mut source_used = 0;
 let mut files_used = 0;
 let mut ordered = 0;
@@ -39,6 +43,7 @@ let mut has_return = false;
 let mut has_text = false;
 let mut has_fs = false;
 let mut has_math = false;
+let mut has_process = false;
 let mut structs = alloc_array(3078);
 let mut fields = alloc_array(12288);
 let mut literal_marks = alloc_array(4096);
@@ -162,36 +167,81 @@ fn scan_number() {
     }
 }
 
+fn utf8_width(c: i64) -> i64 {
+    if (c < 128) { return 1; }
+    if (c >= 194 && c <= 223) { return 2; }
+    if (c >= 224 && c <= 239) { return 3; }
+    if (c >= 240 && c <= 244) { return 4; }
+    return 0;
+}
+
+fn utf8_scalar(at: i64, c: i64) -> i64 {
+    let width = utf8_width(c);
+    if (width == 1) { return c; }
+    if (width == 0 || at + width > scan.size) { fail_at(1, at); return -1; }
+    let mut scalar = c - 240;
+    let mut minimum = 65536;
+    if (width == 2) { scalar = c - 192; minimum = 128; }
+    if (width == 3) { scalar = c - 224; minimum = 2048; }
+    let mut i = 1;
+    while (i < width) {
+        let continuation = src[at + i];
+        if (continuation < 128 || continuation > 191) { fail_at(1, at); return -1; }
+        scalar = scalar * 64 + continuation - 128;
+        i = i + 1;
+    }
+    if (scalar < minimum || scalar > 1114111 || (scalar >= 55296 && scalar <= 57343)) {
+        fail_at(1, at); return -1;
+    }
+    return scalar;
+}
+
+fn classify(at: i64, c: i64) -> i64 {
+    if (c < 128) {
+        let alpha = letter(c);
+        if (alpha) { return 1; }
+        let numeric = digit(c);
+        if (numeric) { return 2; }
+        if (c == 32 || (c >= 9 && c <= 13)) { return 3; }
+        return 0;
+    }
+    let scalar = utf8_scalar(at, c);
+    return unicode_class(scalar);
+}
+
 fn next() {
     scan.kind = 0;
     if (problem != 0) { return; }
     let mut c = 0;
     let mut b = 0;
-    while (scan.pos < scan.size) {
+    let mut category = 0;
+    while (scan.pos < scan.size && problem == 0) {
         c = byte(scan.pos);
         b = byte(scan.pos + 1);
-        if (c == 32 || c == 9 || c == 10 || c == 13) { scan.pos = scan.pos + 1; }
+        category = classify(scan.pos, c);
+        if (category == 3) { scan.pos = scan.pos + utf8_width(c); }
         else if (c == 47 && b == 47) {
             scan.pos = scan.pos + 2;
-            while (scan.pos < scan.size && src[scan.pos] != 10) { scan.pos = scan.pos + 1; }
-        }
-        else { break; }
+            while (scan.pos < scan.size && src[scan.pos] != 10 && problem == 0) {
+                let ch = src[scan.pos];
+                let scalar = utf8_scalar(scan.pos, ch);
+                scan.pos = scan.pos + utf8_width(ch);
+            }
+        } else { break; }
     }
+    if (problem != 0) { return; }
     scan.first = scan.pos;
     if (scan.pos == scan.size) { return; }
-    scan.pos = scan.pos + 1;
-    let alpha = letter(c);
-    let numeric = digit(c);
-    if (alpha) {
+    scan.pos = scan.pos + utf8_width(c);
+    if (category == 1) {
         scan.kind = 256;
         while (scan.pos < scan.size) {
             b = byte(scan.pos);
-            let name_char = letter(b);
-            let number_char = digit(b);
-            if (!name_char && !number_char) { break; }
-            scan.pos = scan.pos + 1;
+            let part = classify(scan.pos, b);
+            if (part != 1 && part != 2) { break; }
+            scan.pos = scan.pos + utf8_width(b);
         }
-    } else if (numeric) {
+    } else if (category == 2 && c < 128) {
         scan_number();
     } else if (c == 34) {
         scan.kind = 258;
@@ -203,7 +253,12 @@ fn next() {
                 b = byte(scan.pos);
                 if (b != 34 && b != 92 && b != 110 && b != 114 && b != 116) { fail(1); return; }
                 scan.pos = scan.pos + 1;
-            } else if (b < 32 || b > 126 || b == 63) { fail(1); return; }
+            } else if (b < 32 || b == 127) { fail(1); return; }
+            else if (b >= 128) {
+                let scalar = utf8_scalar(scan.pos - 1, b);
+                if (problem != 0) { return; }
+                scan.pos = scan.pos + utf8_width(b) - 1;
+            }
         }
         fail(1);
     } else if (c == 45 && b == 62) { scan.kind = 259; scan.pos = scan.pos + 1; }
@@ -286,10 +341,35 @@ fn prefix(at: i64, text: str) {
     if (problem == 0) { let end = text_copy_bytes(dst, at, text); }
 }
 
-fn name() {
-    if (scan.kind != 256) { fail(2); return; }
-    emit("r_"); copy(); next();
+// C source uses ASCII only. Octal escapes have a fixed width, so following
+// digits cannot be absorbed into an escape, and escaped ? cannot trigraph.
+fn c_string() {
+    let mut i = 0;
+    i = scan.first;
+    while (i < scan.pos && problem == 0) {
+        let c = src[i];
+        if (c >= 128 || c == 63) {
+            if (used + 4 > 524288) { fail(3); return; }
+            dst[used] = 92;
+            dst[used + 1] = 48 + c / 64;
+            dst[used + 2] = 48 + c / 8 - c / 64 * 8;
+            dst[used + 3] = 48 + c - c / 8 * 8;
+            used = used + 4;
+        } else {
+            if (used >= 524288) { fail(3); return; }
+            dst[used] = c; used = used + 1;
+        }
+        i = i + 1;
+    }
 }
+
+fn callee(id: i64) {
+    if (id > 0) { emit("rn_fn_"); decimal(id); }
+    else if (id < 0) { emit("r_"); copy(); }
+    next();
+}
+
+fn c_field(id: i64) { emit("r_field_"); decimal(id); }
 
 // Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array, 6 f64.
 // Variables occupy five slots (source start/end, type, mutability, ownership). A block
@@ -375,8 +455,12 @@ fn builtin() -> i64 {
     let release = word("free");
     let length = word("text_byte_len");
     let copying = word("text_copy_bytes");
+    let unicode = word("unicode_class");
     let reading = word("read_bytes_into");
     let sourcing = word("read_source_into");
+    let project_reading = word("read_project_into");
+    let parent_length = word("source_parent_length");
+    let arguments = word("argument_into");
     let writing = word("write_bytes");
     let array_length = word("array_len");
     let sine = word("sin");
@@ -399,6 +483,10 @@ fn builtin() -> i64 {
     if (angle) { return -12; }
     if (random) { return -13; }
     if (sourcing) { return -14; }
+    if (unicode) { return -15; }
+    if (project_reading) { return -16; }
+    if (arguments) { return -17; }
+    if (parent_length) { return -18; }
     return 0;
 }
 
@@ -408,6 +496,8 @@ fn argument_count(id: i64) -> i64 {
     if (id == -5 || id == -12) { return 2; }
     if (id == -13) { return 0; }
     if (id == -14) { return 4; }
+    if (id == -16) { return 6; }
+    if (id == -17 || id == -18) { return 2; }
     return 1;
 }
 
@@ -415,6 +505,19 @@ fn argument_type(id: i64, index: i64) -> i64 {
     if (id > 0) { return parameters[signatures[id * 5 + 3] + index]; }
     if (id == -14) {
         if (index == 0 || index == 2) { return 4; }
+        return 1;
+    }
+    if (id == -15) { return 1; }
+    if (id == -16) {
+        if (index == 0 || index == 2 || index == 4) { return 4; }
+        return 1;
+    }
+    if (id == -18) {
+        if (index == 0) { return 4; }
+        return 1;
+    }
+    if (id == -17) {
+        if (index == 1) { return 4; }
         return 1;
     }
     if (id <= -8) { return 6; }
@@ -455,7 +558,7 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
         if (scan.kind != 256 || owner < 0) { fail(8); return 0; }
         if (variables[owner * 5 + 4] == 0 || (owner < global_vars && !in_main)) { fail(8); return 0; }
     }
-    if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6 || id == -14) && !has_fs) || (id <= -8 && id >= -13 && !has_math)) {
+    if (((id == -3 || id == -4 || id == -15) && !has_text) || ((id == -5 || id == -6 || id == -14 || id == -16 || id == -18) && !has_fs) || (id <= -8 && id >= -13 && !has_math) || (id == -17 && !has_process)) {
         fail_at(10, offset); return 0;
     }
     let count = argument_count(id);
@@ -503,22 +606,12 @@ fn field_index(base: i64, count: i64, s: i64, e: i64) -> i64 {
     return -1;
 }
 
+fn struct_c_type(ty: i64) { emit("struct rn_t_"); decimal(ty); }
+
 fn struct_prefix(at: i64, ty: i64) {
-    let row = (ty - 16) * 6;
-    let s = structs[row];
-    let e = structs[row + 1];
-    let lead = "struct rn_t_";
-    let width = text_byte_len(lead);
-    prefix(at, lead);
-    let name_at = at + width;
-    open_gap(name_at, e - s + 1);
-    if (problem != 0) { return; }
-    let mut i = 0;
-    while (s + i < e) {
-        dst[name_at + i] = src[s + i];
-        i = i + 1;
-    }
-    dst[name_at + i] = 32;
+    let tail = used;
+    struct_c_type(ty); emit(" ");
+    move_tail(at, tail);
 }
 
 fn field_chain(root: i64) -> i64 {
@@ -534,7 +627,7 @@ fn field_chain(root: i64) -> i64 {
         let index = field_index(base, count, scan.first, scan.pos);
         if (index < 0) { fail(6); break; }
         ty = fields[(base + index) * 3 + 2];
-        emit("."); name();
+        emit("."); c_field(base + index); next();
     }
     return ty;
 }
@@ -558,7 +651,7 @@ fn struct_literal(ty: i64, depth: i64) {
         if (literal_marks[marks + index] != 0) { fail(6); break; }
         literal_marks[marks + index] = 1;
         given = given + 1;
-        emit("."); name(); need(58); emit(" = ");
+        emit("."); c_field(base + index); next(); need(58); emit(" = ");
         let value = expression(1, depth);
         require(fields[(base + index) * 3 + 2], value, offset);
         let more = eat(44);
@@ -720,14 +813,7 @@ fn struct_ref_helpers(ty: i64, first_field: i64, count: i64) {
         let field = (first_field + i) * 3;
         let member_type = fields[field + 2];
         if (has_array[member_type] != 0) {
-            refs_name(member_type); emit("(&value->r_");
-            let mut at = 0;
-            at = fields[field];
-            let end = fields[field + 1];
-            while (at < end && problem == 0) {
-                if (used >= 524288) { fail(3); break; }
-                dst[used] = src[at]; used = used + 1; at = at + 1;
-            }
+            refs_name(member_type); emit("(&value->"); c_field(first_field + i);
             emit(", hold);\n");
         }
         i = i + 1;
@@ -847,7 +933,7 @@ fn struct_decl(mode: DeclMode) {
     let reserved = reserved_type();
     if (old_type != 0 || unit_type != 0 || reserved) { fail(6); return; }
     if (structs_count >= 512) { fail(3); return; }
-    emit("struct rn_t_"); copy(); next(); need(123); emit(" {\n");
+    struct_c_type(structs_count + 17); next(); need(123); emit(" {\n");
     let base = fields_count;
     let mut leaves = 0;
     let mut depth = 0;
@@ -860,7 +946,7 @@ fn struct_decl(mode: DeclMode) {
         let duplicate = field_index(base, count, field_at, field_end);
         if (duplicate >= 0) { fail(6); break; }
         let at = used;
-        name(); need(58);
+        need(256); c_field(fields_count); need(58);
         let ty = parse_type();
         if (problem != 0) { break; }
         if (has_array[ty] != 0) { needs_refs = true; }
@@ -1014,7 +1100,7 @@ fn match_pattern(slot: i64, ty: i64, base: i64) {
     } else if (scan.kind == 258) {
         require(3, ty, offset);
         remember_pattern(base, ty, scan.first, scan.pos, offset);
-        emit("strcmp("); match_ref(slot); emit(", "); copy(); next(); emit(") == 0");
+        emit("strcmp("); match_ref(slot); emit(", "); c_string(); next(); emit(") == 0");
     } else if (yes || no) {
         require(2, ty, offset);
         let mut value = 0;
@@ -1216,7 +1302,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
     } else if (scan.kind == 269) {
         ty = 6; emit("strtod(\""); copy(); next(); emit("\", NULL)");
     } else if (scan.kind == 258) {
-        ty = 3; copy(); next();
+        ty = 3; c_string(); next();
     } else if (scan.kind == 256) {
         let select = word("match");
         let yes = word("true");
@@ -1232,7 +1318,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             id = builtin();
             if (id == 0) { id = function_id(offset, end); }
             let name_end = used;
-            name();
+            callee(id);
             let called = eat(40);
             if (called) {
                 ty = call(id, depth + 1, offset);
@@ -1347,7 +1433,7 @@ fn statement_name() {
     id = builtin();
     if (id == 0) { id = function_id(offset, end); }
     let start = used;
-    name();
+    callee(id);
     let called = eat(40);
     if (called) {
         let result = call(id, 1, offset);
@@ -1666,7 +1752,8 @@ fn function(prototype: bool) {
     let saved = vars;
     scope_base = saved;
     let start = used;
-    name(); need(40); emit("(");
+    if (scan.kind != 256) { fail(2); return; }
+    callee(id); need(40); emit("(");
     if (main) {
         if (current_file != 0) { fail_at(9, offset); }
         if (scan.kind != 41) { fail(2); }
@@ -1749,10 +1836,12 @@ fn globals(mode: DeclMode) {
             let fs = spelling("\"fs\"");
             let text = spelling("\"text\"");
             let math = spelling("\"math\"");
-            if (scan.kind != 258 || (!fs && !text && !math)) { fail(5); }
+            let process = spelling("\"process\"");
+            if (scan.kind != 258 || (!fs && !text && !math && !process)) { fail(5); }
             if (fs) { has_fs = true; }
             if (text) { has_text = true; }
             if (math) { has_math = true; }
+            if (process) { has_process = true; }
             need(258); need(59);
         } else if (aggregate) { struct_decl(mode); }
         else if (unit_enum) { enum_decl(mode); }
@@ -1833,7 +1922,12 @@ fn load_file(length: i64, site: i64, depth: i64) {
         return;
     }
     if (depth >= 16 || files_used >= 64) { fail_at(3, site); return; }
-    let count = read_source_into(file_arg, length, src, source_used);
+    let mut count = 0;
+    if (entry_length > 0) {
+        let mut relative_length = 0;
+        if (depth != 0) { relative_length = length; }
+        count = read_project_into(entry_bytes, entry_length, file_arg, relative_length, src, source_used);
+    } else { count = read_source_into(file_arg, length, src, source_used); }
     if (count == -2) { fail_at(3, site); return; }
     if (count < 0) { fail_at(5, site); return; }
     let file = files_used;
@@ -1857,6 +1951,7 @@ fn load_file(length: i64, site: i64, depth: i64) {
         let fs = spelling("\"fs\"");
         let text = spelling("\"text\"");
         let math = spelling("\"math\"");
+        let process = spelling("\"process\"");
         let path_at = scan.first;
         let path_end = scan.pos - 1;
         next();
@@ -1865,6 +1960,7 @@ fn load_file(length: i64, site: i64, depth: i64) {
         if (fs) { has_fs = true; }
         else if (text) { has_text = true; }
         else if (math) { has_math = true; }
+        else if (process) { has_process = true; }
         else {
             let path_length = relative_path(file, path_at + 1, path_end);
             if (path_length == 0) { fail_at(5, path_at); break; }
@@ -1903,6 +1999,10 @@ fn project_functions(prototype: bool) {
 }
 
 fn write_error_path(file: i64) {
+    if (file == 0 && entry_length > 0) {
+        let written = write_bytes("error.path", entry_bytes, entry_length);
+        return;
+    }
     let length = files[file * 6 + 4];
     if (length == 0) {
         let fallback = text_copy_bytes(file_arg, 0, "input.rn");
@@ -1910,10 +2010,12 @@ fn write_error_path(file: i64) {
         return;
     }
     let mut i = 0;
+    while (i < entry_dir_length) { dst[i] = entry_bytes[i]; i = i + 1; }
+    i = 0;
     while (i < length) {
-        file_arg[i] = paths[file * 240 + i]; i = i + 1;
+        dst[entry_dir_length + i] = paths[file * 240 + i]; i = i + 1;
     }
-    let written = write_bytes("error.path", file_arg, length);
+    let written = write_bytes("error.path", dst, entry_dir_length + length);
 }
 
 fn compile() {
@@ -1924,21 +2026,25 @@ fn compile() {
     emit("if ((signbit(left) != 0) != (signbit(right) != 0)) return -INFINITY;\nreturn INFINITY;\n}\n");
     emit("static void rn_bootstrap_release_slot(rn_i64_array **slot) { rn_array_free_owned(*slot); *slot = NULL; }\n");
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
+    emit("#define r_unicode_class(c) rn_unicode_class(c)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
     emit("#define r_read_source_into(p,n,a,i) rn_read_source_into(p,n,a,i,0)\n");
+    emit("#define r_read_project_into(e,m,p,n,a,i) rn_read_project_into(e,m,p,n,a,i,0)\n");
+    emit("#define r_argument_into(i,a) rn_argument_into(i,a,0)\n");
+    emit("#define r_source_parent_length(p,n) rn_source_parent_length(p,n,0)\n");
     has_array[4] = 1;
     array_ref_helpers();
     project_globals(DeclMode::Global);
     global_vars = vars;
     project_functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
-    emit("int main(void) {\n");
+    emit("int main(int argc, char **argv) {\nrn_set_arguments(argc, argv);\n");
     let locals = used;
     match_slots = 0;
     project_globals(DeclMode::Initialize);
     match_locals(locals);
-    emit("r_main();\n");
+    emit("rn_fn_"); decimal(main_id); emit("();\n");
     let mut slot = 0;
     slot = global_vars;
     while (slot > 0 && problem == 0) {
@@ -1950,10 +2056,22 @@ fn compile() {
     project_functions(false);
 }
 
+fn entry_name() -> i64 {
+    if (entry_length == -1) { return text_copy_bytes(file_arg, 0, "input.rn"); }
+    entry_dir_length = source_parent_length(entry_bytes, entry_length);
+    let length = entry_length - entry_dir_length;
+    if (length > 240) { return 0; }
+    let mut i = 0;
+    while (i < length) {
+        file_arg[i] = entry_bytes[entry_dir_length + i]; i = i + 1;
+    }
+    return length;
+}
+
 fn main() {
     defer {
         free(src); free(dst); free(key);
-        free(files); free(file_order); free(paths); free(file_arg);
+        free(files); free(file_order); free(paths); free(file_arg); free(entry_bytes);
         free(variables); free(signatures); free(parameters);
         free(structs); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
@@ -1961,8 +2079,13 @@ fn main() {
         free(match_results); free(has_array);
         free(defer_bytes); free(defers); free(loop_defers);
     }
-    let root_length = text_copy_bytes(file_arg, 0, "input.rn");
-    load_file(root_length, 0, 0);
+    entry_length = argument_into(0, entry_bytes);
+    let extra = argument_into(1, file_arg);
+    if (entry_length <= -2 || entry_length == 0 || extra != -1) { fail_at(12, 0); }
+    else {
+        let root_length = entry_name();
+        load_file(root_length, 0, 0);
+    }
     if (problem == 0) { compile(); }
     let mut report = CompileResult::Success;
     if (problem != 0) {

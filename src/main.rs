@@ -7,7 +7,7 @@ use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
     eprintln!(
-        "Singularity · Ran compiler v{}\n\nUsage:\n  rn --version                                   показать версию компилятора\n  rn                                             интерактивно запустить main.rn или указанный файл\n  rn new <name> [--template game|3d|cli]         создать новый проект Ran (по умолчанию: game)\n  rn run [file.rn|project/] [--check-leaks]      запустить interpreter; в папке ищется main.rn\n  rn check <file.rn|project/>                    проверить синтаксис и типы без запуска\n  rn emit-c <file.rn> [-o output.c]              сгенерировать переносимый C11 код\n  rn emit-asm <file.rn> [-o output.s]            нативный ассемблер (Linux x86-64, без fallback)\n  rn build <file.rn|project/> [-o program] [--backend auto|native|c] [--android] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-lexer  экспериментальный лексер на Ran (без --android)\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-parser  также разбирать выражения, простые инструкции, заголовки и границы блоков на Ran (без --android)",
+        "Singularity · Ran compiler v{}\n\nUsage:\n  rn --version                                   показать версию компилятора\n  rn                                             интерактивно запустить main.rn или указанный файл\n  rn new <name> [--template game|3d|cli]         создать новый проект Ran (по умолчанию: game)\n  rn run [file.rn|project/] [--check-leaks] [-- args...]  запустить interpreter; в папке ищется main.rn\n  rn check <file.rn|project/>                    проверить синтаксис и типы без запуска\n  rn emit-c <file.rn> [-o output.c]              сгенерировать переносимый C11 код\n  rn emit-asm <file.rn> [-o output.s]            нативный ассемблер (Linux x86-64, без fallback)\n  rn build <file.rn|project/> [-o program] [--backend auto|native|c] [--android] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-lexer  экспериментальный лексер на Ran (без --android)\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-parser  также разбирать выражения, простые инструкции, заголовки и границы блоков на Ran (без --android)",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -431,7 +431,7 @@ fn choose_game(entries: &[(String, String)], project_root: &Path, check_leaks: b
         value.checked_sub(1).ok_or_else(|| "номер пункта начинается с 1".to_owned())?
     };
     let (_, relative_path) = entries.get(selected).ok_or_else(|| "такого пункта меню нет".to_owned())?;
-    execute("run", &project_root.join(relative_path), None, &[], check_leaks, false, frontend, Backend::Auto)
+    execute("run", &project_root.join(relative_path), None, &[], check_leaks, false, frontend, Backend::Auto, &[])
 }
 
 fn format_terminal_ui(raw: &str) -> Result<String, String> {
@@ -493,7 +493,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String], check_leaks: bool, android: bool, frontend: Frontend, requested_backend: Backend) -> Result<(), String> {
+fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String], check_leaks: bool, android: bool, frontend: Frontend, requested_backend: Backend, program_args: &[String]) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.rn") } else { input.to_path_buf() };
     let source = load_mapped_project(&input)?;
     let ir = compile_with_frontend(&source.text, frontend).map_err(|error| source.diagnostic(&input, &error))?;
@@ -504,7 +504,7 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
         if !entries.is_empty() {
             return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")), check_leaks, frontend);
         }
-        let result = run_compiled(&ir, &source.text, check_leaks);
+        let result = run_compiled(&ir, &source.text, check_leaks, program_args);
         let output = result.map_err(|error| format!("{}: {error}", input.display()))?;
         print!("{}", format_terminal_ui(&output)?);
         return Ok(());
@@ -570,7 +570,10 @@ fn prompt_source_path() -> Result<PathBuf, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = match env::args_os().map(|arg| arg.into_string()).collect() {
+        Ok(args) => args,
+        Err(_) => { eprintln!("ошибка: аргументы командной строки должны быть в UTF-8"); return ExitCode::from(2); }
+    };
     if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V" | "version") {
         println!("Ran {} (Singularity)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
@@ -585,7 +588,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto) {
+        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto, &[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -626,7 +629,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto) {
+        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto, &[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -636,7 +639,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], true, false, Frontend::Rust, Backend::Auto) {
+        return match execute("run", &input, None, &[], true, false, Frontend::Rust, Backend::Auto, &[]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -650,6 +653,7 @@ fn main() -> ExitCode {
     let mut frontend = Frontend::default();
     let mut requested_backend = None;
     let mut index = 2;
+    let mut program_args = &args[args.len()..];
     while index < args.len() {
         let option = &args[index];
         index += 1;
@@ -658,6 +662,10 @@ fn main() -> ExitCode {
                 let Some(path) = args.get(index) else { eprintln!("ошибка: после -o нужен путь"); return ExitCode::from(2); };
                 output = Some(PathBuf::from(path));
                 index += 1;
+            }
+            "--" if command == "run" => {
+                program_args = &args[index..];
+                break;
             }
             "--check-leaks" => {
                 check_leaks = true;
@@ -734,7 +742,7 @@ fn main() -> ExitCode {
         eprintln!("ошибка: --backend доступен только для настольного build");
         return ExitCode::from(2);
     }
-    match execute(command, &input, output, &link_args, check_leaks, android, frontend, requested_backend.unwrap_or_default()) {
+    match execute(command, &input, output, &link_args, check_leaks, android, frontend, requested_backend.unwrap_or_default(), program_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
     }
