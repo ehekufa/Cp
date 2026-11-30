@@ -37,7 +37,7 @@ emit() {
 cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep' ]]
+[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep\n42\nparsed\ntrue\nparsed\n7\n19' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -100,7 +100,7 @@ reject 1:37 106 'enum E { A } fn main() { let x = E::B; }'
 reject 1:50 107 'enum E { A } enum F { A } fn main() { print(E::A == F::A); }'
 reject 1:51 107 'enum E { A, B } fn main() { let mut x = E::A; x = 0; }'
 reject 1:41 107 'enum E { A } enum F { A } fn main() { f(F::A); } fn f(x: E) {}'
-reject 1:12 102 'enum E { A(i64) } fn main() {}'
+reject 1:12 107 'enum E { A([i64]) } fn main() {}'
 reject 1:26 106 'struct E { x: i64 } enum E { A } fn main() {}'
 reject 1:72 109 'enum Light { Off, On } fn main() { match Light::Off { Light::Off => {} } }'
 reject 1:44 109 'fn main() { let n = match true { true => 1 }; }'
@@ -111,6 +111,19 @@ reject 1:36 106 'fn main() { match "a" { "a" => {}, "a" => {} } }'
 reject 1:58 107 'enum A { Yes } enum B { Yes } fn main() { match A::Yes { B::Yes => {} } }'
 reject 1:28 109 'fn main() { match true { _ | true => {} } }'
 reject 1:22 109 'fn main() { match 0 {} }'
+reject 1:44 107 'enum E { A(i64) } fn main() { let e = E::A(true); }'
+reject 1:43 109 'enum E { A(i64) } fn main() { let e = E::A; }'
+reject 1:47 109 'enum E { A(i64) } fn main() { let e = E::A(1, 2); }'
+reject 1:52 109 'enum E { A(i64) } fn main() { match E::A(1) { E::A() => {} } }'
+reject 1:67 106 'enum E { A(i64, bool) } fn main() { match E::A(1, true) { E::A(x, x) => {} } }'
+reject 1:47 109 'enum E { A(i64), B } fn main() { match E::B { E::A(x) | E::B => {} } }'
+reject 1:65 109 'enum E { A(i64), B(i64) } fn main() { match E::A(1) { E::A(_) | E::B(x) => {} } }'
+reject 1:57 107 'enum E { A(i64) } fn main() { let e = match true { _ => E::A(1) }; }'
+reject 1:43 107 'enum E { A(i64) } fn main() {} fn display(e: E) {}'
+reject 1:35 107 'enum E { A(i64) } fn main() {} fn make() -> E { return E::A(1); }'
+reject 1:60 108 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => { x = 2; } } }'
+reject 1:69 106 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => {} } print(x); }'
+reject 1:63 106 'enum E { A(i64) } fn main() { let x = 0; match E::A(1) { E::A(x) => {} } }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn

@@ -1,5 +1,7 @@
 // Designed for the restricted compiler/bootstrap.rn grammar.
 enum Visibility { Hidden(), Visible, };
+enum Event { Idle, Data(i64, str, Visibility), Dropped(i64), }
+struct Pending { event: Event, }
 struct Point { x: i64, y: int, };
 struct Shape { point: Point, label: str, visibility: Visibility, }
 let default_shape = Shape { visibility: Visibility::Hidden(), point: Point { y: 8, x: 5 }, label: "origin", };
@@ -48,6 +50,26 @@ fn main() {
             _ => { break; }
         }
     }
+    let mut pending = Pending { event: Event::Data(42, "parsed", Visibility::Visible,), };
+    let first_event = pending.event;
+    match pending.event {
+        Event::Idle | Event::Dropped(_) => print("unexpected event");
+        Event::Data(number, message_text, showing) => {
+            pending.event = Event::Idle;
+            print(number);
+            print(message_text);
+            print(showing == Visibility::Visible);
+        }
+    }
+    let saved_message = match first_event {
+        Event::Data(_, text_value, _) => text_value,
+        _ => "missing",
+    };
+    print(saved_message);
+    let dropped = match Event::Dropped(7) { Event::Dropped(count) => count, _ => 0, };
+    print(dropped);
+    let after = 19;
+    print(after);
     free(values);
 }
 
