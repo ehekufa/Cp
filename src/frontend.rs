@@ -576,6 +576,12 @@ impl Parser {
     }
 
     fn parse_match_pattern_list(&mut self) -> Result<Vec<MatchPattern>, String> {
+        if self.ran_parser {
+            if let Some((patterns, end)) = stage1_parser::try_patterns(self)? {
+                self.pos = end;
+                return Ok(patterns);
+            }
+        }
         let mut patterns = vec![self.parse_match_pattern()?];
         while self.eat(Token::Pipe) {
             patterns.push(self.parse_match_pattern()?);

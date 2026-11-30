@@ -16,7 +16,7 @@ This is an implementation plan, not a claim that the features below already exis
 
 ## Longer-term language direction
 
-See [Ran: Zig and Odin influences](zig-odin-direction.md) for the proposed error and memory model, the narrow C boundary, and a staged path to self-hosting. The CLI has an opt-in Ran lexer (`--ran-lexer`). `--ran-parser` also uses Ran for expression trees, function headers, struct and enum bodies, block boundaries, simple statements, standalone calls, `if`/`while` conditions, and `for` headers; the default toolchain and FFI are unchanged.
+See [Ran: Zig and Odin influences](zig-odin-direction.md) for the proposed error and memory model, the narrow C boundary, and a staged path to self-hosting. The CLI has an opt-in Ran lexer (`--ran-lexer`). `--ran-parser` also uses Ran for expression trees, function headers, struct and enum bodies, struct literals, match expressions and patterns, block boundaries, simple statements, standalone calls, `if`/`while` conditions, and `for` headers; the default toolchain and FFI are unchanged.
 
 ## Ordered milestones
 

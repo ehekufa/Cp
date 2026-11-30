@@ -169,10 +169,14 @@ jobs:
           test "$output" = "$expected"
           test -f "$RUNNER_TEMP/player-save.json"
 
+      - name: Run compiler and CLI regression tests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test ${{ matrix.target_args }} --all-targets
+
       - name: Compare byte-buffer C emission from the interpreter and C11
         shell: bash
         run: |
-          scratch="$(mktemp -d)"
+          scratch="$(mktemp -d "$RUNNER_TEMP/ran-bootstrap.XXXXXX")"
           trap 'rm -rf "$scratch"' EXIT
           source="$GITHUB_WORKSPACE/examples/bootstrap_text.rn"
           mkdir "$scratch/interpreted" "$scratch/compiled"
@@ -184,9 +188,10 @@ jobs:
           else
             binary_arg="$binary"
           fi
-          cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser -o "$binary_arg"
+          cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser --backend c -o "$binary_arg"
           interpreted="$(cd "$scratch/interpreted" && cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- run "$source" --ran-parser --check-leaks | tr -d '\r')"
           compiled="$(cd "$scratch/compiled" && RAN_CHECK_LEAKS=1 "$binary" | tr -d '\r')"
+          printf 'Interpreter: %s\nC11: %s\n' "$interpreted" "$compiled"
           test "$interpreted" = true
           test "$compiled" = true
           cmp "$scratch/interpreted/bootstrap-demo.c" "$scratch/compiled/bootstrap-demo.c"

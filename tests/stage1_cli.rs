@@ -61,3 +61,18 @@ fn main() { announce(count(), 1); return; }
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "5");
 }
+
+#[test]
+fn experimental_parser_runs_nested_matches_with_struct_literals() {
+    for flag in [None, Some("--ran-parser")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rn"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["run", "examples/bootstrap_match.rn"])
+            .args(flag)
+            .output()
+            .expect("run rn");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), ["12", "on", "true"]);
+    }
+}

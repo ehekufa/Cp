@@ -4,6 +4,8 @@ let source = [0];
 let mut records = [0];
 let depth_budget = 0;
 let statement_form = 0;
+let struct_literals = 0;
+let mut allow_struct = 0;
 let mut cursor = 0;
 let mut output = 3;
 
@@ -16,7 +18,7 @@ fn emit(kind: i64, token: i64, count: i64) {
 
 fn is_name(kind: i64) -> bool {
     // Contextual keywords can still be field or enum variant names.
-    return (kind >= 2 && kind <= 7) || kind == 33 || kind == 34 || kind == 35 || kind == 36;
+    return (kind >= 2 && kind <= 7) || (kind >= 33 && kind <= 38);
 }
 
 fn precedence(kind: i64) -> i64 {
@@ -45,13 +47,124 @@ fn parse_list(close: i64, trailing: bool, depth: i64) -> i64 {
     return count;
 }
 
+fn parse_struct(start: i64, depth: i64) -> bool {
+    cursor = cursor + 1; // {
+    let mut count = 0;
+    while (source[cursor] != 13) {
+        let field = cursor;
+        let named = is_name(source[field]);
+        if (!named) { return false; }
+        cursor = cursor + 1;
+        if (source[cursor] != 39) { return false; } // :
+        cursor = cursor + 1;
+        let value = parse_expression(1, depth);
+        if (!value) { return false; }
+        emit(13, field, 0);
+        count = count + 1;
+        if (source[cursor] != 14) { break; }
+        cursor = cursor + 1;
+    }
+    if (source[cursor] != 13) { return false; }
+    cursor = cursor + 1;
+    emit(14, start, count);
+    return true;
+}
+
+fn parse_pattern() -> bool {
+    let start = cursor;
+    let kind = source[cursor];
+    if (kind == 1 || kind == 4 || kind == 5 || kind == 37 || kind == 38 || kind == 43) {
+        // Integer, bool, wildcard or string. Float patterns are not supported.
+        cursor = cursor + 1;
+        emit(15, start, 0);
+    } else if (kind == 29) {
+        cursor = cursor + 1;
+        if (source[cursor] != 1) { return false; }
+        emit(16, cursor, 0);
+        cursor = cursor + 1;
+    } else {
+        let named = is_name(kind);
+        if (!named) { return false; }
+        cursor = cursor + 1;
+        if (source[cursor] != 16) { return false; } // ::
+        cursor = cursor + 1;
+        let variant = is_name(source[cursor]);
+        if (!variant) { return false; }
+        cursor = cursor + 1;
+        let mut count = 0;
+        if (source[cursor] == 8) {
+            cursor = cursor + 1;
+            if (source[cursor] != 9) {
+                while (true) {
+                    let binding = is_name(source[cursor]);
+                    if (!binding) { return false; }
+                    count = count + 1;
+                    cursor = cursor + 1;
+                    if (source[cursor] != 14) { break; }
+                    cursor = cursor + 1;
+                }
+            }
+            if (source[cursor] != 9) { return false; }
+            cursor = cursor + 1;
+        }
+        emit(17, start, count);
+    }
+    return true;
+}
+
+fn parse_patterns() -> bool {
+    while (true) {
+        let pattern = parse_pattern();
+        if (!pattern) { return false; }
+        if (source[cursor] != 40) { break; } // |
+        cursor = cursor + 1;
+    }
+    // Leave => to the caller. Statement semantics still live in the host.
+    return source[cursor] == 41;
+}
+
+fn parse_match(start: i64, depth: i64) -> bool {
+    let saved = allow_struct;
+    let parenthesized = source[cursor] == 8;
+    allow_struct = 0;
+    if (parenthesized) {
+        allow_struct = 1;
+        cursor = cursor + 1;
+    }
+    let scrutinee = parse_expression(1, depth);
+    allow_struct = saved;
+    if (!scrutinee) { return false; }
+    if (parenthesized) {
+        if (source[cursor] != 9) { return false; }
+        cursor = cursor + 1;
+    }
+    if (source[cursor] != 12) { return false; }
+    cursor = cursor + 1;
+    emit(18, start, 0);
+    while (source[cursor] != 13) {
+        let arm = cursor;
+        let patterns = parse_patterns();
+        if (!patterns) { return false; }
+        cursor = cursor + 1;
+        let value = parse_expression(1, depth);
+        if (!value) { return false; }
+        emit(19, arm, 0);
+        if (source[cursor] != 14) { break; }
+        cursor = cursor + 1;
+    }
+    if (source[cursor] != 13) { return false; }
+    cursor = cursor + 1;
+    emit(20, start, 0);
+    return true;
+}
+
 fn parse_expression(minimum: i64, depth: i64) -> bool {
     if (depth > depth_budget) { return false; }
     let start = cursor;
     let kind = source[cursor];
-    if (kind <= 0 || kind == 7) { return false; } // Includes match, still parsed by stage 0.
+    if (kind <= 0) { return false; }
     cursor = cursor + 1;
-    if (kind == 1 || kind == 4 || kind == 5) {
+    if (kind == 1 || kind == 4 || kind == 5 || kind == 42 || kind == 43) {
         emit(0, start, 0); // literal
     } else if (kind == 6) { // unsafe { expression }
         if (source[cursor] != 12) { return false; }
@@ -62,6 +175,9 @@ fn parse_expression(minimum: i64, depth: i64) -> bool {
         if (source[cursor] != 13) { return false; }
         cursor = cursor + 1;
         emit(9, start, 0);
+    } else if (kind == 7) {
+        let has_match = parse_match(start, depth + 1);
+        if (!has_match) { return false; }
     } else if (kind == 29 || kind == 32) { // prefix - and !
         let has_operand = parse_expression(6, depth + 1);
         if (!has_operand) { return false; }
@@ -75,7 +191,7 @@ fn parse_expression(minimum: i64, depth: i64) -> bool {
         let count = parse_list(11, true, depth + 1);
         if (count < 0) { return false; }
         emit(3, start, count);
-    } else if (kind == 2 || kind == 3 || kind == 33 || kind == 34 || kind == 35 || kind == 36) {
+    } else if (kind == 2 || kind == 3 || (kind >= 33 && kind <= 38)) {
         if (source[cursor] == 16) { // enum variant
             cursor = cursor + 1;
             let has_variant = is_name(source[cursor]);
@@ -111,8 +227,9 @@ fn parse_expression(minimum: i64, depth: i64) -> bool {
                 emit(5, start, fields);
             } else if (fields > 0) {
                 emit(6, start, fields);
-            } else if ((kind == 3 || kind == 34 || kind == 36) && source[cursor] == 12) {
-                return false; // Context-sensitive struct literal stays in stage 0.
+            } else if (allow_struct == 1 && (kind == 3 || kind == 34 || kind == 36 || kind == 38) && source[cursor] == 12) {
+                let has_struct = parse_struct(start, depth + 1);
+                if (!has_struct) { return false; }
             } else {
                 emit(0, start, 0); // variable
             }
@@ -170,6 +287,7 @@ fn parse_for_header() -> bool {
 // The host resolves the contextual statement keyword (a user function can
 // shadow it). From there Ran parses the complete tail, including delimiters.
 fn parse_statement() -> bool {
+    if (statement_form == 8) { return parse_patterns(); }
     if (statement_form == 7) { return parse_for_header(); }
     if (statement_form == 6) { // call as a statement: (arg, ...);
         if (source[cursor] != 8) { return false; }
@@ -218,6 +336,7 @@ fn parse_statement() -> bool {
 
 fn main() {
     records[0] = 0;
+    allow_struct = struct_literals;
     let mut ok = false;
     if (statement_form == 0) { ok = parse_expression(1, 1); }
     else { ok = parse_statement(); }

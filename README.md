@@ -41,7 +41,7 @@ cargo run -- check compiler/declarations.rn --ran-parser
 cargo run -- run examples/ffi_strlen.rn --ran-parser  # 7, via C strlen
 ```
 
-`--ran-parser` also enables the Ran lexer; `--ran-lexer` enables only the lexer. Both flags work with `emit-c` and desktop `build`. Ran parses function signatures, `struct`/`enum` declaration bodies, block boundaries, `let`, assignment right-hand sides, `print`, `free`, `return`, `if`/`while` conditions, `for` headers, and standalone function calls. Rust still bootstraps the frontend, parses the remaining syntax, and performs type checking and code generation. It remains the default frontend and is still used on Android. The [text and byte-buffer APIs](docs/stdlib-text.md) work in the interpreter and C11; [the demo emitter](examples/bootstrap_text.rn) writes a small C program without repeated string concatenation.
+`--ran-parser` also enables the Ran lexer; `--ran-lexer` enables only the lexer. Both flags work with `emit-c` and desktop `build`. Ran parses function signatures, `struct`/`enum` declaration bodies, struct literals, `match` expressions and patterns, block boundaries, `let`, assignment right-hand sides, `print`, `free`, `return`, `if`/`while` conditions, `for` headers, and standalone function calls. Rust still bootstraps the frontend, parses the remaining syntax, and performs type checking and code generation. It remains the default frontend and is still used on Android. The [text and byte-buffer APIs](docs/stdlib-text.md) work in the interpreter and C11; [the demo emitter](examples/bootstrap_text.rn) writes a small C program without repeated string concatenation.
 
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/ranlang/releases).

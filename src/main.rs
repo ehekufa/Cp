@@ -519,7 +519,9 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
         };
         let destination = output.unwrap_or_else(|| input.with_extension(default_extension));
         let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        let parent = parent.canonicalize().map_err(|error| format!("каталог вывода {}: {error}", parent.display()))?;
+        // Keep a normal absolute path for external tools. On Windows,
+        // canonicalize() adds a verbatim prefix that some GCC tools reject.
+        let parent = std::path::absolute(parent).map_err(|error| format!("каталог вывода {}: {error}", parent.display()))?;
         let workspace = Workspace::create(&parent)?;
         let ir_path = workspace.0.join("program.ir");
         fs::write(&ir_path, ir).map_err(|error| format!("не удалось записать IR: {error}"))?;
