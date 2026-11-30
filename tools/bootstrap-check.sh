@@ -8,10 +8,11 @@ cc=${CC:-cc}
 
 compile_c() {
     local source=$1 binary=$2
+    shift 2
     local -a libraries=(-pthread -lm)
     if [[ $(uname -s) == Linux ]]; then libraries+=(-ldl); fi
     "$cc" -std=c11 -O2 -ffp-contract=off -Werror -Werror=return-type -I "$root/runtime" \
-        "$source" "$root/runtime/ran_runtime.c" "${libraries[@]}" -o "$binary"
+        "$source" "$root/runtime/ran_runtime.c" "$@" "${libraries[@]}" -o "$binary"
 }
 
 emit() {
@@ -25,7 +26,7 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^(10[1-9]|11[012])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+        if [[ $code =~ ^(10[1-9]|11[0123])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
             origin=$(cat error.path)
             if [[ $origin == input.rn ]]; then origin=$source; fi
             printf '%s:%s:%s: bootstrap error %s\n' "$origin" "$line" "$column" "$code" >&2
@@ -48,6 +49,10 @@ expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-
 [[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
 expected_unicode=$(cargo run --quiet -- run examples/bootstrap_unicode.rn --check-leaks)
 [[ $expected_unicode == $'45\nПривет, 世界 🦀7 ??/' ]]
+expected_time=$(cargo run --quiet -- run examples/bootstrap_time.rn --check-leaks)
+[[ $expected_time == $'true\ntrue\ntrue' ]]
+expected_ffi=$(cargo run --quiet -- run examples/ffi_strlen.rn --check-leaks)
+[[ $expected_ffi == 7 ]]
 expected_project=$(cargo run --quiet -- run examples/bootstrap_project/main.rn --check-leaks)
 [[ $expected_project == $'42\n3' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
@@ -86,6 +91,57 @@ compare_fixture "$root/examples/bootstrap_unicode.rn" "$expected_unicode"
 # Neither the host compiler's identifier rules nor its source charset matter.
 LC_ALL=C tr -d '\000-\177' < output.c > non-ascii
 [[ ! -s non-ascii ]]
+
+compare_fixture "$root/examples/bootstrap_time.rn" "$expected_time"
+compare_fixture "$root/examples/ffi_strlen.rn" "$expected_ffi"
+
+emit stage2 "$root/examples/ffi_linked.rn"
+mv output.c linked-stage2.c
+emit stage3 "$root/examples/ffi_linked.rn"
+cmp linked-stage2.c output.c
+compile_c output.c ffi-linked "$root/tests/ffi_test_library.c"
+[[ $(RAN_CHECK_LEAKS=1 ./ffi-linked) == 42 ]]
+
+mkdir ffi-project
+(
+    cd ffi-project
+    ln -s ../stage2 stage2
+    ln -s ../stage3 stage3
+    mkdir include
+    if [[ $(uname -s) == Darwin ]]; then
+        lib=libran_bootstrap_ffi.dylib
+        "$cc" -std=c11 -dynamiclib "$root/tests/bootstrap_ffi_library.c" -o "$lib"
+    else
+        lib=libran_bootstrap_ffi.so
+        "$cc" -std=c11 -fPIC -shared "$root/tests/bootstrap_ffi_library.c" -o "$lib"
+    fi
+    cat > include/native.rh <<RAN
+unsafe extern "C" from "./$lib" {
+    fn ran_ffi_answer() -> i64;
+    fn ran_ffi_mixed(a: i64, first: *const u8, b: i64, c: i64, second: *const u8, d: i64) -> i64;
+}
+RAN
+    cat > main.rn <<'RAN'
+import "include/native.rh";
+
+fn communicate() -> i64 {
+    defer print(unsafe { ran_ffi_answer() });
+    return unsafe { ran_ffi_mixed(-5, "Ran", 7, -2, "тест", 3) };
+}
+
+fn main() { print(communicate()); }
+RAN
+    expected_dynamic=$(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run main.rn --check-leaks)
+    [[ $expected_dynamic == $'67\n58' ]]
+    compare_fixture main.rn "$expected_dynamic"
+
+    # Resolution failure is a regular diagnostic and exit, not an abort.
+    mv "$lib" hidden-library
+    status=0
+    RAN_CHECK_LEAKS=1 ./fixture > missing.out 2> missing.err || status=$?
+    [[ $status == 1 && ! -s missing.out ]]
+    grep -Fx "Ran FFI: unable to resolve \`ran_ffi_mixed\` from \`./$lib\`" missing.err
+)
 
 mkdir project
 cp -R -- "$root/examples/bootstrap_project/." project/
@@ -248,6 +304,19 @@ reject 1:54 107 'fn main() { print(match true { true => 1.0, false => 0 }); }'
 reject 1:47 107 'struct S { a: [i64] } fn main() { let s = S { a: alloc_array(1) }; }'
 reject 1:46 107 'enum E { A([i64]) } fn main() { let e = E::A(alloc_array(1)); }'
 reject 1:53 108 'fn main() { let a = alloc_array(1); let b = a; free(b); }'
+reject 1:15 113 'unsafe extern "Rust" { fn ping() -> i64; } fn main() {}'
+reject 1:24 113 'unsafe extern "C" from "" { fn ping() -> i64; } fn main() {}'
+reject 1:24 113 'unsafe extern "C" { fn имя() -> i64; } fn main() {}'
+reject 1:33 107 'unsafe extern "C" { fn ping(a: *mut u8) -> i64; } fn main() {}'
+reject 1:34 107 'unsafe extern "C" { fn ping() -> f64; } fn main() {}'
+reject 1:42 106 'unsafe extern "C" { fn ping() -> i64; fn ping() -> i64; } fn main() {}'
+reject 1:44 106 'unsafe extern "C" { fn ping() -> i64; } fn ping() {} fn main() {}'
+reject 1:77 109 'unsafe extern "C" { fn ping(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64; } fn main() {}'
+reject 1:59 113 'unsafe extern "C" { fn ping() -> i64; } fn main() { print(ping()); }'
+reject 1:79 113 'unsafe extern "C" { fn ping() -> i64; } fn main() { print(unsafe { ping() > 1 && true }); }'
+reject 1:85 107 'unsafe extern "C" { fn ping(x: *const u8) -> i64; } fn main() { print(unsafe { ping(0) }); }'
+reject 1:79 109 'unsafe extern "C" { fn ping(x: i64) -> i64; } fn main() { print(unsafe { ping() }); }'
+reject 1:19 110 'fn main() { print(now_ms()); }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -284,4 +353,4 @@ status=0
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode and project fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI and project fixtures match the interpreter.\n'

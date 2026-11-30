@@ -51,6 +51,11 @@ void rn_ffi_abort(void) {
     abort();
 }
 
+_Noreturn void rn_ffi_missing(const char *library, const char *symbol) {
+    fprintf(stderr, "Ran FFI: unable to resolve `%s` from `%s`\n", symbol, library);
+    exit(1);
+}
+
 void rn_missing_return(const char *function_name) {
     fprintf(stderr, "Ran function `%s` ended without returning a value\n", function_name ? function_name : "?");
     exit(1);

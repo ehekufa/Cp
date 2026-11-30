@@ -67,6 +67,7 @@ int rn_spawn(rn_task *task, rn_task_fn function);
 int rn_await(rn_task *task);
 void *rn_ffi_resolve(const char *library, const char *symbol);
 void rn_ffi_abort(void);
+void rn_ffi_missing(const char *library, const char *symbol);
 void rn_missing_return(const char *function_name);
 
 #ifdef __cplusplus
