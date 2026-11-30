@@ -25,6 +25,9 @@ struct rn_i64_array {
 #else
 #include <dlfcn.h>
 #include <pthread.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 typedef struct rn_ffi_library { struct rn_ffi_library *next; char *path; void *handle; } rn_ffi_library;
@@ -391,6 +394,93 @@ int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_b
     free(bytes);
     if (release_buffer) rn_array_release(buffer);
     return (int64_t)length;
+}
+
+/* Load a regular project file under the working directory, without following
+ * links. The compiler controls module identity/order; this only does I/O. */
+static FILE *rn_open_source(char *path) {
+#ifdef _WIN32
+    // Reject junctions/reparse points and do not allow devices or directories.
+    for (char *cursor = path; ; ++cursor) {
+        if (*cursor != '/' && *cursor != '\0') continue;
+        const char saved = *cursor;
+        *cursor = '\0';
+        const DWORD attrs = GetFileAttributesA(path);
+        *cursor = saved;
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) return NULL;
+        if (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != (saved == '/')) return NULL;
+        if (!saved) return rn_open_bytes(path, 0);
+    }
+#else
+    int parent = AT_FDCWD;
+    char *component = path;
+    for (char *cursor = path; ; ++cursor) {
+        if (*cursor != '/' && *cursor != '\0') continue;
+        const char saved = *cursor;
+        *cursor = '\0';
+        const int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (saved ? O_DIRECTORY : O_NONBLOCK);
+        const int opened = openat(parent, component, flags);
+        *cursor = saved;
+        if (parent != AT_FDCWD) close(parent);
+        if (opened < 0) return NULL;
+        if (!saved) {
+            struct stat info;
+            FILE *file = NULL;
+            if (fstat(opened, &info) == 0 && S_ISREG(info.st_mode)) file = fdopen(opened, "rb");
+            if (!file) close(opened);
+            return file;
+        }
+        parent = opened;
+        component = cursor + 1;
+    }
+#endif
+}
+
+int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask) {
+    path_bytes = rn_array_checked(path_bytes);
+    buffer = rn_array_checked(buffer);
+    char path[241];
+    int64_t result = -1;
+    if (length < 1 || length > 240 || (uint64_t)length > path_bytes->length) goto done;
+    size_t segment = 0;
+    for (int64_t i = 0; i < length; ++i) {
+        const int64_t c = path_bytes->values[i];
+        const int letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (c == '/') {
+            if (segment == 0 || path[i - 1] == '.') goto done;
+            segment = 0;
+        } else {
+            if (!letter && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.') goto done;
+            if (segment == 0 && c == '.') goto done;
+            ++segment;
+        }
+        path[i] = (char)c;
+    }
+    if (segment == 0 || path[length - 1] == '.') goto done;
+    path[length] = '\0';
+    if (offset < 0 || (uint64_t)offset > buffer->length) { result = -2; goto done; }
+    FILE *file = rn_open_source(path);
+    if (file) {
+        const size_t capacity = buffer->length - (size_t)offset;
+        unsigned char *bytes = (unsigned char *)malloc(capacity + 1);
+        if (bytes) {
+            const size_t count = fread(bytes, 1, capacity + 1, file);
+            const int failed = ferror(file);
+            const int close_failed = fclose(file);
+            if (!failed && !close_failed) {
+                if (count > capacity) result = -2;
+                else {
+                    for (size_t i = 0; i < count; ++i) buffer->values[(size_t)offset + i] = bytes[i];
+                    result = (int64_t)count;
+                }
+            }
+            free(bytes);
+        } else fclose(file);
+    }
+done:
+    if (release_mask & 1) rn_array_release(path_bytes);
+    if (release_mask & 2) rn_array_release(buffer);
+    return result;
 }
 
 int rn_write_bytes(const char *path, rn_i64_array *buffer, int64_t length, int release_buffer) {

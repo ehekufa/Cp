@@ -119,6 +119,7 @@ struct ByteBuiltin {
 static const std::map<std::string, ByteBuiltin> byte_builtins = {
     {"text_byte_len", {{Type::String}, Type::Integer, {}}},
     {"text_copy_bytes", {{Type::IntArray, Type::Integer, Type::String}, Type::Integer, 0}},
+    {"read_source_into", {{Type::IntArray, Type::Integer, Type::IntArray, Type::Integer}, Type::Integer, {}}},
     {"read_bytes_into", {{Type::String, Type::IntArray}, Type::Integer, 1}},
     {"write_bytes", {{Type::String, Type::IntArray, Type::Integer}, Type::Boolean, 1}},
 };
@@ -202,6 +203,7 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
                     if (i) call << ", ";
                     call << args[i].code;
                 }
+                if (name == "read_source_into") call << ", " << (int(args[0].owns_array) + 2 * int(args[2].owns_array));
                 if (signature.buffer_arg) call << ", " << (args[*signature.buffer_arg].owns_array ? "1" : "0");
                 call << ')';
                 values.push_back({call.str(), signature.result});

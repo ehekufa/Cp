@@ -8,7 +8,16 @@ enum CompileResult { Success, Error(i64, i64, i64), }
 struct Scanner { size: i64, pos: i64, first: i64, kind: i64, }
 let mut scan = Scanner { size: 0, pos: 0, first: 0, kind: 0 };
 
-let mut src = alloc_array(65536);
+let mut src = alloc_array(262144);
+let mut files = alloc_array(384);
+let mut file_order = alloc_array(64);
+let mut paths = alloc_array(15360);
+let mut file_arg = alloc_array(240);
+let mut source_used = 0;
+let mut files_used = 0;
+let mut ordered = 0;
+let mut current_file = 0;
+let mut error_file = 0;
 let mut dst = alloc_array(524288);
 let mut key = alloc_array(309);
 let mut used = 0;
@@ -59,7 +68,7 @@ let mut defer_depth = 0;
 let mut defer_loop_floor = 0;
 
 fn fail_at(code: i64, offset: i64) {
-    if (problem == 0) { problem = code; error_at = offset; }
+    if (problem == 0) { problem = code; error_at = offset; error_file = current_file; }
     scan.kind = 0;
 }
 
@@ -130,7 +139,7 @@ fn scan_number() {
             let mut i = 0;
             i = exponent_start;
             // Saturation is above the length of any mantissa accepted here.
-            while (i < scan.pos && exponent <= 100000) {
+            while (i < scan.pos && exponent <= 1000000) {
                 exponent = exponent * 10 + (src[i] - 48);
                 i = i + 1;
             }
@@ -367,6 +376,7 @@ fn builtin() -> i64 {
     let length = word("text_byte_len");
     let copying = word("text_copy_bytes");
     let reading = word("read_bytes_into");
+    let sourcing = word("read_source_into");
     let writing = word("write_bytes");
     let array_length = word("array_len");
     let sine = word("sin");
@@ -388,6 +398,7 @@ fn builtin() -> i64 {
     if (absolute) { return -11; }
     if (angle) { return -12; }
     if (random) { return -13; }
+    if (sourcing) { return -14; }
     return 0;
 }
 
@@ -396,11 +407,16 @@ fn argument_count(id: i64) -> i64 {
     if (id == -4 || id == -6) { return 3; }
     if (id == -5 || id == -12) { return 2; }
     if (id == -13) { return 0; }
+    if (id == -14) { return 4; }
     return 1;
 }
 
 fn argument_type(id: i64, index: i64) -> i64 {
     if (id > 0) { return parameters[signatures[id * 5 + 3] + index]; }
+    if (id == -14) {
+        if (index == 0 || index == 2) { return 4; }
+        return 1;
+    }
     if (id <= -8) { return 6; }
     if (id == -1) { return 1; }
     if (id == -2 || id == -7) { return 4; }
@@ -439,7 +455,7 @@ fn call(id: i64, depth: i64, offset: i64) -> i64 {
         if (scan.kind != 256 || owner < 0) { fail(8); return 0; }
         if (variables[owner * 5 + 4] == 0 || (owner < global_vars && !in_main)) { fail(8); return 0; }
     }
-    if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6) && !has_fs) || (id <= -8 && !has_math)) {
+    if (((id == -3 || id == -4) && !has_text) || ((id == -5 || id == -6 || id == -14) && !has_fs) || (id <= -8 && id >= -13 && !has_math)) {
         fail_at(10, offset); return 0;
     }
     let count = argument_count(id);
@@ -1652,6 +1668,7 @@ fn function(prototype: bool) {
     let start = used;
     name(); need(40); emit("(");
     if (main) {
+        if (current_file != 0) { fail_at(9, offset); }
         if (scan.kind != 41) { fail(2); }
         if (prototype) { main_id = id; }
     }
@@ -1752,6 +1769,153 @@ fn functions(prototype: bool) {
     }
 }
 
+// File records hold source start/end, declaration and function offsets, path
+// length and visit mark. Raw source spans never move between compiler passes.
+fn seek_file(file: i64, offset: i64) {
+    current_file = file;
+    scan.size = files[file * 6 + 1];
+    scan.pos = offset;
+    next();
+}
+
+fn include_path(start: i64, end: i64) -> bool {
+    if (end - start < 8) { return false; }
+    let n = text_copy_bytes(key, 0, "include/");
+    let mut i = 0;
+    while (i < n) {
+        if (src[start + i] != key[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn relative_path(file: i64, start: i64, end: i64) -> i64 {
+    if (end - start < 4 || src[end - 3] != 46 || src[end - 2] != 114) { return 0; }
+    if (src[end - 1] != 104 && src[end - 1] != 110) { return 0; }
+    let path_base = file * 240;
+    let mut prefix_len = 0;
+    let root_include = include_path(start, end);
+    if (!root_include) {
+        let mut i = 0;
+        while (i < files[file * 6 + 4]) {
+            if (paths[path_base + i] == 47) { prefix_len = i + 1; }
+            i = i + 1;
+        }
+    }
+    if (prefix_len + end - start > 240) { return 0; }
+    let mut at = 0;
+    while (at < prefix_len) {
+        file_arg[at] = paths[path_base + at]; at = at + 1;
+    }
+    while (start + at - prefix_len < end) {
+        file_arg[at] = src[start + at - prefix_len]; at = at + 1;
+    }
+    return at;
+}
+
+fn known_path(length: i64) -> i64 {
+    let mut file = 0;
+    while (file < files_used) {
+        if (files[file * 6 + 4] == length) {
+            let mut i = 0;
+            while (i < length && paths[file * 240 + i] == file_arg[i]) { i = i + 1; }
+            if (i == length) { return file; }
+        }
+        file = file + 1;
+    }
+    return -1;
+}
+
+fn load_file(length: i64, site: i64, depth: i64) {
+    let prior = known_path(length);
+    if (prior >= 0) {
+        if (files[prior * 6 + 5] == 0) { fail_at(11, site); }
+        return;
+    }
+    if (depth >= 16 || files_used >= 64) { fail_at(3, site); return; }
+    let count = read_source_into(file_arg, length, src, source_used);
+    if (count == -2) { fail_at(3, site); return; }
+    if (count < 0) { fail_at(5, site); return; }
+    let file = files_used;
+    files_used = files_used + 1;
+    let record = file * 6;
+    let start = source_used;
+    source_used = source_used + count;
+    files[record] = start; files[record + 1] = source_used;
+    files[record + 4] = length;
+    let mut i = 0;
+    while (i < length) {
+        paths[file * 240 + i] = file_arg[i]; i = i + 1;
+    }
+    seek_file(file, start);
+    while (problem == 0) {
+        let importing = word("import");
+        let short_import = word("imp");
+        if (!importing && !short_import) { break; }
+        next();
+        if (scan.kind != 258) { fail(5); break; }
+        let fs = spelling("\"fs\"");
+        let text = spelling("\"text\"");
+        let math = spelling("\"math\"");
+        let path_at = scan.first;
+        let path_end = scan.pos - 1;
+        next();
+        if (scan.kind != 59) { fail(2); break; }
+        let resume = scan.pos;
+        if (fs) { has_fs = true; }
+        else if (text) { has_text = true; }
+        else if (math) { has_math = true; }
+        else {
+            let path_length = relative_path(file, path_at + 1, path_end);
+            if (path_length == 0) { fail_at(5, path_at); break; }
+            load_file(path_length, path_at, depth + 1);
+        }
+        if (problem != 0) { return; }
+        seek_file(file, resume);
+    }
+    files[record + 2] = scan.first;
+    files[record + 5] = 1;
+    file_order[ordered] = file;
+    ordered = ordered + 1;
+}
+
+fn project_globals(mode: DeclMode) {
+    let mut i = 0;
+    while (i < ordered && problem == 0) {
+        let file = file_order[i];
+        let at = files[file * 6 + 2];
+        seek_file(file, at);
+        globals(mode);
+        if (mode == DeclMode::Global) { files[file * 6 + 3] = scan.first; }
+        i = i + 1;
+    }
+}
+
+fn project_functions(prototype: bool) {
+    let mut i = 0;
+    while (i < ordered && problem == 0) {
+        let file = file_order[i];
+        let at = files[file * 6 + 3];
+        seek_file(file, at);
+        functions(prototype);
+        i = i + 1;
+    }
+}
+
+fn write_error_path(file: i64) {
+    let length = files[file * 6 + 4];
+    if (length == 0) {
+        let fallback = text_copy_bytes(file_arg, 0, "input.rn");
+        let saved = write_bytes("error.path", file_arg, fallback);
+        return;
+    }
+    let mut i = 0;
+    while (i < length) {
+        file_arg[i] = paths[file * 240 + i]; i = i + 1;
+    }
+    let written = write_bytes("error.path", file_arg, length);
+}
+
 fn compile() {
     emit("#include \"ran_runtime.h\"\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n");
     emit("#define r_sin(x) sin(x)\n#define r_cos(x) cos(x)\n#define r_sqrt(x) sqrt(x)\n#define r_abs_f64(x) fabs(x)\n#define r_atan2(y,x) atan2(y,x)\n#define r_rand() rn_random_f64()\n");
@@ -1762,16 +1926,17 @@ fn compile() {
     emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
+    emit("#define r_read_source_into(p,n,a,i) rn_read_source_into(p,n,a,i,0)\n");
     has_array[4] = 1;
     array_ref_helpers();
-    next(); globals(DeclMode::Global);
+    project_globals(DeclMode::Global);
     global_vars = vars;
-    functions(true);
+    project_functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
     emit("int main(void) {\n");
     let locals = used;
     match_slots = 0;
-    scan.pos = 0; next(); globals(DeclMode::Initialize);
+    project_globals(DeclMode::Initialize);
     match_locals(locals);
     emit("r_main();\n");
     let mut slot = 0;
@@ -1782,12 +1947,13 @@ fn compile() {
         if (has_array[ty] != 0) { drop_binding(slot, ty); }
     }
     emit("return 0;\n}\n");
-    functions(false);
+    project_functions(false);
 }
 
 fn main() {
     defer {
         free(src); free(dst); free(key);
+        free(files); free(file_order); free(paths); free(file_arg);
         free(variables); free(signatures); free(parameters);
         free(structs); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
@@ -1795,13 +1961,15 @@ fn main() {
         free(match_results); free(has_array);
         free(defer_bytes); free(defers); free(loop_defers);
     }
-    scan.size = read_bytes_into("input.rn", src);
-    compile();
+    let root_length = text_copy_bytes(file_arg, 0, "input.rn");
+    load_file(root_length, 0, 0);
+    if (problem == 0) { compile(); }
     let mut report = CompileResult::Success;
     if (problem != 0) {
         let mut line = 0;
         let mut column = 0;
         let mut i = 0;
+        i = files[error_file * 6];
         line = 1; column = 1;
         while (i < error_at) {
             if (src[i] == 10) { line = line + 1; column = 1; }
@@ -1815,6 +1983,9 @@ fn main() {
             let written = write_bytes("output.c", dst, used);
             if (written) { print(1); }
         }
-        CompileResult::Error(code, row, col) => { print(code); print(row); print(col); }
+        CompileResult::Error(code, row, col) => {
+            write_error_path(error_file);
+            print(code); print(row); print(col);
+        }
     }
 }

@@ -15,9 +15,9 @@ compile_c() {
 }
 
 emit() {
-    local binary=$1 source=$2 reply code line column
+    local binary=$1 source=$2 reply code line column origin
     cp -- "$source" input.rn
-    rm -f -- output.c
+    rm -f -- output.c error.path
     reply=$(RAN_CHECK_LEAKS=1 "./$binary") || return 1
     if [[ $reply != 1 || ! -s output.c ]]; then
         {
@@ -25,8 +25,10 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^(10[1-9]|110)$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
-            printf '%s:%s:%s: bootstrap error %s\n' "$source" "$line" "$column" "$code" >&2
+        if [[ $code =~ ^(10[1-9]|11[01])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+            origin=$(cat error.path)
+            if [[ $origin == input.rn ]]; then origin=$source; fi
+            printf '%s:%s:%s: bootstrap error %s\n' "$origin" "$line" "$column" "$code" >&2
         else
             printf '%s: bootstrap produced no C output (%s)\n' "$source" "$reply" >&2
         fi
@@ -44,6 +46,8 @@ expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leak
 [[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
 expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-leaks)
 [[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
+expected_project=$(cargo run --quiet -- run examples/bootstrap_project/main.rn --check-leaks)
+[[ $expected_project == $'42\n3' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -76,6 +80,52 @@ compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
 compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
 compare_fixture "$root/examples/bootstrap_f64.rn" "$expected_float"
 compare_fixture "$root/examples/bootstrap_arrays.rn" "$expected_arrays"
+
+mkdir project
+cp -R -- "$root/examples/bootstrap_project/." project/
+(
+    cd project
+    ln -s ../stage2 stage2
+    ln -s ../stage3 stage3
+    compare_fixture main.rn "$expected_project"
+    # The interpreted bootstrap also resolves imports through the byte I/O
+    # intrinsic, and must emit exactly the same C as the native stages.
+    cp output.c native.c
+    rm output.c
+    test "$(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run "$seed" --check-leaks)" = 1
+    cmp native.c output.c
+
+    reject_project() {
+        local expected=$1
+        if emit stage3 main.rn 2> diagnostic; then
+            printf 'Unexpected project C output\n' >&2
+            return 1
+        fi
+        grep -Fx "$expected" diagnostic || { cat diagnostic >&2; return 1; }
+        test ! -e output.c
+    }
+
+    printf '\nlet extra = absent;\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:2:13: bootstrap error 106'
+    printf 'let extra = 11;\nfn unfinished() {\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:3:1: bootstrap error 102'
+    printf 'import "values.rn";\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:1:8: bootstrap error 111'
+    printf 'import "../outside.rh";\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:1:8: bootstrap error 105'
+    printf 'import "/absolute.rh";\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:1:8: bootstrap error 105'
+    printf 'import "missing.rh";\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:1:8: bootstrap error 105'
+    printf 'let extra = 11;\nfn main() {}\n' > lib/extra.rh
+    reject_project 'lib/extra.rh:2:4: bootstrap error 109'
+    rm lib/extra.rh
+    ln -s ../include/common.rh lib/extra.rh
+    reject_project 'lib/values.rn:2:8: bootstrap error 105'
+    rm lib/extra.rh
+    dd if=/dev/zero of=lib/extra.rh bs=262144 count=1 status=none
+    reject_project 'lib/values.rn:2:8: bootstrap error 103'
+)
 
 # A rejected input must fail in the Ran frontend (before invoking the C compiler),
 # carry its exact source location, and leave no C output.
@@ -193,4 +243,4 @@ status=0
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64 and array fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array and project fixtures match the interpreter.\n'

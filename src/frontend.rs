@@ -27,6 +27,7 @@ fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
     use Ty::{Bool, F64, Int, IntArray, Str};
     let signature = match name {
         "read_file" => ("fs", vec![Str], Str),
+        "read_source_into" => ("fs", vec![IntArray, Int, IntArray, Int], Int),
         "read_bytes_into" => ("fs", vec![Str, IntArray], Int),
         "write_bytes" => ("fs", vec![Str, IntArray, Int], Bool),
         "text_byte_len" => ("text", vec![Str], Int),

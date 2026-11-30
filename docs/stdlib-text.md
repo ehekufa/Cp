@@ -16,3 +16,7 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 [`examples/bootstrap_text.rn`](../examples/bootstrap_text.rn) demonstrates emitting a small valid C translation unit. Run it from a scratch directory: it writes `bootstrap-demo.c` to the current working directory. CI compares the files emitted by the interpreter and the compiled emitter byte for byte. The example proves the output path, not that the compiler can generate C from arbitrary Ran source or rebuild itself.
 
 `read_file`, `write_file`, `file_exists` and JSON retain their [separate interpreter-only contract](stdlib-json-fs.md).
+
+### Project source I/O
+
+`import "fs";` also exposes `read_source_into(path_bytes: [i64], length: i64, buffer: [i64], offset: i64) -> i64` for the standalone compiler. It reads a regular file relative to the current directory without accepting absolute paths, dot components, or links. The path uses slash-separated ASCII components (letters, digits, `_`, `-`, and interior `.`), with a maximum of 240 bytes. The return is the number of bytes copied starting at `offset`, `-1` for an invalid or unreadable path, or `-2` if the file does not fit at that offset. Failure leaves the destination unchanged. This is a project-loader primitive, not a filesystem sandbox.

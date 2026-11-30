@@ -4,7 +4,7 @@ use lexer::{NumberKind, Span, Token};
 use std::sync::OnceLock;
 
 const SOURCE: &str = include_str!("../compiler/lexer.rn");
-const MAX_SCALARS: usize = 65_536;
+const MAX_SCALARS: usize = 262_144;
 const RECORD_WIDTH: usize = 5;
 
 pub(super) fn lex_with_spans(src: &str) -> Result<(Vec<Token>, Vec<Span>), String> {

@@ -242,6 +242,48 @@ fn call_byte_library(name: &str, args: &[RuntimeValue]) -> Result<RuntimeValue, 
             for (slot, byte) in buffer.values[start..end].iter_mut().zip(text.bytes()) { *slot = i64::from(byte); }
             Ok(Int(end as i64))
         }
+        ("read_source_into", [IntArray(path), Int(length), IntArray(buffer), Int(offset)]) => {
+            let path = {
+                let path = path.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if path.freed { return Err(error("буфер уже освобождён")); }
+                if !(1..=240).contains(length) { return Ok(Int(-1)); }
+                let Some(values) = path.values.get(..*length as usize) else { return Ok(Int(-1)); };
+                let bytes = values.iter().map(|&c| u8::try_from(c)).collect::<Result<Vec<_>, _>>();
+                match bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
+                    Some(path) => path,
+                    None => return Ok(Int(-1)),
+                }
+            };
+            let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buffer.freed { return Err(error("буфер уже освобождён")); }
+            let Some(offset) = usize::try_from(*offset).ok().filter(|&start| start <= buffer.values.len()) else { return Ok(Int(-2)); };
+            let mut relative = std::path::PathBuf::new();
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                if part.is_empty() || part.starts_with('.') || part.ends_with('.') ||
+                    !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)) {
+                    return Ok(Int(-1));
+                }
+                relative.push(part);
+                let Ok(info) = std::fs::symlink_metadata(&relative) else { return Ok(Int(-1)); };
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if info.file_attributes() & 0x400 != 0 { return Ok(Int(-1)); }
+                }
+                if (parts.peek().is_some() && !info.is_dir()) || (parts.peek().is_none() && !info.is_file()) {
+                    return Ok(Int(-1));
+                }
+            }
+            let capacity = buffer.values.len() - offset;
+            let mut bytes = Vec::new();
+            if std::fs::File::open(relative).and_then(|file| file.take(capacity as u64 + 1).read_to_end(&mut bytes)).is_err() {
+                return Ok(Int(-1));
+            }
+            if bytes.len() > capacity { return Ok(Int(-2)); }
+            for (slot, byte) in buffer.values[offset..].iter_mut().zip(bytes.iter().copied()) { *slot = i64::from(byte); }
+            Ok(Int(bytes.len() as i64))
+        }
         ("read_bytes_into", [Str(path), IntArray(buffer)]) => {
             checked_path(path)?;
             let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -284,7 +326,7 @@ fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<Run
         }
     };
     let result = match name {
-        "text_byte_len" | "text_copy_bytes" | "read_bytes_into" | "write_bytes" => call_byte_library(name, args),
+        "text_byte_len" | "text_copy_bytes" | "read_source_into" | "read_bytes_into" | "write_bytes" => call_byte_library(name, args),
         "read_file" => {
             let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
             if path.is_empty() || path.contains('\0') { return fail("read_file: путь пуст или содержит NUL".into()); }
