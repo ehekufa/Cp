@@ -30,6 +30,19 @@ cargo run -- build my_game --android -o my_game.apk
 
 В комплекте есть 2D (`pixel_rect`) и 3D (`scene3d`/`box3d`/`camera3d`) рендер + звук и управление с клавиатуры/джойстика через Raylib desktop host (`desktop/raylib_host.c`), физика Box2D/Box3D, GUI-библиотека на C11 и поддержка Android (JNI + OpenGL ES 3.0). Прямая и взаимная рекурсия, вложенные структуры, `enum`/`match` (как простые, так и с полями, в выражениях и инструкциях), блочный LIFO-`defer`, точные ошибки с номером `строка:столбец` и сниппетом кода, а также отладочная проверка утечек `alloc_array` (`--check-leaks` / `RAN_CHECK_LEAKS=1`) работают и в интерпретаторе, и в C11-бэкенде. Полная демонстрационная 2D-игра с меню, анимацией, физикой AABB и звуком — `examples/reef_runner.rn` (и `test/reef_runner.rn` в каталоге Android)! Проект в активной разработке!
 
+[Singularity](docs/singularity.md) — компилятор и драйвер сборки за командой `rn`. `--backend native` требует нативный режим Linux x86-64, `--backend c` выбирает C11, а `emit-asm` сохраняет ассемблер. В GitHub Actions сборка APK запускает Gradle через этот же драйвер.
+
+## Первый шаг к компилятору на Ran
+
+[Лексер](compiler/lexer.rn), [парсер выражений и простых инструкций](compiler/parser.rn) и [разбор заголовков функций и границ блоков](compiler/declarations.rn) уже написаны на Ran и подключены к CLI:
+
+```sh
+cargo run -- check compiler/declarations.rn --ran-parser
+cargo run -- run examples/ffi_strlen.rn --ran-parser  # 7, вызов strlen из C
+```
+
+`--ran-parser` включает и новый лексер. Чтобы включить только лексер, используй `--ran-lexer`. Оба флага работают с `emit-c` и настольным `build`. Ran разбирает сигнатуры функций, тела объявлений `struct`/`enum`, границы блоков, `let`, правую часть присваиваний, `print`, `free`, `return`, условия `if`/`while`, заголовки `for` и отдельные вызовы функций. Rust пока запускает эти компоненты, разбирает оставшийся синтаксис, проверяет типы и генерирует код. По умолчанию и на Android фронтенд остаётся на Rust. Подготовили [байтовые буферы и файловый ввод-вывод](docs/stdlib-text.md) для интерпретатора и C11. [Пример эмиттера](examples/bootstrap_text.rn) пишет небольшой `.c` без повторной конкатенации строк. Подробнее — в [плане перехода](docs/zig-odin-direction.md).
+
 ## Где скачать?
 Скачать готовые сборки и APK можно в разделе [Releases](https://github.com/ehekufa/ranlang/releases).
 

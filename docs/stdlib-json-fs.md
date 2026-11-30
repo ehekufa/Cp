@@ -7,7 +7,7 @@ import "json";
 import "fs";
 ```
 
-They are compiler-recognized built-in modules; they do not download dependencies. These intrinsics currently execute in the IR interpreter. Programs using them are not yet promised to compile through the C or Singularity backends; backend parity is a separate acceptance target and must not be inferred from interpreter support.
+They are compiler-recognized built-in modules; they do not download dependencies. The JSON and string-based filesystem calls below currently execute in the IR interpreter. For byte-buffer I/O available in both the interpreter and C11, see [`stdlib-text.md`](stdlib-text.md). Programs using them are not yet promised to compile through the C or Singularity backends; backend parity is a separate acceptance target and must not be inferred from interpreter support.
 
 ## JSON
 

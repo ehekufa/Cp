@@ -1,31 +1,63 @@
 #[path = "frontend.rs"]
 mod frontend;
-use frontend::{compile, decode_hex, game_entries, load_project_source, run_source, run_source_checked};
+use frontend::{compile_with_frontend, decode_hex, game_entries, load_mapped_project, run_compiled, Frontend};
 #[cfg(test)]
-use frontend::list_games;
+use frontend::{compile, list_games, load_project_source, run_source, run_source_checked};
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
     eprintln!(
-        "Ran compiler v{}\n\nUsage:\n  rn --version                                   показать версию компилятора\n  rn                                             интерактивно запустить main.rn или указанный файл\n  rn new <name> [--template game|3d|cli]         создать новый проект Ran (по умолчанию: game)\n  rn run [file.rn|project/] [--check-leaks]      запустить interpreter; в папке ищется main.rn\n  rn check <file.rn|project/>                    проверить синтаксис и типы без запуска\n  rn emit-c <file.rn> [-o output.c]              сгенерировать переносимый C11 код\n  rn build <file.rn|project/> [-o program] [--android] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]",
+        "Singularity · Ran compiler v{}\n\nUsage:\n  rn --version                                   показать версию компилятора\n  rn                                             интерактивно запустить main.rn или указанный файл\n  rn new <name> [--template game|3d|cli]         создать новый проект Ran (по умолчанию: game)\n  rn run [file.rn|project/] [--check-leaks]      запустить interpreter; в папке ищется main.rn\n  rn check <file.rn|project/>                    проверить синтаксис и типы без запуска\n  rn emit-c <file.rn> [-o output.c]              сгенерировать переносимый C11 код\n  rn emit-asm <file.rn> [-o output.s]            нативный ассемблер (Linux x86-64, без fallback)\n  rn build <file.rn|project/> [-o program] [--backend auto|native|c] [--android] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-lexer  экспериментальный лексер на Ran (без --android)\n  rn <run|check|emit-c|emit-asm|build> <path> --ran-parser  также разбирать выражения, простые инструкции, заголовки и границы блоков на Ran (без --android)",
         env!("CARGO_PKG_VERSION")
     );
 }
 
-fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let backend_source = root.join("backend").join("main.cpp");
-    let backend_suffix = if cfg!(windows) { ".exe" } else { "" };
-    let backend_binary = env::temp_dir().join(format!("ran-backend-{}{backend_suffix}", std::process::id()));
-    let cxx = env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let status = Command::new(cxx).arg("-std=c++17").arg("-O2").arg(&backend_source).arg("-o").arg(&backend_binary)
-        .status().map_err(|error| format!("не удалось запустить C++-компилятор: {error}"))?;
-    if !status.success() { return Err("ошибка сборки C++-бэкенда".into()); }
-    let result = Command::new(&backend_binary).arg(mode).arg(ir_path).arg(output_path).status()
-        .map_err(|error| format!("не удалось запустить C++-бэкенд: {error}"))?;
-    let _ = fs::remove_file(&backend_binary);
-    if !result.success() { return Err(format!("режим {mode} завершился с кодом {}", result.code().unwrap_or(-1))); }
-    Ok(())
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Backend { #[default] Auto, Native, C }
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn create(parent: &Path) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..64 {
+            let dir = parent.join(format!(".singularity-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("Singularity: не удалось создать рабочий каталог в {}: {error}", parent.display())),
+            }
+        }
+        Err(format!("Singularity: не удалось выбрать рабочий каталог в {}", parent.display()))
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+fn prepare_backend(workspace: &Workspace) -> Result<PathBuf, String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("backend/main.cpp");
+    let binary = workspace.0.join(if cfg!(windows) { "singularity.exe" } else { "singularity" });
+    let cxx = env::var_os("CXX").unwrap_or_else(|| "c++".into());
+    let status = Command::new(&cxx).arg("-std=c++17").arg("-O2").arg(&source).arg("-o").arg(&binary)
+        .status().map_err(|error| format!("Singularity: не удалось запустить CXX={}: {error}", cxx.to_string_lossy()))?;
+    if !status.success() { return Err(format!("Singularity: сборка бэкенда {} завершилась с {status}", source.display())); }
+    Ok(binary)
+}
+
+// Only an explicit native 'unsupported' result allows the automatic C11 path.
+fn generate(backend: &Path, mode: &str, ir: &Path, output: &Path) -> Result<Option<String>, String> {
+    let result = Command::new(backend).arg(mode).arg(ir).arg(output).output()
+        .map_err(|error| format!("Singularity {mode}: не удалось запустить генератор: {error}"))?;
+    if result.status.success() { return Ok(None); }
+    let message = String::from_utf8_lossy(&result.stderr);
+    let message = message.trim();
+    if mode == "--singularity" && result.status.code() == Some(2) {
+        return Ok(Some(message.to_owned()));
+    }
+    Err(format!("Singularity {mode}: {}{sep}{message}", result.status, sep = if message.is_empty() { "" } else { ": " }))
 }
 
 fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
@@ -40,7 +72,7 @@ fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<()
     for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
-    if status.success() { Ok(()) } else { Err("ошибка сборки сгенерированного C-кода".into()) }
+    if status.success() { Ok(()) } else { Err(format!("Singularity C11: компиляция или линковка завершилась с {status}")) }
 }
 
 fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
@@ -49,11 +81,11 @@ fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".into());
     let mut command = Command::new(compiler);
     command.arg(assembly_path).arg(runtime.join("ran_runtime.c"))
-        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread");
+        .arg("-I").arg(&runtime).arg("-std=c11").arg("-O2").arg("-pthread").arg("-ldl");
     for argument in link_args { command.arg(argument); }
     let status = command.arg("-o").arg(binary_path)
         .status().map_err(|error| format!("не удалось запустить ассемблер/линкер: {error}"))?;
-    if status.success() { Ok(()) } else { Err("ассемблер или линкер завершился с ошибкой".into()) }
+    if status.success() { Ok(()) } else { Err(format!("Singularity native: ассемблер или линкер завершился с {status}")) }
 }
 
 fn find_android_sdk_root(ran_root: &Path) -> Option<PathBuf> {
@@ -84,12 +116,13 @@ fn build_android(input: &Path, output: Option<PathBuf>) -> Result<(), String> {
     let project_dir = canonical_entry.parent().ok_or_else(|| "не удалось определить каталог проекта".to_owned())?;
     let ran_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let gradle_wrapper = if cfg!(windows) { ran_root.join("gradlew.bat") } else { ran_root.join("gradlew") };
-    if !gradle_wrapper.is_file() || !ran_root.join("app").join("build.gradle").is_file() {
-        return Err(format!(
-            "Android-шаблон Gradle не найден рядом с компилятором ({}); запускайте `rn build --android` из дерева SDK Ran",
-            ran_root.display()
-        ));
+    if !ran_root.join("app/build.gradle").is_file() {
+        return Err(format!("Singularity Android: Gradle-проект не найден в {}", ran_root.display()));
     }
+    let gradle = env::var_os("GRADLE").filter(|value| !value.is_empty()).unwrap_or_else(|| {
+        if gradle_wrapper.is_file() { gradle_wrapper.into_os_string() }
+        else if cfg!(windows) { "gradle.bat".into() } else { "gradle".into() }
+    });
     if find_android_sdk_root(&ran_root).is_none() {
         return Err(
             "Android SDK не найден: укажите ANDROID_SDK_ROOT или ANDROID_HOME (и Android NDK 27.2.12479018 + Rust targets aarch64-linux-android, x86_64-linux-android), либо соберите APK через GitHub Actions (.github/workflows/builds.yml)"
@@ -107,15 +140,16 @@ fn build_android(input: &Path, output: Option<PathBuf>) -> Result<(), String> {
     });
 
     println!("Сборка Android APK для {}...", canonical_entry.display());
-    let mut command = Command::new(&gradle_wrapper);
-    command
-        .current_dir(&ran_root)
-        .arg(":app:assembleDebug")
-        .arg(format!("-PranEntry={}", canonical_entry.display()))
-        .arg(format!("-PranProjectDir={}", project_dir.display()));
+    let mut command = Command::new(&gradle);
+    command.current_dir(&ran_root).args(["--no-daemon", "--stacktrace", ":app:assembleDebug"]);
+    let default_entry = ran_root.join("main.rn").canonicalize().ok();
+    if default_entry.as_ref() != Some(&canonical_entry) {
+        command.arg(format!("-PranEntry={}", canonical_entry.display()))
+            .arg(format!("-PranProjectDir={}", project_dir.display()));
+    }
     let status = command
         .status()
-        .map_err(|error| format!("не удалось запустить Gradle ({}): {error}", gradle_wrapper.display()))?;
+        .map_err(|error| format!("Singularity Android: не удалось запустить Gradle ({}): {error}; установите Gradle 8.9 или задайте GRADLE", gradle.to_string_lossy()))?;
     if !status.success() {
         return Err(format!(
             "Gradle :app:assembleDebug завершился с кодом {}",
@@ -381,7 +415,7 @@ fn main() {{
     Ok(())
 }
 
-fn choose_game(entries: &[(String, String)], project_root: &Path, check_leaks: bool) -> Result<(), String> {
+fn choose_game(entries: &[(String, String)], project_root: &Path, check_leaks: bool, frontend: Frontend) -> Result<(), String> {
     use std::io::{self, Write};
     println!("Приложения из main.rn:");
     for (index, (title, path)) in entries.iter().enumerate() {
@@ -397,7 +431,7 @@ fn choose_game(entries: &[(String, String)], project_root: &Path, check_leaks: b
         value.checked_sub(1).ok_or_else(|| "номер пункта начинается с 1".to_owned())?
     };
     let (_, relative_path) = entries.get(selected).ok_or_else(|| "такого пункта меню нет".to_owned())?;
-    execute("run", &project_root.join(relative_path), None, &[], check_leaks, false)
+    execute("run", &project_root.join(relative_path), None, &[], check_leaks, false, frontend, Backend::Auto)
 }
 
 fn format_terminal_ui(raw: &str) -> Result<String, String> {
@@ -459,18 +493,18 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String], check_leaks: bool, android: bool) -> Result<(), String> {
+fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String], check_leaks: bool, android: bool, frontend: Frontend, requested_backend: Backend) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.rn") } else { input.to_path_buf() };
-    let source = load_project_source(&input).map_err(|error| format!("{}: {error}", input.display()))?;
-    let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
+    let source = load_mapped_project(&input)?;
+    let ir = compile_with_frontend(&source.text, frontend).map_err(|error| source.diagnostic(&input, &error))?;
     if command == "check" { println!("{}: OK", input.display()); return Ok(()); }
-    if command != "emit-c" && command != "build" && command != "run" { return Err("неизвестная команда".into()); }
+    if command != "emit-c" && command != "emit-asm" && command != "build" && command != "run" { return Err("неизвестная команда".into()); }
     if command == "run" {
         let entries = game_entries(&ir)?;
         if !entries.is_empty() {
-            return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")), check_leaks);
+            return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")), check_leaks, frontend);
         }
-        let result = if check_leaks { run_source_checked(&source) } else { run_source(&source) };
+        let result = run_compiled(&ir, &source.text, check_leaks);
         let output = result.map_err(|error| format!("{}: {error}", input.display()))?;
         print!("{}", format_terminal_ui(&output)?);
         return Ok(());
@@ -479,39 +513,48 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
         return build_android(&input, output);
     }
 
-    let temp = env::temp_dir();
-    let suffix = std::process::id();
-    let ir_path = temp.join(format!("ran-{suffix}.ir"));
-    fs::write(&ir_path, ir).map_err(|error| format!("не удалось записать IR: {error}"))?;
-    if command == "emit-c" {
-        let generated_c = output.unwrap_or_else(|| input.with_extension("c"));
-        let result = run_backend("--c", &ir_path, &generated_c);
-        let _ = fs::remove_file(&ir_path);
-        result?;
-        println!("C-код сохранён: {}", generated_c.display());
-        return Ok(());
-    }
-
-    let binary = output.unwrap_or_else(|| input.with_extension(if cfg!(windows) { "exe" } else { "" }));
-    let assembly = temp.join(format!("ran-{suffix}.s"));
-    let native = run_backend("--singularity", &ir_path, &assembly)
-        .and_then(|()| build_assembly(&assembly, &binary, link_args));
-    let _ = fs::remove_file(&assembly);
-    if native.is_ok() {
-        let _ = fs::remove_file(&ir_path);
-        println!("Собрано собственным backend Singularity: {}", binary.display());
-        return Ok(());
-    }
-
-    eprintln!("Singularity backend не сработал ({}); переключаюсь на C backend.", native.unwrap_err());
-    let generated_c = temp.join(format!("ran-{suffix}.c"));
-    let fallback = run_backend("--c", &ir_path, &generated_c)
-        .and_then(|()| build_c(&generated_c, &binary, link_args));
-    let _ = fs::remove_file(&ir_path);
-    let _ = fs::remove_file(&generated_c);
-    fallback?;
-    println!("Собрано резервным C backend: {}", binary.display());
-    Ok(())
+    let result = (|| -> Result<(), String> {
+        let default_extension = match command {
+            "emit-c" => "c", "emit-asm" => "s", _ if cfg!(windows) => "exe", _ => "",
+        };
+        let destination = output.unwrap_or_else(|| input.with_extension(default_extension));
+        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let parent = parent.canonicalize().map_err(|error| format!("каталог вывода {}: {error}", parent.display()))?;
+        let workspace = Workspace::create(&parent)?;
+        let ir_path = workspace.0.join("program.ir");
+        fs::write(&ir_path, ir).map_err(|error| format!("не удалось записать IR: {error}"))?;
+        let backend = prepare_backend(&workspace)?;
+        let assembly = workspace.0.join("program.s");
+        let c = workspace.0.join("program.c");
+        let binary = workspace.0.join(if cfg!(windows) { "program.exe" } else { "program" });
+        let (artifact, message) = if command == "emit-c" {
+            generate(&backend, "--c", &ir_path, &c)?;
+            (&c, "C-код сохранён")
+        } else if command == "emit-asm" {
+            if let Some(reason) = generate(&backend, "--singularity", &ir_path, &assembly)? { return Err(reason); }
+            (&assembly, "Ассемблер Singularity сохранён")
+        } else {
+            let native = if requested_backend == Backend::C { false } else {
+                match generate(&backend, "--singularity", &ir_path, &assembly)? {
+                    None => true,
+                    Some(reason) if requested_backend == Backend::Native => return Err(reason),
+                    Some(reason) => { eprintln!("{reason}; используется C backend."); false }
+                }
+            };
+            if native {
+                build_assembly(&assembly, &binary, link_args)?;
+                (&binary, "Собрано собственным backend Singularity")
+            } else {
+                generate(&backend, "--c", &ir_path, &c)?;
+                build_c(&c, &binary, link_args)?;
+                (&binary, "Собрано через C backend")
+            }
+        };
+        fs::rename(artifact, &destination).map_err(|error| format!("не удалось сохранить {}: {error}", destination.display()))?;
+        println!("{message}: {}", destination.display());
+        Ok(())
+    })();
+    result.map_err(|error| format!("{}: {error}", input.display()))
 }
 
 fn prompt_source_path() -> Result<PathBuf, String> {
@@ -527,7 +570,7 @@ fn prompt_source_path() -> Result<PathBuf, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V" | "version") {
-        println!("Ran {}", env!("CARGO_PKG_VERSION"));
+        println!("Ran {} (Singularity)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h" | "help") {
@@ -540,7 +583,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], false, false) {
+        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -581,7 +624,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], false, false) {
+        return match execute("run", &input, None, &[], false, false, Frontend::Rust, Backend::Auto) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -591,7 +634,7 @@ fn main() -> ExitCode {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[], true, false) {
+        return match execute("run", &input, None, &[], true, false, Frontend::Rust, Backend::Auto) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
@@ -602,6 +645,8 @@ fn main() -> ExitCode {
     let mut link_args = Vec::new();
     let mut check_leaks = false;
     let mut android = false;
+    let mut frontend = Frontend::default();
+    let mut requested_backend = None;
     let mut index = 2;
     while index < args.len() {
         let option = &args[index];
@@ -615,8 +660,22 @@ fn main() -> ExitCode {
             "--check-leaks" => {
                 check_leaks = true;
             }
+            "--ran-lexer" => {
+                if matches!(frontend, Frontend::Rust) { frontend = Frontend::RanLexer; }
+            }
+            "--ran-parser" => {
+                frontend = Frontend::RanParser;
+            }
             "--android" => {
                 android = true;
+            }
+            "--backend" => {
+                let mode = args.get(index).map(String::as_str);
+                requested_backend = match mode {
+                    Some("auto") => Some(Backend::Auto), Some("native") => Some(Backend::Native), Some("c") => Some(Backend::C),
+                    _ => { eprintln!("ошибка: --backend принимает auto, native или c"); return ExitCode::from(2); }
+                };
+                index += 1;
             }
             "--link-lib" => {
                 let Some(name) = args.get(index) else { eprintln!("ошибка: после --link-lib нужно имя библиотеки"); return ExitCode::from(2); };
@@ -665,7 +724,15 @@ fn main() -> ExitCode {
         eprintln!("ошибка: параметр --check-leaks поддерживается только командой run (для бинарников используйте RAN_CHECK_LEAKS=1)");
         return ExitCode::from(2);
     }
-    match execute(command, &input, output, &link_args, check_leaks, android) {
+    if android && !matches!(frontend, Frontend::Rust) {
+        eprintln!("ошибка: экспериментальные --ran-lexer и --ran-parser не поддерживаются с --android");
+        return ExitCode::from(2);
+    }
+    if requested_backend.is_some() && (command != "build" || android) {
+        eprintln!("ошибка: --backend доступен только для настольного build");
+        return ExitCode::from(2);
+    }
+    match execute(command, &input, output, &link_args, check_leaks, android, frontend, requested_backend.unwrap_or_default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
     }

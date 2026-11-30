@@ -169,6 +169,28 @@ jobs:
           test "$output" = "$expected"
           test -f "$RUNNER_TEMP/player-save.json"
 
+      - name: Compare byte-buffer C emission from the interpreter and C11
+        shell: bash
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          source="$GITHUB_WORKSPACE/examples/bootstrap_text.rn"
+          mkdir "$scratch/interpreted" "$scratch/compiled"
+          manifest="$GITHUB_WORKSPACE/Cargo.toml"
+          binary="$scratch/emit_text${{ matrix.suffix }}"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            # rn.exe receives these as arguments, not via a shell that translates paths.
+            binary_arg="$(cygpath -m "$binary")"
+          else
+            binary_arg="$binary"
+          fi
+          cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser -o "$binary_arg"
+          interpreted="$(cd "$scratch/interpreted" && cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- run "$source" --ran-parser --check-leaks | tr -d '\r')"
+          compiled="$(cd "$scratch/compiled" && RAN_CHECK_LEAKS=1 "$binary" | tr -d '\r')"
+          test "$interpreted" = true
+          test "$compiled" = true
+          cmp "$scratch/interpreted/bootstrap-demo.c" "$scratch/compiled/bootstrap-demo.c"
+
       - name: Smoke-test interpreter and native backend parity
         shell: bash
         run: |
@@ -436,6 +458,30 @@ jobs:
           printf '%s\n' "$output"
           test "$output" = "42"
 
+      - name: Verify strict Singularity native codegen and checked arithmetic
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/singularity-f64"
+          cargo run ${{ matrix.target_args }} -- build examples/singularity_f64.rn --backend native -o "$binary"
+          native="$("$binary")"
+          interpreted="$(cargo run ${{ matrix.target_args }} -- run examples/singularity_f64.rn)"
+          test "$native" = "$interpreted"
+          test "$native" = "$(printf '%s\n' -2 true false true false)"
+          if cargo run ${{ matrix.target_args }} -- build examples/concurrency.rn --backend native -o "$RUNNER_TEMP/must-not-exist"; then
+            echo 'strict native mode unexpectedly accepted spawn' >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/must-not-exist"
+          printf 'fn main() { let zero = 0; print(10 / zero); }\n' > "$RUNNER_TEMP/div-zero.rn"
+          cargo run ${{ matrix.target_args }} -- build "$RUNNER_TEMP/div-zero.rn" --backend native -o "$binary"
+          set +e
+          "$binary" 2> "$RUNNER_TEMP/div-zero.log"
+          status=$?
+          set -e
+          test "$status" = 1
+          grep -q 'i64 division by zero' "$RUNNER_TEMP/div-zero.log"
+
       - name: Smoke-test native and C fallback compilers
         shell: bash
         run: |
@@ -526,7 +572,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          gradle --no-daemon --stacktrace :app:assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+          cargo run --quiet -- build main.rn --android -o "$RUNNER_TEMP/rnh26ny-debug.apk" > "$RUNNER_TEMP/android-build.log" 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
             tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
@@ -544,6 +590,9 @@ jobs:
           fi
           cat "$RUNNER_TEMP/android-build.log"
           set -e
+      - name: Verify Singularity published the debug APK
+        shell: bash
+        run: cmp "$RUNNER_TEMP/rnh26ny-debug.apk" app/build/outputs/apk/debug/app-debug.apk
       - name: Verify Android JNI dependency names
         shell: bash
         run: |

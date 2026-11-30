@@ -10,6 +10,14 @@ This is an implementation plan, not a claim that the features below already exis
 - Keep the language approachable: familiar braces, explicit types when useful, type inference for locals, actionable diagnostics, and a small standard library.
 - Make unsafe/native interop explicit. Do not claim Rust's memory guarantees until ownership and lifetime checks actually enforce them.
 
+## Singularity build driver
+
+[Singularity](singularity.md) provides strict native Linux x86-64 assembly (including local `f64`), portable C11, and Android APK packaging through Gradle. Checked `i64` arithmetic and mapped import diagnostics are shared build goals; native Android codegen and a self-hosted compiler are still future work.
+
+## Longer-term language direction
+
+See [Ran: Zig and Odin influences](zig-odin-direction.md) for the proposed error and memory model, the narrow C boundary, and a staged path to self-hosting. The CLI has an opt-in Ran lexer (`--ran-lexer`). `--ran-parser` also uses Ran for expression trees, function headers, struct and enum bodies, block boundaries, simple statements, standalone calls, `if`/`while` conditions, and `for` headers; the default toolchain and FFI are unchanged.
+
 ## Ordered milestones
 
 ### 0. Reliable compiler foundation

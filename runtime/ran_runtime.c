@@ -99,6 +99,43 @@ void *rn_ffi_resolve(const char *library, const char *symbol) {
     return address;
 }
 
+_Noreturn void rn_i64_overflow(void) {
+    fputs("Singularity runtime: i64 overflow\n", stderr);
+    exit(1);
+}
+
+_Noreturn void rn_i64_div_zero(void) {
+    fputs("Singularity runtime: i64 division by zero\n", stderr);
+    exit(1);
+}
+
+int64_t rn_i64_neg(int64_t value) {
+    if (value == INT64_MIN) rn_i64_overflow();
+    return -value;
+}
+
+int64_t rn_i64_add(int64_t left, int64_t right) {
+    if ((right > 0 && left > INT64_MAX - right) || (right < 0 && left < INT64_MIN - right)) rn_i64_overflow();
+    return left + right;
+}
+
+int64_t rn_i64_sub(int64_t left, int64_t right) {
+    if ((right < 0 && left > INT64_MAX + right) || (right > 0 && left < INT64_MIN + right)) rn_i64_overflow();
+    return left - right;
+}
+
+int64_t rn_i64_mul(int64_t left, int64_t right) {
+    if ((left > 0 && ((right > 0 && left > INT64_MAX / right) || (right < 0 && right < INT64_MIN / left))) ||
+        (left < 0 && ((right > 0 && left < INT64_MIN / right) || (right < 0 && left < INT64_MAX / right)))) rn_i64_overflow();
+    return left * right;
+}
+
+int64_t rn_i64_div(int64_t left, int64_t right) {
+    if (right == 0) rn_i64_div_zero();
+    if (left == INT64_MIN && right == -1) rn_i64_overflow();
+    return left / right;
+}
+
 void rn_print_i64(int64_t value) {
     printf("%" PRId64 "\n", value);
 }
@@ -284,6 +321,96 @@ void rn_array_free(rn_i64_array *array) {
 void rn_array_free_owned(rn_i64_array *array) {
     rn_array_free(array);
     rn_array_release(array);
+}
+
+static _Noreturn void rn_byte_error(const char *operation, const char *reason) {
+    fprintf(stderr, "%s: %s\n", operation, reason);
+    exit(1);
+}
+
+static _Noreturn void rn_byte_io_error(const char *operation, const char *path, int cause) {
+    fprintf(stderr, "%s `%s`: %s\n", operation, path, strerror(cause ? cause : EIO));
+    exit(1);
+}
+
+static FILE *rn_open_bytes(const char *path, int writing) {
+#ifdef _WIN32
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (length <= 0) { errno = EINVAL; return NULL; }
+    if ((size_t)length > SIZE_MAX / sizeof(wchar_t)) { errno = ENOMEM; return NULL; }
+    wchar_t *wide_path = (wchar_t *)malloc((size_t)length * sizeof(*wide_path));
+    if (!wide_path) { errno = ENOMEM; return NULL; }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path, length)) {
+        free(wide_path);
+        errno = EINVAL;
+        return NULL;
+    }
+    FILE *file = _wfopen(wide_path, writing ? L"wb" : L"rb");
+    const int cause = errno;
+    free(wide_path);
+    errno = cause;
+    return file;
+#else
+    return fopen(path, writing ? "wb" : "rb");
+#endif
+}
+
+int64_t rn_text_byte_len(const char *text) {
+    return (int64_t)strlen(text);
+}
+
+int64_t rn_text_copy_bytes(rn_i64_array *buffer, int64_t offset, const char *text, int release_buffer) {
+    buffer = rn_array_checked(buffer);
+    const size_t size = strlen(text);
+    if (offset < 0 || (uint64_t)offset > buffer->length || size > buffer->length - (size_t)offset)
+        rn_byte_error("text_copy_bytes", "недостаточно места в буфере");
+    for (size_t i = 0; i < size; ++i) buffer->values[(size_t)offset + i] = (unsigned char)text[i];
+    if (release_buffer) rn_array_release(buffer);
+    return offset + (int64_t)size;
+}
+
+int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_buffer) {
+    const char *operation = "read_bytes_into";
+    if (!path[0]) rn_byte_error(operation, "путь пуст");
+    buffer = rn_array_checked(buffer);
+    const size_t capacity = buffer->length;
+    unsigned char *bytes = (unsigned char *)malloc(capacity + 1);
+    if (!bytes) rn_byte_error(operation, "не удалось выделить память");
+    FILE *file = rn_open_bytes(path, 0);
+    if (!file) { const int cause = errno; free(bytes); rn_byte_io_error(operation, path, cause); }
+    const size_t length = fread(bytes, 1, capacity + 1, file);
+    const int read_error = ferror(file) ? (errno ? errno : EIO) : 0;
+    const int close_failed = fclose(file);
+    if (read_error || close_failed) { const int cause = read_error ? read_error : errno; free(bytes); rn_byte_io_error(operation, path, cause); }
+    if (length > capacity) { free(bytes); rn_byte_error(operation, "недостаточно места в буфере"); }
+    for (size_t i = 0; i < length; ++i) buffer->values[i] = bytes[i];
+    free(bytes);
+    if (release_buffer) rn_array_release(buffer);
+    return (int64_t)length;
+}
+
+int rn_write_bytes(const char *path, rn_i64_array *buffer, int64_t length, int release_buffer) {
+    const char *operation = "write_bytes";
+    if (!path[0]) rn_byte_error(operation, "путь пуст");
+    buffer = rn_array_checked(buffer);
+    if (length < 0 || (uint64_t)length > buffer->length) rn_byte_error(operation, "длина вне буфера");
+    const size_t size = (size_t)length;
+    unsigned char *bytes = (unsigned char *)malloc(size ? size : 1);
+    if (!bytes) rn_byte_error(operation, "не удалось выделить память");
+    for (size_t i = 0; i < size; ++i) {
+        const int64_t value = buffer->values[i];
+        if (value < 0 || value > 255) { free(bytes); rn_byte_error(operation, "байт вне диапазона 0..255"); }
+        bytes[i] = (unsigned char)value;
+    }
+    FILE *file = rn_open_bytes(path, 1);
+    if (!file) { const int cause = errno; free(bytes); rn_byte_io_error(operation, path, cause); }
+    const int write_error = fwrite(bytes, 1, size, file) != size ? (errno ? errno : EIO) : 0;
+    const int close_failed = fclose(file);
+    const int cause = write_error ? write_error : errno;
+    free(bytes);
+    if (write_error || close_failed) rn_byte_io_error(operation, path, cause);
+    if (release_buffer) rn_array_release(buffer);
+    return 1;
 }
 
 void rn_print_str(const char *value) {

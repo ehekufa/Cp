@@ -218,6 +218,56 @@ fn monotonic_millis() -> i64 {
     START.get_or_init(Instant::now).elapsed().as_millis().min(i64::MAX as u128) as i64
 }
 
+// Byte buffers reuse the checked [i64] storage and its existing ownership rules.
+// A bulk copy/decode is linear and avoids scanning a whole string per byte.
+fn call_byte_library(name: &str, args: &[RuntimeValue]) -> Result<RuntimeValue, String> {
+    use RuntimeValue::{Bool, Int, IntArray, Str};
+    use std::io::Read;
+    let error = |reason: &str| format!("{name}: {reason}");
+    let checked_path = |path: &str| {
+        if path.is_empty() || path.contains('\0') { Err(error("путь пуст или содержит NUL")) } else { Ok(()) }
+    };
+    let checked_text = |text: &str| {
+        if text.contains('\0') { Err(error("строка содержит NUL")) } else { Ok(text.len()) }
+    };
+    match (name, args) {
+        ("text_byte_len", [Str(text)]) => Ok(Int(checked_text(text)? as i64)),
+        ("text_copy_bytes", [IntArray(buffer), Int(offset), Str(text)]) => {
+            let size = checked_text(text)?;
+            let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buffer.freed { return Err(error("буфер уже освобождён")); }
+            let start = usize::try_from(*offset).map_err(|_| error("смещение вне буфера"))?;
+            let end = start.checked_add(size).filter(|&end| end <= buffer.values.len())
+                .ok_or_else(|| error("недостаточно места в буфере"))?;
+            for (slot, byte) in buffer.values[start..end].iter_mut().zip(text.bytes()) { *slot = i64::from(byte); }
+            Ok(Int(end as i64))
+        }
+        ("read_bytes_into", [Str(path), IntArray(buffer)]) => {
+            checked_path(path)?;
+            let mut buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buffer.freed { return Err(error("буфер уже освобождён")); }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).and_then(|file| file.take(buffer.values.len() as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|cause| format!("{name} `{path}`: {cause}"))?;
+            if bytes.len() > buffer.values.len() { return Err(error("недостаточно места в буфере")); }
+            for (slot, byte) in buffer.values.iter_mut().zip(bytes.iter().copied()) { *slot = i64::from(byte); }
+            Ok(Int(bytes.len() as i64))
+        }
+        ("write_bytes", [Str(path), IntArray(buffer), Int(length)]) => {
+            checked_path(path)?;
+            let buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buffer.freed { return Err(error("буфер уже освобождён")); }
+            let length = usize::try_from(*length).map_err(|_| error("длина вне буфера"))?;
+            let values = buffer.values.get(..length).ok_or_else(|| error("длина вне буфера"))?;
+            let bytes = values.iter().map(|&value| u8::try_from(value).map_err(|_| error("байт вне диапазона 0..255")))
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(buffer);
+            std::fs::write(path, bytes).map(|_| Bool(true)).map_err(|cause| format!("{name} `{path}`: {cause}"))
+        }
+        _ => Err(error("неверные аргументы")),
+    }
+}
+
 fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<RuntimeValue, String>> {
     const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
     let fail = |message: String| -> Option<Result<RuntimeValue, String>> { Some(Err(message)) };
@@ -234,6 +284,7 @@ fn call_standard_library(name: &str, args: &[RuntimeValue]) -> Option<Result<Run
         }
     };
     let result = match name {
+        "text_byte_len" | "text_copy_bytes" | "read_bytes_into" | "write_bytes" => call_byte_library(name, args),
         "read_file" => {
             let path = match string_arg(0) { Ok(path) => path, Err(error) => return fail(error) };
             if path.is_empty() || path.contains('\0') { return fail("read_file: путь пуст или содержит NUL".into()); }
@@ -1009,10 +1060,12 @@ fn execute_ir_lines(
     Ok((output, globals))
 }
 
+#[allow(dead_code)] // Used by the embedding API; the CLI executes precompiled IR.
 pub fn run_source(src: &str) -> Result<String, String> {
     run_source_with_options(src, None, env_check_leaks())
 }
 
+#[allow(dead_code)] // Source-based entry point retained for embedding and tests.
 pub fn run_source_checked(src: &str) -> Result<String, String> {
     run_source_with_options(src, None, true)
 }
@@ -1023,9 +1076,39 @@ pub fn run_source_with_event(src: &str, clicked_id: Option<&str>) -> Result<Stri
 }
 
 fn run_source_with_options(src: &str, clicked_id: Option<&str>, check_leaks: bool) -> Result<String, String> {
+    let ir = compile(src)?;
+    execute_program(&ir, Some((src, clicked_id)), HashMap::new(), check_leaks)
+}
+
+pub(crate) fn run_compiled(ir: &str, src: &str, check_leaks: bool) -> Result<String, String> {
+    execute_program(ir, Some((src, None)), HashMap::new(), check_leaks || env_check_leaks())
+}
+
+// Private bootstrap bridge: only embedded compiler code receives these buffers.
+pub(super) fn run_bootstrap_ir(
+    ir: &str, input: Vec<i64>, output_size: usize, parameters: &[(&str, i64)],
+) -> Result<Vec<i64>, String> {
+    let array = |values| Arc::new(Mutex::new(ArrayStorage { values, manual: false, freed: false }));
+    let records = array(vec![-1; output_size]);
+    let mut globals = HashMap::from([
+        ("source".to_owned(), RuntimeValue::IntArray(array(input))),
+        ("records".to_owned(), RuntimeValue::IntArray(Arc::clone(&records))),
+    ]);
+    globals.extend(parameters.iter().map(|&(name, value)| (name.to_owned(), RuntimeValue::Int(value))));
+    execute_program(ir, None, globals, false)?;
+    let mut records = records.lock().map_err(|_| "stage 1: ошибка блокировки массива токенов")?;
+    Ok(std::mem::take(&mut records.values))
+}
+
+fn execute_program(
+    ir: &str,
+    session: Option<(&str, Option<&str>)>,
+    initial_globals: HashMap<String, RuntimeValue>,
+    check_leaks: bool,
+) -> Result<String, String> {
     let leak_guard = LeakTrackerGuard::start(check_leaks);
     enum Operation { Main(Vec<String>), Spawn(Vec<String>) }
-    let ir = compile(src)?;
+    let clicked_id = session.and_then(|(_, clicked)| clicked);
     let mut ffi_functions = HashMap::new();
     for line in ir.lines().skip(1).filter(|line| line.starts_with("FFI_DECL\t")) {
         let fields: Vec<&str> = line.split('\t').collect();
@@ -1117,18 +1200,16 @@ fn run_source_with_options(src: &str, clicked_id: Option<&str>, check_leaks: boo
     if !current_main.is_empty() { operations.push(Operation::Main(current_main)); }
     static PROGRAM_STATES: OnceLock<Mutex<HashMap<String, HashMap<String, RuntimeValue>>>> = OnceLock::new();
     let states = PROGRAM_STATES.get_or_init(|| Mutex::new(HashMap::new()));
-    if clicked_id.is_none() {
-        clear_joystick_values();
-    }
-    let mut saved_globals = {
+    let mut saved_globals = initial_globals;
+    if let Some((src, clicked_id)) = session {
+        if clicked_id.is_none() { clear_joystick_values(); }
         let mut sessions = states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if clicked_id.is_none() {
             sessions.remove(src);
-            HashMap::new()
         } else {
-            sessions.get(src).cloned().unwrap_or_default()
+            saved_globals = sessions.get(src).cloned().unwrap_or_default();
         }
-    };
+    }
     let mut output = String::new();
     let mut ui = UiState::default();
     let mut workers = Vec::new();
@@ -1158,7 +1239,7 @@ fn run_source_with_options(src: &str, clicked_id: Option<&str>, check_leaks: boo
         let task_output = worker.join().map_err(|_| "задача Ran аварийно завершилась".to_owned())??;
         output.push_str(&task_output);
     }
-    {
+    if let Some((src, _)) = session {
         let mut sessions = states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if sessions.len() >= 64 && !sessions.contains_key(src) {
             if let Some(oldest_key) = sessions.keys().next().cloned() { sessions.remove(&oldest_key); }

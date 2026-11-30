@@ -110,6 +110,25 @@ static Value pop_value(std::vector<Value>& values, const std::string& what) {
     values.pop_back();
     return result;
 }
+// Text and byte I/O are implemented by the portable C runtime.
+struct ByteBuiltin {
+    std::vector<Type> params;
+    Type result;
+    std::optional<std::size_t> buffer_arg;
+};
+static const std::map<std::string, ByteBuiltin> byte_builtins = {
+    {"text_byte_len", {{Type::String}, Type::Integer, {}}},
+    {"text_copy_bytes", {{Type::IntArray, Type::Integer, Type::String}, Type::Integer, 0}},
+    {"read_bytes_into", {{Type::String, Type::IntArray}, Type::Integer, 1}},
+    {"write_bytes", {{Type::String, Type::IntArray, Type::Integer}, Type::Boolean, 1}},
+};
+
+static std::string decode_c_text(const std::string& hex) {
+    auto text = decode_hex(hex);
+    if (text.find('\0') != std::string::npos) throw std::runtime_error("C backend: строки str с NUL не поддерживаются");
+    return text;
+}
+
 static Value expression(const std::string& postfix, const std::map<std::string, Type>& variables, const FfiMap& ffi,
                         const std::map<std::string, std::string>& ffi_c_names) {
     std::istringstream input(postfix);
@@ -162,7 +181,7 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
         } else if (token == "Btrue" || token == "Bfalse") {
             values.push_back({token == "Btrue" ? "true" : "false", Type::Boolean});
         } else if (!token.empty() && token[0] == 'S') {
-            values.push_back({c_string(decode_hex(token.substr(1))), Type::String});
+            values.push_back({c_string(decode_c_text(token.substr(1))), Type::String});
         } else if (token.size() > 1 && token[0] == 'V') {
             const std::string name = token.substr(1);
             auto found = variables.find(name);
@@ -173,6 +192,21 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
             if (values.size() < count) throw std::runtime_error("неверное число аргументов для " + name);
             std::vector<Value> args(count);
             for (std::size_t i = count; i > 0; --i) args[i - 1] = pop_value(values, name);
+            if (const auto found = byte_builtins.find(name); found != byte_builtins.end()) {
+                const auto& signature = found->second;
+                if (count != signature.params.size()) throw std::runtime_error("неверное число аргументов для " + name);
+                std::ostringstream call;
+                call << "rn_" << name << '(';
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (args[i].type != signature.params[i]) throw std::runtime_error("неверный тип аргумента для " + name);
+                    if (i) call << ", ";
+                    call << args[i].code;
+                }
+                if (signature.buffer_arg) call << ", " << (args[*signature.buffer_arg].owns_array ? "1" : "0");
+                call << ')';
+                values.push_back({call.str(), signature.result});
+                continue;
+            }
             const std::map<std::string, std::pair<std::size_t, Type>> unary_f64 = {
                 {"sin", {1, Type::F64}}, {"cos", {1, Type::F64}}, {"sqrt", {1, Type::F64}}, {"abs_f64", {1, Type::F64}},
                 {"atan2", {2, Type::F64}}, {"rand", {0, Type::F64}}, {"now_ms", {0, Type::Integer}},
@@ -219,7 +253,9 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
             if ((token == "UNARY_NEG" && value.type != Type::Integer && value.type != Type::F64) ||
                 (token == "LOGICAL_NOT" && value.type != Type::Boolean))
                 throw std::runtime_error("неверный тип унарного оператора " + token);
-            values.push_back({std::string("(") + (token == "UNARY_NEG" ? "-" : "!") + value.code + ")", expected});
+            if (token == "UNARY_NEG" && value.type == Type::Integer)
+                values.push_back({"rn_i64_neg(" + value.code + ")", Type::Integer});
+            else values.push_back({std::string("(") + (token == "UNARY_NEG" ? "-" : "!") + value.code + ")", expected});
         } else if (token == "+" || token == "-" || token == "*" || token == "/" || token == "==" || token == "!=" || token == "<" || token == "<=" || token == ">" || token == ">=" || token == "&&" || token == "||") {
             Value right = pop_value(values, token);
             Value left = pop_value(values, token);
@@ -229,7 +265,10 @@ static Value expression(const std::string& postfix, const std::map<std::string, 
             } else if (token == "+" || token == "-" || token == "*" || token == "/") {
                 if (left.type != right.type || (left.type != Type::Integer && left.type != Type::F64))
                     throw std::runtime_error("арифметика требует два значения одного числового типа");
-                values.push_back({"(" + left.code + " " + token + " " + right.code + ")", left.type});
+                if (left.type == Type::Integer) {
+                    const std::string operation = token == "+" ? "add" : token == "-" ? "sub" : token == "*" ? "mul" : "div";
+                    values.push_back({"rn_i64_" + operation + "(" + left.code + ", " + right.code + ")", left.type});
+                } else values.push_back({"(" + left.code + " " + token + " " + right.code + ")", left.type});
             } else {
                 if (left.type != right.type) throw std::runtime_error("оператор сравнения получил разные типы");
                 if ((token == "<" || token == "<=" || token == ">" || token == ">=") &&
@@ -270,11 +309,20 @@ static Type assembly_expression(const std::string& postfix, const std::map<std::
             if (used != token.size() - 1) throw std::runtime_error("неверное целое в IR: " + token);
             code << "    movabsq $" << number << ", %rax\n    pushq %rax\n";
             stack.push_back(Type::Integer);
+        } else if (token.size() == 17 && token[0] == 'D') {
+            if (!std::all_of(token.begin() + 1, token.end(), [](unsigned char c) { return std::isxdigit(c); }))
+                throw std::runtime_error("неверный f64 в IR: " + token);
+            code << "    movabsq $0x" << token.substr(1) << ", %rax\n    pushq %rax\n";
+            stack.push_back(Type::F64);
+        } else if (token == "ARRAY_LEN" || token == "ALLOC_ARRAY" || token.rfind("IX", 0) == 0 ||
+                   (token.size() > 1 && token[0] == 'A' && std::isdigit(static_cast<unsigned char>(token[1]))) ||
+                   (!token.empty() && token[0] == 'Q') || token.rfind("JX", 0) == 0 || token.rfind("JY", 0) == 0 || token.rfind("JA", 0) == 0) {
+            throw Unsupported("выражение " + token + " не поддерживается нативным генератором");
         } else if (token == "Btrue" || token == "Bfalse") {
             code << "    movq $" << (token == "Btrue" ? 1 : 0) << ", %rax\n    pushq %rax\n";
             stack.push_back(Type::Boolean);
         } else if (!token.empty() && token[0] == 'S') {
-            const std::string value = decode_hex(token.substr(1));
+            const std::string value = decode_c_text(token.substr(1));
             const std::size_t index = strings.size();
             strings.push_back(value);
             code << "    leaq .LRan_" << index << "(%rip), %rax\n    pushq %rax\n";
@@ -286,6 +334,13 @@ static Type assembly_expression(const std::string& postfix, const std::map<std::
             stack.push_back(found->second.type);
         } else if (token.size() > 1 && token[0] == 'C') {
             auto [name, count] = parse_call(token.substr(1));
+            static const std::set<std::string> library_calls = {
+                "sin", "cos", "sqrt", "abs_f64", "atan2", "rand", "now_ms", "elapsed_ms", "delta_seconds",
+                "read_file", "write_file", "file_exists", "json_get_raw", "json_get_string", "json_get_i64",
+                "json_get_bool", "json_has", "json_quote", "json_number", "json_boolean",
+            };
+            if (byte_builtins.count(name) || library_calls.count(name))
+                throw Unsupported("вызов " + name + " не поддерживается нативным генератором");
             auto function = ffi.find(name);
             if (function == ffi.end()) throw std::runtime_error("необъявленная внешняя функция в IR: " + name);
             if (count != function->second.params.size() || stack.size() < count) throw std::runtime_error("неверное число аргументов для " + name);
@@ -300,21 +355,36 @@ static Type assembly_expression(const std::string& postfix, const std::map<std::
             stack.push_back(Type::Integer);
         } else if (token == "UNARY_NEG" || token == "LOGICAL_NOT") {
             if (stack.empty()) throw std::runtime_error("неполное унарное выражение в IR");
-            const Type expected = token == "UNARY_NEG" ? Type::Integer : Type::Boolean;
-            if (stack.back() != expected) throw std::runtime_error("неверный тип унарного оператора " + token);
-            code << "    popq %rax\n" << (token == "UNARY_NEG" ? "    negq %rax\n" : "    xorq $1, %rax\n") << "    pushq %rax\n";
+            const Type type = stack.back();
+            code << "    popq %rax\n";
+            if (token == "LOGICAL_NOT" && type == Type::Boolean) code << "    xorq $1, %rax\n";
+            else if (token == "UNARY_NEG" && type == Type::Integer) code << "    negq %rax\n    jo .LRan_i64_overflow\n";
+            else if (token == "UNARY_NEG" && type == Type::F64) code << "    btcq $63, %rax\n";
+            else throw std::runtime_error("неверный тип унарного оператора " + token);
+            code << "    pushq %rax\n";
         } else if (token == "+" || token == "-" || token == "*" || token == "/") {
             if (stack.size() < 2) throw std::runtime_error("неполное арифметическое выражение в IR");
             const Type right = stack.back(); stack.pop_back();
             const Type left = stack.back(); stack.pop_back();
-            if (left != Type::Integer || right != Type::Integer) throw std::runtime_error("арифметика поддерживает только целые числа");
+            if (token == "+" && left == Type::String && right == Type::String)
+                throw Unsupported("конкатенация строк не поддерживается нативным генератором");
+            if (left != right || (left != Type::Integer && left != Type::F64))
+                throw std::runtime_error("арифметика требует два числа одного типа");
             code << "    popq %rcx\n    popq %rax\n";
-            if (token == "+") code << "    addq %rcx, %rax\n";
-            else if (token == "-") code << "    subq %rcx, %rax\n";
-            else if (token == "*") code << "    imulq %rcx, %rax\n";
-            else code << "    cqto\n    idivq %rcx\n";
+            if (left == Type::F64) {
+                const char* instruction = token == "+" ? "addsd" : token == "-" ? "subsd" : token == "*" ? "mulsd" : "divsd";
+                code << "    movq %rax, %xmm0\n    movq %rcx, %xmm1\n    " << instruction
+                     << " %xmm1, %xmm0\n    movq %xmm0, %rax\n";
+            } else if (token == "/") {
+                code << "    testq %rcx, %rcx\n    jz .LRan_i64_div_zero\n"
+                     << "    cmpq $-1, %rcx\n    jne 1f\n    movabsq $0x8000000000000000, %rdx\n"
+                     << "    cmpq %rdx, %rax\n    je .LRan_i64_overflow\n1:\n    cqto\n    idivq %rcx\n";
+            } else {
+                const char* instruction = token == "+" ? "addq" : token == "-" ? "subq" : "imulq";
+                code << "    " << instruction << " %rcx, %rax\n    jo .LRan_i64_overflow\n";
+            }
             code << "    pushq %rax\n";
-            stack.push_back(Type::Integer);
+            stack.push_back(left);
         } else if (token == "==" || token == "!=" || token == "<" || token == "<=" || token == ">" || token == ">=" || token == "&&" || token == "||") {
             if (stack.size() < 2) throw std::runtime_error("неполное сравнение в IR");
             const Type right = stack.back(); stack.pop_back();
@@ -322,13 +392,22 @@ static Type assembly_expression(const std::string& postfix, const std::map<std::
             if (token == "&&" || token == "||") {
                 if (left != Type::Boolean || right != Type::Boolean) throw std::runtime_error("логический оператор требует bool");
                 code << "    popq %rcx\n    popq %rax\n    " << (token == "&&" ? "andq" : "orq") << " %rcx, %rax\n    andq $1, %rax\n    pushq %rax\n";
-            } else if (left != right || ((token == "<" || token == "<=" || token == ">" || token == ">=") && left != Type::Integer)) {
+            } else if (left != right || ((token == "<" || token == "<=" || token == ">" || token == ">=") && left != Type::Integer && left != Type::F64)) {
                 throw std::runtime_error("неподдерживаемые типы для сравнения " + token);
             } else if (left == Type::String) {
                 if (token != "==" && token != "!=") throw std::runtime_error("строки можно сравнивать только через == и !=");
                 code << "    popq %rsi\n    popq %rdi\n";
                 emit_aligned_call(code, "strcmp", stack.size());
                 code << "    testq %rax, %rax\n    " << (token == "==" ? "sete" : "setne") << " %al\n    movzbq %al, %rax\n    pushq %rax\n";
+            } else if (left == Type::F64) {
+                const char* condition = token == "==" ? "sete" : token == "!=" ? "setne" : token == "<" ? "setb" :
+                                        token == "<=" ? "setbe" : token == ">" ? "seta" : "setae";
+                code << "    popq %rcx\n    popq %rax\n    movq %rax, %xmm0\n    movq %rcx, %xmm1\n"
+                     << "    ucomisd %xmm1, %xmm0\n    " << condition << " %al\n";
+                // Unordered (NaN) is false for ordered comparisons and equality.
+                if (token == "!=") code << "    setp %dl\n    orb %dl, %al\n";
+                else code << "    setnp %dl\n    andb %dl, %al\n";
+                code << "    movzbq %al, %rax\n    pushq %rax\n";
             } else {
                 const char* condition = token == "==" ? "sete" : token == "!=" ? "setne" : token == "<" ? "setl" : token == "<=" ? "setle" : token == ">" ? "setg" : "setge";
                 code << "    popq %rcx\n    popq %rax\n    cmpq %rcx, %rax\n    " << condition << " %al\n    movzbq %al, %rax\n    pushq %rax\n";
@@ -356,7 +435,7 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
     while (std::getline(input, line)) if (!line.empty()) lines.push_back(line);
     const FfiMap ffi = read_ffi_declarations(lines);
     for (const auto& [name, function] : ffi) {
-        if (!function.library.empty()) throw Unsupported("загрузка FFI из пользовательских библиотек выполняется через C fallback: " + name);
+        if (!function.library.empty()) throw Unsupported("загрузка FFI из пользовательских библиотек не поддерживается нативным генератором: " + name);
     }
 
     std::map<std::string, Slot> variables;
@@ -372,11 +451,12 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         if (fields[0] == "GAME" && fields.size() == 3) continue;
         if ((fields[0] == "MAIN_BEGIN" || fields[0] == "MAIN_END") && fields.size() == 1) continue;
         if (fields[0] == "FFI_DECL" && (fields.size() == 3 || fields.size() == 4)) continue;
-        if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn-задачи переключают сборку на C backend");
+        if (fields[0] == "TASK_BEGIN" || fields[0] == "TASK_END") throw Unsupported("spawn не поддерживается нативным генератором");
         if (fields[0] == "FUNC_BEGIN" || fields[0] == "FUNC_END" || fields[0] == "CALL" || fields[0].rfind("CALL_RET_", 0) == 0 ||
-            fields[0].rfind("GLOBAL_", 0) == 0 || fields[0] == "SCOPE_UNWIND" || fields[0] == "LET_F" || fields[0] == "LET_A" ||
-            fields[0] == "SET_F" || fields[0] == "SET_A" || fields[0] == "PRINT_F" || fields[0] == "ARRAY_SET" || fields[0] == "FREE_ARRAY") {
-            throw Unsupported("инструкция " + fields[0] + " переключает сборку на C backend");
+            fields[0].rfind("GLOBAL_", 0) == 0 || fields[0] == "SCOPE_UNWIND" || fields[0] == "LET_A" ||
+            fields[0] == "SET_A" || fields[0] == "ARRAY_SET" || fields[0] == "FREE_ARRAY" || fields[0].rfind("UI_", 0) == 0 ||
+            fields[0].rfind("NEW_YEAR_", 0) == 0) {
+            throw Unsupported("инструкция " + fields[0] + " не поддерживается нативным генератором");
         }
         if (fields[0] == "SCOPE_BEGIN" && fields.size() == 1) { scopes.emplace_back(); continue; }
         if (fields[0] == "SCOPE_END" && fields.size() == 1) {
@@ -397,26 +477,26 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
             code << "    popq %rax\n    testq %rax, %rax\n    je " << fields[2] << "\n";
         } else if (fields[0] == "RETURN" && fields.size() == 1) {
             code << "    xorl %eax, %eax\n    leave\n    ret\n";
-        } else if ((fields[0] == "LET_I" || fields[0] == "LET_S" || fields[0] == "LET_B") && fields.size() == 3) {
+        } else if ((fields[0] == "LET_I" || fields[0] == "LET_F" || fields[0] == "LET_S" || fields[0] == "LET_B") && fields.size() == 3) {
             const std::string& name = fields[1];
             if (!identifier(name) || variables.count(name)) throw std::runtime_error("неверное или повторное имя переменной в IR: " + name);
-            if (next_slot >= 32) throw Unsupported("Singularity native backend ограничен 32 слотами; переключаюсь на C backend");
-            const Type expected = fields[0] == "LET_I" ? Type::Integer : fields[0] == "LET_S" ? Type::String : Type::Boolean;
+            const Type expected = fields[0] == "LET_I" ? Type::Integer : fields[0] == "LET_F" ? Type::F64 : fields[0] == "LET_S" ? Type::String : Type::Boolean;
             if (assembly_expression(fields[2], variables, ffi, code, strings) != expected) throw std::runtime_error("несовпадение типа переменной " + name);
             const int offset = -8 * (++next_slot);
             variables.emplace(name, Slot{expected, offset});
             scopes.back().push_back(name);
             code << "    popq %rax\n    movq %rax, " << offset << "(%rbp)\n";
-        } else if ((fields[0] == "SET_I" || fields[0] == "SET_S" || fields[0] == "SET_B") && fields.size() == 3) {
+        } else if ((fields[0] == "SET_I" || fields[0] == "SET_F" || fields[0] == "SET_S" || fields[0] == "SET_B") && fields.size() == 3) {
             auto found = variables.find(fields[1]);
             if (found == variables.end() || !identifier(fields[1])) throw std::runtime_error("неизвестная переменная в IR: " + fields[1]);
-            const Type expected = fields[0] == "SET_I" ? Type::Integer : fields[0] == "SET_S" ? Type::String : Type::Boolean;
+            const Type expected = fields[0] == "SET_I" ? Type::Integer : fields[0] == "SET_F" ? Type::F64 : fields[0] == "SET_S" ? Type::String : Type::Boolean;
             if (found->second.type != expected || assembly_expression(fields[2], variables, ffi, code, strings) != expected) throw std::runtime_error("тип присваивания не соответствует " + fields[1]);
             code << "    popq %rax\n    movq %rax, " << found->second.offset << "(%rbp)\n";
-        } else if ((fields[0] == "PRINT_I" || fields[0] == "PRINT_S" || fields[0] == "PRINT_B") && fields.size() == 2) {
-            const Type expected = fields[0] == "PRINT_I" ? Type::Integer : fields[0] == "PRINT_S" ? Type::String : Type::Boolean;
+        } else if ((fields[0] == "PRINT_I" || fields[0] == "PRINT_F" || fields[0] == "PRINT_S" || fields[0] == "PRINT_B") && fields.size() == 2) {
+            const Type expected = fields[0] == "PRINT_I" ? Type::Integer : fields[0] == "PRINT_F" ? Type::F64 : fields[0] == "PRINT_S" ? Type::String : Type::Boolean;
             if (assembly_expression(fields[1], variables, ffi, code, strings) != expected) throw std::runtime_error("тип print не соответствует значению");
-            code << "    popq %rdi\n    call " << (expected == Type::Integer ? "rn_print_i64" : expected == Type::String ? "rn_print_str" : "rn_print_bool") << "@PLT\n";
+            if (expected == Type::F64) code << "    popq %rax\n    movq %rax, %xmm0\n    call rn_print_f64@PLT\n";
+            else code << "    popq %rdi\n    call " << (expected == Type::Integer ? "rn_print_i64" : expected == Type::String ? "rn_print_str" : "rn_print_bool") << "@PLT\n";
         } else {
             throw std::runtime_error("неизвестная инструкция IR в строке " + std::to_string(line_number) + ": " + current);
         }
@@ -432,8 +512,10 @@ static void compile_singularity(const char* ir_path, const char* output_path) {
         output << "0\n";
     }
     output << ".text\n.globl main\n.type main,@function\nmain:\n"
-           << "    pushq %rbp\n    movq %rsp, %rbp\n    subq $256, %rsp\n"
-           << code.str() << "    xorl %eax, %eax\n    leave\n    ret\n.size main, .-main\n"
+           << "    pushq %rbp\n    movq %rsp, %rbp\n    subq $" << ((next_slot * 8 + 15) & ~15) << ", %rsp\n"
+           << code.str() << "    xorl %eax, %eax\n    leave\n    ret\n"
+           << ".LRan_i64_overflow:\n    movq %rbp, %rsp\n    call rn_i64_overflow@PLT\n    ud2\n"
+           << ".LRan_i64_div_zero:\n    movq %rbp, %rsp\n    call rn_i64_div_zero@PLT\n    ud2\n.size main, .-main\n"
            << ".section .note.GNU-stack,\"\",@progbits\n";
     if (!output) throw std::runtime_error("ошибка записи assembly-файла");
 #endif
@@ -988,7 +1070,7 @@ static int compile_c(const char* ir_path, const char* output_path) {
 
 int main(int argc, char** argv) {
     if (argc != 4) {
-        std::cerr << "Использование: ran-backend --singularity <input.ir> <output.s> | --c <input.ir> <output.c>\n";
+        std::cerr << "Использование: singularity --singularity <input.ir> <output.s> | --c <input.ir> <output.c>\n";
         return 2;
     }
     const std::string mode = argv[1];

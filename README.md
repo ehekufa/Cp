@@ -30,6 +30,19 @@ cargo run -- build my_game --android -o my_game.apk
 
 It comes with 2D (`pixel_rect`) and 3D (`scene3d`/`box3d`/`camera3d`) rendering + audio and keyboard/joystick controls via the Raylib desktop host (`desktop/raylib_host.c`), Box2D/Box3D physics, a C11 GUI library, and Android support (JNI + OpenGL ES 3.0). Direct & mutual recursion, nested structs, unit and tagged payload `enum`/`match` (statements and expressions), LIFO block-scoped `defer`, source `line:col` + caret error snippets, and opt-in manual array leak detection (`--check-leaks` / `RAN_CHECK_LEAKS=1`) work across the interpreter and C11 backend. Try the complete showcase 2D game in `examples/reef_runner.rn` (`test/reef_runner.rn` in the Android catalog)! Still in active development!
 
+[Singularity](docs/singularity.md) is the build driver behind `rn`. Use `--backend native` for strict Linux x86-64 assembly, `--backend c` for C11, or `emit-asm` to inspect the assembly. The Android path delegates packaging to Gradle in GitHub Actions.
+
+## First step toward a self-hosted compiler
+
+The CLI can use the [lexer](compiler/lexer.rn), [expression and statement parser](compiler/parser.rn), and [function-header and block parser](compiler/declarations.rn) written in Ran:
+
+```sh
+cargo run -- check compiler/declarations.rn --ran-parser
+cargo run -- run examples/ffi_strlen.rn --ran-parser  # 7, via C strlen
+```
+
+`--ran-parser` also enables the Ran lexer; `--ran-lexer` enables only the lexer. Both flags work with `emit-c` and desktop `build`. Ran parses function signatures, `struct`/`enum` declaration bodies, block boundaries, `let`, assignment right-hand sides, `print`, `free`, `return`, `if`/`while` conditions, `for` headers, and standalone function calls. Rust still bootstraps the frontend, parses the remaining syntax, and performs type checking and code generation. It remains the default frontend and is still used on Android. The [text and byte-buffer APIs](docs/stdlib-text.md) work in the interpreter and C11; [the demo emitter](examples/bootstrap_text.rn) writes a small C program without repeated string concatenation.
+
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/ranlang/releases).
 
