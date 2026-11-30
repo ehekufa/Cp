@@ -1,0 +1,389 @@
+// Reef Runner — полноценная 2D-игра на Ran (меню, анимированный спрайт, AABB-физика, звук и музыка).
+// Управление: джойстик "move" (или WASD / Стрелки в ran-raylib), кнопка DASH (Space), R — перезапуск, M — звук.
+import "include/aabb.rh";
+
+enum GameState { Menu, Playing, GameOver }
+
+let mut state = GameState::Menu;
+let mut frame_count = 0;
+let mut muted = false;
+
+let mut player_x = 46;
+let mut player_y = 60;
+let mut player_vy = 0;
+let mut hp = 3;
+let mut score = 0;
+let mut best_score = 0;
+let mut combo = 0;
+let mut dash_timer = 0;
+let mut dash_cd = 0;
+let mut hurt_timer = 0;
+
+let mut gate1_x = 165;
+let mut gate1_gap_y = 42;
+let mut gate2_x = 230;
+let mut gate2_gap_y = 64;
+
+let mut jelly_x = 200;
+let mut jelly_y = 70;
+let mut jelly_dir = -1;
+
+let mut pearl_x = 132;
+let mut pearl_y = 56;
+
+fn mod_pos(value: i64, modulus: i64) -> i64 {
+    let rem = value - (value / modulus) * modulus;
+    if (rem < 0) { return rem + modulus; }
+    return rem;
+}
+
+fn clamp_i64(value: i64, low: i64, high: i64) -> i64 {
+    if (value < low) { return low; }
+    if (value > high) { return high; }
+    return value;
+}
+
+fn next_gap_y(seed: i64) -> i64 {
+    return 28 + mod_pos(seed * 37 + 19, 46);
+}
+
+fn reset_run() {
+    player_x = 46;
+    player_y = 60;
+    player_vy = 0;
+    hp = 3;
+    score = 0;
+    combo = 0;
+    dash_timer = 0;
+    dash_cd = 0;
+    hurt_timer = 0;
+    gate1_x = 165;
+    gate1_gap_y = 42;
+    gate2_x = 224;
+    gate2_gap_y = 64;
+    jelly_x = 200;
+    jelly_y = 72;
+    jelly_dir = -1;
+    pearl_x = 128;
+    pearl_y = 54;
+}
+
+fn draw_ocean(frame: i64) {
+    // Глубоководный градиент океана (фиксированный холст 240x140)
+    pixel_rect(0, 0, 240, 28, 0x0a2540);
+    pixel_rect(0, 28, 240, 34, 0x0d3356);
+    pixel_rect(0, 62, 240, 38, 0x0c2b48);
+    pixel_rect(0, 100, 240, 28, 0x081e34);
+    // Солнечные лучи на поверхности
+    let ray_shift = mod_pos(frame, 40);
+    pixel_rect(20 + ray_shift / 2, 12, 10, 16, 0x164e78);
+    pixel_rect(110 + ray_shift / 2, 12, 14, 20, 0x164e78);
+    pixel_rect(185 - ray_shift / 2, 12, 8, 16, 0x164e78);
+    // Песчаное дно и коралловые холмы
+    pixel_rect(0, 128, 240, 12, 0x1e3a5f);
+    pixel_rect(0, 132, 240, 8, 0x152b47);
+    // Анимированные водоросли на дне (параллакс)
+    let sway = mod_pos(frame / 4, 2) * 2;
+    let weed1_x = 224 - mod_pos(frame * 2, 218);
+    let weed2_x = 224 - mod_pos(frame * 2 + 110, 218);
+    pixel_rect(weed1_x + sway, 114, 4, 14, 0x10b981);
+    pixel_rect(weed1_x + 4, 118, 4, 10, 0x059669);
+    pixel_rect(weed2_x + sway, 116, 4, 12, 0x14b8a6);
+    pixel_rect(weed2_x + 4, 120, 4, 8, 0x0d9488);
+    // Всплывающие пузырьки фона
+    let b1_y = 120 - mod_pos(frame * 2 + 15, 104);
+    let b2_y = 120 - mod_pos(frame * 3 + 65, 104);
+    pixel_rect(64, b1_y, 3, 3, 0x7dd3fc);
+    pixel_rect(176, b2_y, 2, 2, 0xbae6fd);
+}
+
+fn draw_coral_gate(gx: i64, gap_y: i64, gap_h: i64) {
+    if (gx < 2 || gx > 224) { return; }
+    let top_h = gap_y - 12;
+    if (top_h >= 4) {
+        pixel_rect(gx, 12, 14, top_h, 0x0f766e);
+        pixel_rect(gx + 2, 12, 10, top_h - 2, 0x14b8a6);
+        pixel_rect(gx - 2, gap_y - 4, 18, 4, 0x2dd4bf);
+    }
+    let bot_y = gap_y + gap_h;
+    let bot_h = 128 - bot_y;
+    if (bot_h >= 4) {
+        pixel_rect(gx, bot_y, 14, bot_h, 0x0f766e);
+        pixel_rect(gx + 2, bot_y + 2, 10, bot_h - 2, 0x14b8a6);
+        pixel_rect(gx - 2, bot_y, 18, 4, 0x2dd4bf);
+    }
+}
+
+fn draw_pearl(px: i64, py: i64, frame: i64) {
+    if (px < 4 || px > 226) { return; }
+    let pulse = mod_pos(frame / 4, 2);
+    if (pulse == 0) {
+        pixel_rect(px - 2, py - 2, 14, 14, 0x1e40af);
+    }
+    pixel_rect(px, py, 10, 10, 0xf59e0b);
+    pixel_rect(px + 2, py + 2, 6, 6, 0xfef08a);
+    pixel_rect(px + 2, py + 2, 2, 2, 0xffffff);
+}
+
+fn draw_jelly(jx: i64, jy: i64, frame: i64) {
+    if (jx < 4 || jx > 222) { return; }
+    let tent = mod_pos(frame / 3, 2);
+    // Купол медузы
+    pixel_rect(jx + 2, jy, 10, 4, 0xf43f5e);
+    pixel_rect(jx, jy + 4, 14, 5, 0xfb7185);
+    pixel_rect(jx + 3, jy + 2, 4, 2, 0xffd1dc);
+    // Анимированные щупальца
+    pixel_rect(jx + 2 + tent, jy + 9, 2, 5, 0xe11d48);
+    pixel_rect(jx + 6, jy + 9, 2, 6 - tent, 0xfda4af);
+    pixel_rect(jx + 10 - tent, jy + 9, 2, 5, 0xe11d48);
+}
+
+fn draw_diver(px: i64, py: i64, frame: i64, dash: i64, hurt: i64) {
+    let mut suit = 0x38bdf8;
+    if (dash > 0) { suit = 0x22d3ee; }
+    if (hurt > 0 && mod_pos(hurt, 2) == 0) { suit = 0xfb7185; }
+    let fin_step = mod_pos(frame / 3, 2);
+    // Пузырьки дыхания и след рывка
+    if (dash > 0) {
+        pixel_rect(px - 10, py + 4, 8, 4, 0x67e8f9);
+        pixel_rect(px - 16, py + 5, 4, 2, 0xe0f2fe);
+    } else {
+        let bub_x = px - 4 - mod_pos(frame, 6);
+        pixel_rect(bub_x, py + 2, 2, 2, 0xbae6fd);
+    }
+    // Анимированные ласты (2 кадра)
+    if (fin_step == 0) {
+        pixel_rect(px - 4, py + 2, 5, 3, 0x0284c7);
+        pixel_rect(px - 3, py + 8, 4, 3, 0x0369a1);
+    } else {
+        pixel_rect(px - 3, py + 3, 4, 3, 0x0369a1);
+        pixel_rect(px - 4, py + 9, 5, 3, 0x0284c7);
+    }
+    // Золотой кислородный баллон на спине
+    pixel_rect(px + 2, py, 8, 3, 0xf59e0b);
+    pixel_rect(px + 4, py, 3, 1, 0xfef08a);
+    // Корпус гидрокостюма
+    pixel_rect(px + 1, py + 3, 12, 8, suit);
+    // Голова и маска с бликом
+    pixel_rect(px + 11, py + 2, 7, 8, 0x0ea5e9);
+    pixel_rect(px + 14, py + 4, 4, 4, 0x67e8f9);
+    pixel_rect(px + 15, py + 4, 2, 2, 0xffffff);
+}
+
+fn draw_hud(lives: i64, dash_ready: i64) {
+    // Верхняя полоска HUD: сердца жизни и заряд рывка
+    pixel_rect(0, 0, 240, 12, 0x061426);
+    for (let mut i = 0; i < 3; i = i + 1) {
+        let hx = 8 + i * 12;
+        if (i < lives) {
+            pixel_rect(hx, 3, 8, 6, 0xf43f5e);
+            pixel_rect(hx + 2, 4, 2, 2, 0xffd1dc);
+        } else {
+            pixel_rect(hx, 3, 8, 6, 0x1e293b);
+        }
+    }
+    // Индикатор готовности DASH
+    let bar_w = clamp_i64(44 - dash_ready, 4, 44);
+    pixel_rect(188, 3, 46, 6, 0x1e293b);
+    let mut bar_col = 0x3b82f6;
+    if (dash_ready == 0) { bar_col = 0x22d3ee; }
+    pixel_rect(189, 4, bar_w, 4, bar_col);
+}
+
+fn update_playing() {
+    let speed = 3 + clamp_i64(score / 40, 0, 3);
+    if (dash_timer > 0) { dash_timer = dash_timer - 1; }
+    if (dash_cd > 0) { dash_cd = dash_cd - 1; }
+    if (hurt_timer > 0) { hurt_timer = hurt_timer - 1; }
+
+    // Управление джойстиком / клавиатурой + мягкая плавучесть
+    if (joystick_active("move")) {
+        let jx = joystick_x("move");
+        let jy = joystick_y("move");
+        let dx = jx / 25;
+        let dy = -jy / 22;
+        player_x = clamp_i64(player_x + dx, 18, 196);
+        player_vy = clamp_i64(dy, -4, 4);
+    } else {
+        if (player_vy < 1) { player_vy = player_vy + 1; }
+        if (player_vy > 1) { player_vy = player_vy - 1; }
+    }
+    player_y = clamp_i64(player_y + player_vy, 16, 112);
+
+    // Движение коралловых врат
+    gate1_x = gate1_x - speed;
+    if (gate1_x < 2) {
+        gate1_x = 224;
+        gate1_gap_y = next_gap_y(frame_count + score + 11);
+        score = score + 2;
+    }
+    gate2_x = gate2_x - speed;
+    if (gate2_x < 2) {
+        gate2_x = 224;
+        gate2_gap_y = next_gap_y(frame_count + score + 29);
+        score = score + 2;
+    }
+
+    // Движение медузы (синусоподобное патрулирование)
+    jelly_x = jelly_x - (speed + 1);
+    jelly_y = jelly_y + jelly_dir * 2;
+    if (jelly_y <= 20) { jelly_dir = 1; }
+    if (jelly_y >= 106) { jelly_dir = -1; }
+    if (jelly_x < 4) {
+        jelly_x = 220;
+        jelly_y = 26 + mod_pos(frame_count * 23 + score * 7, 74);
+    }
+
+    // Движение жемчужины
+    pearl_x = pearl_x - speed;
+    if (pearl_x < 4) {
+        pearl_x = 216;
+        pearl_y = 26 + mod_pos(frame_count * 19 + 41, 78);
+    }
+
+    // Подбор жемчужины (AABB-коллизия из include/aabb.rh)
+    if (aabb2d_overlaps(player_x, player_y, 18, 12, pearl_x, pearl_y, 10, 10)) {
+        combo = combo + 1;
+        score = score + 10 + combo * 2;
+        pearl_x = 220;
+        pearl_y = 24 + mod_pos(frame_count * 31 + score * 13, 80);
+        if (!muted) { play_sound("assets/demo/click.wav"); }
+    }
+
+    // Проверка столкновений с кораллами и медузой через include/aabb.rh
+    let mut hit = false;
+    let gap_h = 44;
+    if (gate1_x <= 224) {
+        if (aabb2d_overlaps(player_x, player_y, 18, 12, gate1_x, 12, 14, gate1_gap_y - 12)) { hit = true; }
+        if (aabb2d_overlaps(player_x, player_y, 18, 12, gate1_x, gate1_gap_y + gap_h, 14, 128 - (gate1_gap_y + gap_h))) { hit = true; }
+    }
+    if (gate2_x <= 224) {
+        if (aabb2d_overlaps(player_x, player_y, 18, 12, gate2_x, 12, 14, gate2_gap_y - 12)) { hit = true; }
+        if (aabb2d_overlaps(player_x, player_y, 18, 12, gate2_x, gate2_gap_y + gap_h, 14, 128 - (gate2_gap_y + gap_h))) { hit = true; }
+    }
+    if (aabb2d_overlaps(player_x, player_y, 18, 12, jelly_x, jelly_y, 14, 14)) {
+        hit = true;
+    }
+
+    if (hit && hurt_timer == 0 && dash_timer == 0) {
+        hp = hp - 1;
+        combo = 0;
+        hurt_timer = 18;
+        if (!muted) { play_sound("assets/demo/click.wav"); }
+        if (hp <= 0) {
+            if (score > best_score) { best_score = score; }
+            state = GameState::GameOver;
+            stop_music();
+        }
+    }
+
+    if (score > best_score) { best_score = score; }
+}
+
+fn main() {
+    let ticked = tick();
+    if (ticked) {
+        frame_count = frame_count + 1;
+    }
+
+    match state {
+        GameState::Menu => {
+            if (button("play", "PLAY")) {
+                reset_run();
+                state = GameState::Playing;
+                if (!muted) {
+                    play_music("assets/demo/ambient.wav");
+                    play_sound("assets/demo/click.wav");
+                }
+            }
+            let mut toggle_mute = false;
+            if (muted) {
+                if (button("mute", "SOUND: OFF")) { toggle_mute = true; }
+            } else {
+                if (button("mute", "SOUND: ON")) { toggle_mute = true; }
+            }
+            if (toggle_mute) {
+                muted = !muted;
+                if (muted) { stop_music(); }
+            }
+            let bob = mod_pos(frame_count / 4, 6) - 3;
+            draw_ocean(frame_count);
+            draw_coral_gate(168, 44, 44);
+            draw_pearl(118, 56 + bob, frame_count);
+            draw_jelly(198, 50 - bob, frame_count);
+            draw_diver(54, 58 + bob, frame_count, 0, 0);
+            draw_hud(3, 0);
+            label("REEF RUNNER · подводная аркада на Ran");
+            label("Собирай жемчужины, обходи кораллы и медуз · Нажми PLAY (Space)");
+            print("Рекорд:");
+            print(best_score);
+        }
+        GameState::Playing => {
+            if (button("dash", "DASH")) {
+                if (dash_cd == 0) {
+                    dash_timer = 8;
+                    dash_cd = 28;
+                    player_x = clamp_i64(player_x + 14, 18, 196);
+                    if (!muted) { play_sound("assets/demo/click.wav"); }
+                }
+            }
+            let mut toggle_mute = false;
+            if (muted) {
+                if (button("mute", "SOUND: OFF")) { toggle_mute = true; }
+            } else {
+                if (button("mute", "SOUND: ON")) { toggle_mute = true; }
+            }
+            if (toggle_mute) {
+                muted = !muted;
+                if (muted) { stop_music(); }
+                else { play_music("assets/demo/ambient.wav"); }
+            }
+            if (button("menu", "MENU")) {
+                state = GameState::Menu;
+                stop_music();
+            }
+            if (ticked) {
+                update_playing();
+            }
+            draw_ocean(frame_count);
+            draw_coral_gate(gate1_x, gate1_gap_y, 44);
+            draw_coral_gate(gate2_x, gate2_gap_y, 44);
+            draw_pearl(pearl_x, pearl_y, frame_count);
+            draw_jelly(jelly_x, jelly_y, frame_count);
+            draw_diver(player_x, player_y, frame_count, dash_timer, hurt_timer);
+            draw_hud(hp, dash_cd);
+            Joystick(140, 800, 112, "move");
+            label("REEF RUNNER");
+            print("Счёт:");
+            print(score);
+            print("Комбо:");
+            print(combo);
+            print("Жизни:");
+            print(hp);
+        }
+        GameState::GameOver => {
+            if (button("restart", "PLAY AGAIN")) {
+                reset_run();
+                state = GameState::Playing;
+                if (!muted) {
+                    play_music("assets/demo/ambient.wav");
+                    play_sound("assets/demo/click.wav");
+                }
+            }
+            if (button("menu", "MENU")) {
+                state = GameState::Menu;
+                stop_music();
+            }
+            draw_ocean(frame_count);
+            draw_coral_gate(gate1_x, gate1_gap_y, 44);
+            draw_jelly(jelly_x, jelly_y, frame_count);
+            draw_diver(player_x, player_y, frame_count, 0, 2);
+            draw_hud(0, 28);
+            label("GAME OVER · Риф победил! Нажми PLAY AGAIN (Space / R)");
+            print("Итоговый счёт:");
+            print(score);
+            print("Лучший рекорд:");
+            print(best_score);
+        }
+    }
+}

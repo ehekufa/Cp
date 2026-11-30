@@ -4,4 +4,5 @@ fn main() {
     print("Выбирай игру и изучай её исходный код в файлах проекта.");
     game("Снежная задачка", "quiz.rn");
     game("Capsule Clash · twin-stick shooter", "capsule_shooter.rn");
+    game("Reef Runner · подводная аркада", "reef_runner.rn");
 }

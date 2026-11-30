@@ -19,12 +19,16 @@ English | [Русский](README.ru.md)
 
 ```sh
 cargo test
-cargo run -- check examples/hello.rn
+cargo run -- new my_game              # scaffold a 2D game (--template game|3d|cli)
+cargo run -- check examples/reef_runner.rn
+cargo run -- run --check-leaks examples/backend_language_features.rn
 cargo run -- build examples/hello.rn -o hello
 ./hello
+# One-command Android APK build (requires Android SDK + NDK):
+cargo run -- build my_game --android -o my_game.apk
 ```
 
-It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI library and Android support (JNI + OpenGL ES 3.0). Direct & mutual recursion, nested structs, unit and tagged payload `enum`/`match` (statements and expressions), and LIFO block-scoped `defer` work in both the interpreter and the generated C11 backend (see `examples/backend_language_features.rn`). Still in active development!
+It comes with 2D (`pixel_rect`) and 3D (`scene3d`/`box3d`/`camera3d`) rendering + audio and keyboard/joystick controls via the Raylib desktop host (`desktop/raylib_host.c`), Box2D/Box3D physics, a C11 GUI library, and Android support (JNI + OpenGL ES 3.0). Direct & mutual recursion, nested structs, unit and tagged payload `enum`/`match` (statements and expressions), LIFO block-scoped `defer`, source `line:col` + caret error snippets, and opt-in manual array leak detection (`--check-leaks` / `RAN_CHECK_LEAKS=1`) work across the interpreter and C11 backend. Try the complete showcase 2D game in `examples/reef_runner.rn` (`test/reef_runner.rn` in the Android catalog)! Still in active development!
 
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/ranlang/releases).

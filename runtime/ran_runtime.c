@@ -177,6 +177,19 @@ double rn_random_f64(void) {
     }
 }
 
+static atomic_size_t rn_live_manual_arrays = ATOMIC_VAR_INIT(0);
+static atomic_int rn_leak_hook_installed = ATOMIC_VAR_INIT(0);
+
+static void rn_check_leaks_on_exit(void) {
+    const char *flag = getenv("RAN_CHECK_LEAKS");
+    if (!flag || strcmp(flag, "1") != 0) return;
+    const size_t leaked = atomic_load(&rn_live_manual_arrays);
+    if (leaked > 0) {
+        fprintf(stderr, "Ran leak detector: %zu unfreed alloc_array allocation(s) — add free(...) or defer free(...)\n", leaked);
+        _Exit(1);
+    }
+}
+
 static void rn_array_abort(const char *message) {
     fprintf(stderr, "Ran array: %s\n", message);
     exit(1);
@@ -203,7 +216,12 @@ rn_i64_array *rn_array_literal(size_t length, const int64_t *values) {
 
 rn_i64_array *rn_array_alloc(int64_t length) {
     if (length < 0 || length > 1000000) rn_array_abort("длина должна быть в диапазоне 0..1000000");
-    return rn_array_create((size_t)length, NULL, 1);
+    if (atomic_exchange(&rn_leak_hook_installed, 1) == 0) {
+        atexit(rn_check_leaks_on_exit);
+    }
+    rn_i64_array *array = rn_array_create((size_t)length, NULL, 1);
+    atomic_fetch_add(&rn_live_manual_arrays, 1);
+    return array;
 }
 
 static rn_i64_array *rn_array_checked(rn_i64_array *array) {
@@ -256,6 +274,7 @@ void rn_array_take_assign(rn_i64_array **destination, rn_i64_array *source) {
 void rn_array_free(rn_i64_array *array) {
     array = rn_array_checked(array);
     if (!array->manual) rn_array_abort("free принимает только alloc_array");
+    atomic_fetch_sub(&rn_live_manual_arrays, 1);
     free(array->values);
     array->values = NULL;
     array->length = 0;

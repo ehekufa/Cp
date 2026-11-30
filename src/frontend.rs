@@ -2,12 +2,12 @@ use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 
 #[path = "lexer.rs"]
 mod lexer;
-use lexer::{lex, Token};
+use lexer::{lex_with_spans, Span, Token};
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "json.rs"]
 mod json;
-pub use runtime::{run_source, run_source_with_event};
+pub use runtime::{run_source, run_source_checked, run_source_with_event};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +128,7 @@ struct MatchCoverage {
     seen_strs: HashSet<String>,
 }
 struct Parser {
-    tokens: Vec<Token>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>,
+    tokens: Vec<Token>, spans: Vec<Span>, source_lines: Vec<String>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>,
     scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: HashSet<String>,
     ffi_functions: HashMap<String, FfiFunction>, function_names: HashSet<String>,
     function_params: HashMap<String, Vec<(String, Ty)>>, function_returns: HashMap<String, Option<Ty>>,
@@ -147,12 +147,30 @@ impl Parser {
     fn eat(&mut self, expected: Token) -> bool {
         if *self.peek() == expected { self.pos += 1; true } else { false }
     }
+    fn format_error(&self, message: String) -> String {
+        if message.starts_with("строка ") || self.spans.is_empty() {
+            return message;
+        }
+        let idx = if self.pos > 0 && self.pos <= self.spans.len()
+            && matches!(self.tokens.get(self.pos - 1), Some(Token::Semicolon | Token::RBrace))
+        {
+            self.pos - 1
+        } else {
+            self.pos.min(self.spans.len() - 1)
+        };
+        let span = self.spans[idx];
+        let mut formatted = format!("строка {}, столбец {}: {message}", span.line, span.col);
+        if let Some(line_text) = self.source_lines.get(span.line.saturating_sub(1)) {
+            let line_num = span.line.to_string();
+            let pad = " ".repeat(line_num.len());
+            let caret_pad = " ".repeat(span.col.saturating_sub(1));
+            formatted.push_str(&format!("\n  {line_num} | {line_text}\n  {pad} | {caret_pad}^"));
+        }
+        formatted
+    }
     fn expect(&mut self, expected: Token, what: &str) -> Result<(), String> {
         if self.eat(expected) { Ok(()) } else {
-            let start = self.pos.saturating_sub(4);
-            let end = (self.pos + 5).min(self.tokens.len());
-            let context = self.tokens[start..end].iter().map(|token| format!("{token:?}")).collect::<Vec<_>>().join(" ");
-            Err(format!("ожидалось {what}, получено {:?} у токена {} ({context})", self.peek(), self.pos))
+            Err(format!("ожидалось {what}, получено {:?}", self.peek()))
         }
     }
     fn ident(&mut self, what: &str) -> Result<String, String> {
@@ -763,6 +781,9 @@ impl Parser {
         Ok(())
     }
     fn parse(mut self) -> Result<String, String> {
+        self.parse_inner().map_err(|error| self.format_error(error))
+    }
+    fn parse_inner(&mut self) -> Result<String, String> {
         while matches!(self.peek(), Token::Ident(word) if word == "unsafe") {
             self.parse_ffi_block()?;
         }
@@ -944,7 +965,7 @@ impl Parser {
         }
         if !saw_main { return Err("программа должна содержать fn main()".into()); }
         if self.task_count > 0 && self.saw_return { return Err("return вместе со spawn пока не поддерживается".into()); }
-        Ok(self.ir)
+        Ok(self.ir.clone())
     }
     fn statement(&mut self) -> Result<(), String> {
         if self.eat(Token::LBrace) {
@@ -2120,16 +2141,21 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
     if src.len() > 16 * 1024 * 1024 { return Err("исходный файл превышает ограничение 16 МиБ".into()); }
     let mut standard_modules = HashSet::new();
     let mut source = String::with_capacity(src.len());
-    for line in src.lines() {
-        match parse_import_line(line)? {
-            Some(module @ ("fs" | "json" | "math" | "time")) => { standard_modules.insert(module.to_owned()); }
-            Some(module) => return Err(format!("неизвестный стандартный модуль {module}; файловые include нужно загружать как проектный файл")),
+    let source_lines: Vec<String> = src.lines().map(str::to_owned).collect();
+    for (idx, line) in src.lines().enumerate() {
+        let line_no = idx + 1;
+        match parse_import_line(line).map_err(|err| format!("строка {line_no}, столбец 1: {err}"))? {
+            Some(module @ ("fs" | "json" | "math" | "time")) => {
+                standard_modules.insert(module.to_owned());
+                source.push('\n');
+            }
+            Some(module) => return Err(format!("строка {line_no}, столбец 1: неизвестный стандартный модуль {module}; файловые include нужно загружать как проектный файл")),
             None => { source.push_str(line); source.push('\n'); }
         }
     }
-    let tokens = lex(&source)?;
+    let (tokens, spans) = lex_with_spans(&source)?;
     Parser {
-        tokens, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0,
+        tokens, spans, source_lines, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0,
         vars: HashMap::new(), mutable_vars: HashSet::new(), ffi_functions: HashMap::new(),
         function_names: HashSet::new(), function_params: HashMap::new(), function_returns: HashMap::new(),
         struct_names: HashMap::new(), struct_defs: Vec::new(),
@@ -2276,7 +2302,7 @@ pub fn list_games(src: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod project_import_tests {
-    use super::{compile, load_project_source, run_source, run_source_with_event};
+    use super::{compile, load_project_source, run_source, run_source_checked, run_source_with_event};
     use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
@@ -2859,5 +2885,75 @@ mod project_import_tests {
 
         let bad_break = "fn main() { for (let mut i = 0; i < 3; i = i + 1) { defer { break; } } }";
         assert!(compile(bad_break).unwrap_err().contains("внутри defer"));
+    }
+
+    #[test]
+    fn diagnostics_report_exact_line_column_and_source_snippet() {
+        let type_source = "import \"math\";\nfn main() {\n    let x = \"oops\" + 1;\n}\n";
+        let type_err = compile(type_source).unwrap_err();
+        assert!(type_err.contains("строка 3, столбец"), "ожидалась точная строка 3 после import: {type_err}");
+        assert!(type_err.contains("let x = \"oops\" + 1;"), "ожидался фрагмент исходной строки: {type_err}");
+        assert!(type_err.contains('^'), "ожидался указатель позиции ^: {type_err}");
+
+        let syntax_source = "import \"math\";\nfn main() {\n    let x: i64 = 1;\n}\n";
+        let syntax_err = compile(syntax_source).unwrap_err();
+        assert!(syntax_err.contains("строка 3, столбец 10"), "ожидалась точная позиция ':' (3:10): {syntax_err}");
+
+        let lex_error = compile("fn main() {\n    let a = @;\n}\n").unwrap_err();
+        assert!(lex_error.contains("строка 2, столбец 13"), "ожидалась точная позиция в лексере: {lex_error}");
+    }
+
+    #[test]
+    fn leak_checker_flags_unfreed_alloc_array_and_accepts_defer_free() {
+        let leaky = r#"
+            fn main() {
+                let mut buf = alloc_array(4);
+                buf[0] = 7;
+                print(buf[0]);
+            }
+        "#;
+        let error = run_source_checked(leaky).unwrap_err();
+        assert!(error.contains("утечка памяти") && error.contains("1 массив"), "неожиданная ошибка: {error}");
+
+        let clean = r#"
+            fn main() {
+                let mut buf = alloc_array(4);
+                defer free(buf);
+                buf[0] = 7;
+                print(buf[0]);
+            }
+        "#;
+        assert_eq!(run_source_checked(clean).unwrap(), "7\n");
+    }
+
+    #[test]
+    fn reef_runner_showcase_game_runs_full_gameplay_loop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/reef_runner.rn");
+        let source = load_project_source(&path).unwrap();
+        let ir = compile(&source).unwrap();
+        assert!(ir.starts_with("RAN_IR_V1\n"));
+
+        let menu_frame = run_source_with_event(&source, None).unwrap();
+        assert!(menu_frame.contains("\x1ePIXEL_RECT\t"), "в меню должна быть 2D пиксельная графика");
+        assert!(menu_frame.contains("\x1eBUTTON\t706c6179\t"), "в меню должна быть кнопка play");
+
+        let play_frame = run_source_with_event(&source, Some("play")).unwrap();
+        assert!(play_frame.contains("\x1eMUSIC\t"), "при старте игры должна запускаться фоновая музыка");
+        assert!(play_frame.contains("\x1eSOUND\t"), "при старте игры должен воспроизводиться звук");
+
+        let active_frame = run_source_with_event(&source, Some("__ran_tick")).unwrap();
+        assert!(active_frame.contains("\x1eJOYSTICK\t"), "во время игры должен отображаться джойстик");
+        assert!(active_frame.contains("\x1eBUTTON\t64617368\t"), "во время игры должна быть кнопка dash");
+
+        let dash_frame = run_source_with_event(&source, Some("dash")).unwrap();
+        assert!(dash_frame.contains("\x1eSOUND\t"), "рывок dash должен проигрывать звуковой эффект");
+
+        let muted_frame = run_source_with_event(&source, Some("mute")).unwrap();
+        assert!(muted_frame.contains("\x1eSTOP_MUSIC"), "кнопка mute должна останавливать музыку");
+
+        for _ in 0..8 {
+            let frame = run_source_with_event(&source, Some("__ran_tick")).unwrap();
+            assert!(frame.contains("\x1ePIXEL_RECT\t"));
+        }
     }
 }

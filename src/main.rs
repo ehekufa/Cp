@@ -1,13 +1,17 @@
 #[path = "frontend.rs"]
 mod frontend;
-use frontend::{compile, decode_hex, game_entries, load_project_source, run_source};
+use frontend::{compile, decode_hex, game_entries, load_project_source, run_source, run_source_checked};
 #[cfg(test)]
 use frontend::list_games;
 use std::{env, fs, path::{Path, PathBuf}, process::{Command, ExitCode}};
 
 fn usage() {
-    eprintln!("Ran compiler v{}\n\nUsage:\n  rn --version               показать версию компилятора\n  rn                         интерактивно запустить main.rn или указанный файл\n  rn run [file.rn|project/]  запустить interpreter; в папке ищется main.rn\n  rn check <file.rn>\n  rn emit-c <file.rn> [-o output.c]\n  rn build <file.rn> [-o program] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]", env!("CARGO_PKG_VERSION"));
+    eprintln!(
+        "Ran compiler v{}\n\nUsage:\n  rn --version                                   показать версию компилятора\n  rn                                             интерактивно запустить main.rn или указанный файл\n  rn new <name> [--template game|3d|cli]         создать новый проект Ran (по умолчанию: game)\n  rn run [file.rn|project/] [--check-leaks]      запустить interpreter; в папке ищется main.rn\n  rn check <file.rn|project/>                    проверить синтаксис и типы без запуска\n  rn emit-c <file.rn> [-o output.c]              сгенерировать переносимый C11 код\n  rn build <file.rn|project/> [-o program] [--android] [--link-lib NAME] [--link-search DIR] [--link-arg ARG]",
+        env!("CARGO_PKG_VERSION")
+    );
 }
+
 fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let backend_source = root.join("backend").join("main.cpp");
@@ -23,6 +27,7 @@ fn run_backend(mode: &str, ir_path: &Path, output_path: &Path) -> Result<(), Str
     if !result.success() { return Err(format!("режим {mode} завершился с кодом {}", result.code().unwrap_or(-1))); }
     Ok(())
 }
+
 fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("runtime");
@@ -37,6 +42,7 @@ fn build_c(c_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<()
         .status().map_err(|error| format!("не удалось запустить C-компилятор: {error}"))?;
     if status.success() { Ok(()) } else { Err("ошибка сборки сгенерированного C-кода".into()) }
 }
+
 fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("runtime");
@@ -49,7 +55,333 @@ fn build_assembly(assembly_path: &Path, binary_path: &Path, link_args: &[String]
         .status().map_err(|error| format!("не удалось запустить ассемблер/линкер: {error}"))?;
     if status.success() { Ok(()) } else { Err("ассемблер или линкер завершился с ошибкой".into()) }
 }
-fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), String> {
+
+fn find_android_sdk_root(ran_root: &Path) -> Option<PathBuf> {
+    for var in ["ANDROID_SDK_ROOT", "ANDROID_HOME"] {
+        if let Ok(value) = env::var(var) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    let local_props = ran_root.join("local.properties");
+    if let Ok(contents) = fs::read_to_string(local_props) {
+        for line in contents.lines() {
+            if let Some(rest) = line.trim().strip_prefix("sdk.dir=") {
+                let unescaped = rest.replace("\\:", ":").replace("\\\\", "\\");
+                if Path::new(&unescaped).is_dir() {
+                    return Some(PathBuf::from(unescaped));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_android(input: &Path, output: Option<PathBuf>) -> Result<(), String> {
+    let canonical_entry = input.canonicalize().map_err(|error| format!("{}: {error}", input.display()))?;
+    let project_dir = canonical_entry.parent().ok_or_else(|| "не удалось определить каталог проекта".to_owned())?;
+    let ran_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gradle_wrapper = if cfg!(windows) { ran_root.join("gradlew.bat") } else { ran_root.join("gradlew") };
+    if !gradle_wrapper.is_file() || !ran_root.join("app").join("build.gradle").is_file() {
+        return Err(format!(
+            "Android-шаблон Gradle не найден рядом с компилятором ({}); запускайте `rn build --android` из дерева SDK Ran",
+            ran_root.display()
+        ));
+    }
+    if find_android_sdk_root(&ran_root).is_none() {
+        return Err(
+            "Android SDK не найден: укажите ANDROID_SDK_ROOT или ANDROID_HOME (и Android NDK 27.2.12479018 + Rust targets aarch64-linux-android, x86_64-linux-android), либо соберите APK через GitHub Actions (.github/workflows/builds.yml)"
+                .into(),
+        );
+    }
+
+    let apk_destination = output.unwrap_or_else(|| {
+        let stem = if canonical_entry.file_stem().and_then(|s| s.to_str()) == Some("main") {
+            project_dir.file_name().and_then(|s| s.to_str()).unwrap_or("ran-app")
+        } else {
+            canonical_entry.file_stem().and_then(|s| s.to_str()).unwrap_or("ran-app")
+        };
+        project_dir.join(format!("{stem}.apk"))
+    });
+
+    println!("Сборка Android APK для {}...", canonical_entry.display());
+    let mut command = Command::new(&gradle_wrapper);
+    command
+        .current_dir(&ran_root)
+        .arg(":app:assembleDebug")
+        .arg(format!("-PranEntry={}", canonical_entry.display()))
+        .arg(format!("-PranProjectDir={}", project_dir.display()));
+    let status = command
+        .status()
+        .map_err(|error| format!("не удалось запустить Gradle ({}): {error}", gradle_wrapper.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "Gradle :app:assembleDebug завершился с кодом {}",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    let built_apk = ran_root.join("app").join("build").join("outputs").join("apk").join("debug").join("app-debug.apk");
+    if !built_apk.is_file() {
+        return Err(format!("Gradle завершился успешно, но APK не найден по пути {}", built_apk.display()));
+    }
+    if let Some(parent) = apk_destination.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| format!("не удалось создать каталог для APK: {error}"))?;
+        }
+    }
+    fs::copy(&built_apk, &apk_destination)
+        .map_err(|error| format!("не удалось скопировать APK в {}: {error}", apk_destination.display()))?;
+    println!("Android APK собран: {}", apk_destination.display());
+    Ok(())
+}
+
+fn scaffold_project(target_dir: &Path, template: &str) -> Result<(), String> {
+    if !matches!(template, "game" | "3d" | "cli") {
+        return Err(format!("неизвестный шаблон `{template}`; поддерживаются: game, 3d, cli"));
+    }
+    let project_name = target_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .ok_or_else(|| "укажите корректное имя каталога проекта, например: rn new my_game".to_owned())?;
+
+    if target_dir.exists() {
+        if !target_dir.is_dir() {
+            return Err(format!("путь {} уже существует и не является каталогом", target_dir.display()));
+        }
+        let mut entries = fs::read_dir(target_dir)
+            .map_err(|error| format!("не удалось прочитать каталог {}: {error}", target_dir.display()))?;
+        if entries.next().is_some() {
+            return Err(format!("каталог {} не пуст — выберите новое имя проекта", target_dir.display()));
+        }
+    }
+
+    let include_dir = target_dir.join("include");
+    fs::create_dir_all(&include_dir)
+        .map_err(|error| format!("не удалось создать каталог {}: {error}", include_dir.display()))?;
+
+    let ran_toml = format!(
+        "[package]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nran_edition = \"2026\"\ntemplate = \"{template}\"\nentry = \"main.rn\"\n\n[targets]\ndesktop = \"ran-raylib\"\nandroid = \"rn build . --android -o {project_name}.apk\"\nnative = \"rn build main.rn -o {project_name}\"\n"
+    );
+
+    let (header_rel, header_src, main_src, readme_src) = match template {
+        "game" => (
+            "include/game_math.rh",
+            r#"// Вспомогательные функции 2D-игры Ran (ограничение координат и AABB-коллизии).
+fn clamp_i64(value: i64, low: i64, high: i64) -> i64 {
+    if (value < low) { return low; }
+    if (value > high) { return high; }
+    return value;
+}
+
+fn aabb_overlaps(ax: i64, ay: i64, aw: i64, ah: i64, bx: i64, by: i64, bw: i64, bh: i64) -> bool {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+"#,
+            format!(
+                r#"// {project_name} — стартовая 2D-игра на Ran (`rn new {project_name} --template game`).
+import "include/game_math.rh";
+
+enum Phase {{ Menu, Playing }}
+
+let mut phase = Phase::Menu;
+let mut player_x = 80;
+let mut player_y = 60;
+let mut coin_x = 180;
+let mut coin_y = 60;
+let mut score = 0;
+
+fn draw_arena() {{
+    // Фон, внутренняя рамка, золотая монета и герой
+    pixel_rect(0, 0, 240, 140, 0x0b1628);
+    pixel_rect(4, 4, 232, 132, 0x132642);
+    pixel_rect(coin_x, coin_y, 12, 12, 0xffd54a);
+    pixel_rect(player_x, player_y, 16, 16, 0x38bdf8);
+    pixel_rect(player_x + 4, player_y + 4, 3, 3, 0xffffff);
+    pixel_rect(player_x + 9, player_y + 4, 3, 3, 0xffffff);
+}}
+
+fn main() {{
+    match phase {{
+        Phase::Menu => {{
+            label("{project_name} · Ran 2D");
+            label("Соберите золотые монеты джойстиком или стрелками");
+            draw_arena();
+            if (button("play", "PLAY")) {{
+                phase = Phase::Playing;
+            }}
+        }}
+        Phase::Playing => {{
+            if (joystick_active("move")) {{
+                let dx = joystick_x("move") / 16;
+                let dy = joystick_y("move") / 16;
+                player_x = clamp_i64(player_x + dx, 8, 216);
+                player_y = clamp_i64(player_y + dy, 8, 116);
+            }}
+            if (aabb_overlaps(player_x, player_y, 16, 16, coin_x, coin_y, 12, 12)) {{
+                score = score + 1;
+                coin_x = 20 + ((coin_x + 57) - ((coin_x + 57) / 184) * 184);
+                coin_y = 16 + ((coin_y + 39) - ((coin_y + 39) / 96) * 96);
+            }}
+            label("{project_name} · Очки:");
+            print(score);
+            draw_arena();
+            Joystick(150, 800, 112, "move");
+            if (button("menu", "MENU")) {{
+                phase = Phase::Menu;
+            }}
+        }}
+    }}
+}}
+"#
+            ),
+            format!(
+                "# {project_name}\n\n2D game project created with `rn new {project_name} --template game`.\n\n## Commands\n\n```bash\nrn check main.rn\nrn run .\nrn run --check-leaks .\nrn build . --android -o {project_name}.apk\n```\n\nRun with the desktop Raylib host (`ran-raylib main.rn`) to play with 2D pixel graphics and keyboard/mouse controls.\n"
+            ),
+        ),
+        "3d" => (
+            "include/camera_rig.rh",
+            r#"// Вспомогательные функции 3D-камеры и границ арены Ran.
+fn wrap_yaw(angle: i64) -> i64 {
+    let mut result = angle;
+    while (result >= 360) { result = result - 360; }
+    while (result < 0) { result = result + 360; }
+    return result;
+}
+
+fn clamp_coord(value: i64, low: i64, high: i64) -> i64 {
+    if (value < low) { return low; }
+    if (value > high) { return high; }
+    return value;
+}
+"#,
+            format!(
+                r#"// {project_name} — стартовая 3D-сцена на Ran (`rn new {project_name} --template 3d`).
+import "include/camera_rig.rh";
+
+let mut player_x = 4;
+let mut player_z = 4;
+let mut yaw = 0;
+
+fn main() {{
+    if (joystick_active("look")) {{
+        yaw = wrap_yaw(yaw + joystick_x("look") / 20);
+    }}
+    if (joystick_active("move")) {{
+        let mx = joystick_x("move");
+        let my = joystick_y("move");
+        if (mx > 30) {{ player_x = clamp_coord(player_x + 1, 2, 13); }}
+        if (mx < -30) {{ player_x = clamp_coord(player_x - 1, 2, 13); }}
+        if (my < -30) {{ player_z = clamp_coord(player_z + 1, 2, 13); }}
+        if (my > 30) {{ player_z = clamp_coord(player_z - 1, 2, 13); }}
+    }}
+    if (button("reset", "RESET")) {{
+        player_x = 4;
+        player_z = 4;
+        yaw = 0;
+    }}
+
+    label("{project_name} · Ran 3D");
+    scene3d(16, 6, 16);
+    box3d(0, 0, 0, 16, 1, 16, 0x172536);
+    box3d(0, 1, 0, 16, 4, 1, 0x33536e);
+    box3d(0, 1, 15, 16, 4, 1, 0x33536e);
+    box3d(0, 1, 1, 1, 4, 14, 0x29465e);
+    box3d(15, 1, 1, 1, 4, 14, 0x29465e);
+    box3d(8, 1, 8, 2, 2, 2, 0x38bdf8);
+    box3d(11, 1, 11, 1, 3, 1, 0xf24f68);
+    camera3d(player_x, 2, player_z, yaw);
+
+    Joystick(150, 760, 112, "move");
+    Joystick(850, 760, 104, "look");
+}}
+"#
+            ),
+            format!(
+                "# {project_name}\n\n3D scene project created with `rn new {project_name} --template 3d`.\n\n## Commands\n\n```bash\nrn check main.rn\nrn run .\nrn build . --android -o {project_name}.apk\n```\n\nOpen `main.rn` with `ran-raylib main.rn` for an interactive 3D viewport.\n"
+            ),
+        ),
+        _ => (
+            "include/math_utils.rh",
+            r#"// Вспомогательные функции для CLI-проекта Ran.
+fn factorial(n: i64) -> i64 {
+    if (n <= 1) { return 1; }
+    return n * factorial(n - 1);
+}
+"#,
+            format!(
+                r#"// {project_name} — стартовое консольное приложение на Ran (`rn new {project_name} --template cli`).
+import "include/math_utils.rh";
+
+struct Stats {{
+    count: i64,
+    total: i64,
+}}
+
+enum Grade {{ Low, High }}
+
+fn classify(value: i64) -> Grade {{
+    if (value >= 100) {{
+        return Grade::High;
+    }}
+    return Grade::Low;
+}}
+
+fn main() {{
+    let mut samples = alloc_array(4);
+    defer free(samples);
+    samples[0] = factorial(3);
+    samples[1] = factorial(4);
+    samples[2] = factorial(5);
+    samples[3] = 10;
+
+    let mut sum = 0;
+    for (let mut i = 0; i < array_len(samples); i = i + 1) {{
+        sum = sum + samples[i];
+    }}
+    let report = Stats {{ count: array_len(samples), total: sum }};
+    print("{project_name} ready");
+    print(report.count);
+    print(report.total);
+
+    let g = classify(report.total);
+    match g {{
+        Grade::Low => {{ print("low"); }}
+        Grade::High => {{ print("high"); }}
+    }}
+}}
+"#
+            ),
+            format!(
+                "# {project_name}\n\nCLI / systems project created with `rn new {project_name} --template cli`.\n\n## Commands\n\n```bash\nrn check main.rn\nrn run --check-leaks .\nrn build main.rn -o {project_name}\nRAN_CHECK_LEAKS=1 ./{project_name}\n```\n"
+            ),
+        ),
+    };
+
+    fs::write(target_dir.join("ran.toml"), ran_toml)
+        .map_err(|error| format!("не удалось записать ran.toml: {error}"))?;
+    fs::write(target_dir.join(header_rel), header_src)
+        .map_err(|error| format!("не удалось записать {header_rel}: {error}"))?;
+    fs::write(target_dir.join("main.rn"), main_src)
+        .map_err(|error| format!("не удалось записать main.rn: {error}"))?;
+    fs::write(target_dir.join("README.md"), readme_src)
+        .map_err(|error| format!("не удалось записать README.md: {error}"))?;
+
+    println!("Создан проект Ran `{project_name}` (шаблон: {template}) в {}", target_dir.display());
+    println!("  - {}/ran.toml", target_dir.display());
+    println!("  - {}/{}", target_dir.display(), header_rel);
+    println!("  - {}/main.rn", target_dir.display());
+    println!("  - {}/README.md", target_dir.display());
+    println!("\nДальше:");
+    println!("  cd {}", target_dir.display());
+    println!("  rn check main.rn");
+    println!("  rn run .");
+    Ok(())
+}
+
+fn choose_game(entries: &[(String, String)], project_root: &Path, check_leaks: bool) -> Result<(), String> {
     use std::io::{self, Write};
     println!("Приложения из main.rn:");
     for (index, (title, path)) in entries.iter().enumerate() {
@@ -65,7 +397,7 @@ fn choose_game(entries: &[(String, String)], project_root: &Path) -> Result<(), 
         value.checked_sub(1).ok_or_else(|| "номер пункта начинается с 1".to_owned())?
     };
     let (_, relative_path) = entries.get(selected).ok_or_else(|| "такого пункта меню нет".to_owned())?;
-    execute("run", &project_root.join(relative_path), None, &[])
+    execute("run", &project_root.join(relative_path), None, &[], check_leaks, false)
 }
 
 fn format_terminal_ui(raw: &str) -> Result<String, String> {
@@ -91,7 +423,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
         } else if let Some(pixel_fields) = content.strip_prefix("\x1ePIXEL_RECT\t") {
             let fields: Vec<&str> = pixel_fields.split('\t').collect();
             if fields.len() != 5 { return Err("поврежденная команда pixel_rect в runtime".into()); }
-            output.push_str(&format!("[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК] {},{} {}x{} dp #{} (визуализация доступна в Android host)\n", fields[0], fields[1], fields[2], fields[3], fields[4]));
+            output.push_str(&format!("[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК] {},{} {}x{} dp #{} (визуализация: ran-raylib / Android host)\n", fields[0], fields[1], fields[2], fields[3], fields[4]));
         } else if let Some(joystick_fields) = content.strip_prefix("\x1eJOYSTICK\t") {
             let fields: Vec<&str> = joystick_fields.split('\t').collect();
             if fields.len() != 4 { return Err("поврежденная команда Joystick в runtime".into()); }
@@ -100,6 +432,10 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
             let fields: Vec<&str> = scene_fields.split('\t').collect();
             if fields.len() != 3 { return Err("поврежденная команда scene3d в runtime".into()); }
             output.push_str(&format!("[3D-СЦЕНА] объём {}×{}×{} (визуализация: ran-raylib)\n", fields[0], fields[1], fields[2]));
+        } else if let Some(camera_fields) = content.strip_prefix("\x1eCAMERA3D\t") {
+            let fields: Vec<&str> = camera_fields.split('\t').collect();
+            if fields.len() != 4 { return Err("поврежденная команда camera3d в runtime".into()); }
+            output.push_str(&format!("[3D-КАМЕРА] позиция {},{},{} поворот {}°\n", fields[0], fields[1], fields[2], fields[3]));
         } else if let Some(box_fields) = content.strip_prefix("\x1eBOX3D\t") {
             let fields: Vec<&str> = box_fields.split('\t').collect();
             if fields.len() != 7 { return Err("поврежденная команда box3d в runtime".into()); }
@@ -107,11 +443,11 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
         } else if let Some(path_hex) = content.strip_prefix("\x1eSOUND\t") {
             output.push_str("[ЗВУК] ");
             output.push_str(&decode_hex(path_hex)?);
-            output.push_str(" (воспроизведение доступно в Android host)\n");
+            output.push_str(" (воспроизведение доступно в Android/desktop host)\n");
         } else if let Some(path_hex) = content.strip_prefix("\x1eMUSIC\t") {
             output.push_str("[МУЗЫКА] ");
             output.push_str(&decode_hex(path_hex)?);
-            output.push_str(" (воспроизведение доступно в Android host)\n");
+            output.push_str(" (воспроизведение доступно в Android/desktop host)\n");
         } else if content == "\x1eSTOP_MUSIC" {
             output.push_str("[МУЗЫКА] остановка\n");
         } else if content == "\x1eSNAKE" {
@@ -123,7 +459,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String]) -> Result<(), String> {
+fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[String], check_leaks: bool, android: bool) -> Result<(), String> {
     let input = if input.is_dir() { input.join("main.rn") } else { input.to_path_buf() };
     let source = load_project_source(&input).map_err(|error| format!("{}: {error}", input.display()))?;
     let ir = compile(&source).map_err(|error| format!("{}: {error}", input.display()))?;
@@ -132,11 +468,15 @@ fn execute(command: &str, input: &Path, output: Option<PathBuf>, link_args: &[St
     if command == "run" {
         let entries = game_entries(&ir)?;
         if !entries.is_empty() {
-            return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")));
+            return choose_game(&entries, input.parent().unwrap_or_else(|| Path::new(".")), check_leaks);
         }
-        let output = run_source(&source).map_err(|error| format!("{}: {error}", input.display()))?;
+        let result = if check_leaks { run_source_checked(&source) } else { run_source(&source) };
+        let output = result.map_err(|error| format!("{}: {error}", input.display()))?;
         print!("{}", format_terminal_ui(&output)?);
         return Ok(());
+    }
+    if command == "build" && android {
+        return build_android(&input, output);
     }
 
     let temp = env::temp_dir();
@@ -190,33 +530,79 @@ fn main() -> ExitCode {
         println!("Ran {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h" | "help") {
+        usage();
+        return ExitCode::SUCCESS;
+    }
     if args.len() == 1 {
         println!("Ran · запуск программы");
         let input = match prompt_source_path() {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[]) {
+        return match execute("run", &input, None, &[], false, false) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
     }
     let command = &args[1];
+    if command == "new" {
+        if args.len() < 3 {
+            eprintln!("ошибка: укажите имя проекта: rn new <name> [--template game|3d|cli]");
+            return ExitCode::from(2);
+        }
+        let target = PathBuf::from(&args[2]);
+        let mut template = "game".to_owned();
+        let mut index = 3;
+        while index < args.len() {
+            match args[index].as_str() {
+                "--template" | "-t" => {
+                    let Some(value) = args.get(index + 1) else {
+                        eprintln!("ошибка: после --template укажите game, 3d или cli");
+                        return ExitCode::from(2);
+                    };
+                    template = value.clone();
+                    index += 2;
+                }
+                other => {
+                    eprintln!("ошибка: неизвестный параметр `{other}` для команды new");
+                    usage();
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        return match scaffold_project(&target, &template) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
+        };
+    }
     if command == "run" && args.len() == 2 {
         let input = match prompt_source_path() {
             Ok(path) => path,
             Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
         };
-        return match execute("run", &input, None, &[]) {
+        return match execute("run", &input, None, &[], false, false) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
+        };
+    }
+    if command == "run" && args.len() == 3 && args[2] == "--check-leaks" {
+        let input = match prompt_source_path() {
+            Ok(path) => path,
+            Err(error) => { eprintln!("ошибка: {error}"); return ExitCode::FAILURE; }
+        };
+        return match execute("run", &input, None, &[], true, false) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
         };
     }
     if args.len() < 3 { usage(); return ExitCode::from(2); }
-    let input = PathBuf::from(&args[2]);
+    let mut input: Option<PathBuf> = None;
     let mut output = None;
     let mut link_args = Vec::new();
-    let mut index = 3;
+    let mut check_leaks = false;
+    let mut android = false;
+    let mut index = 2;
     while index < args.len() {
         let option = &args[index];
         index += 1;
@@ -225,6 +611,12 @@ fn main() -> ExitCode {
                 let Some(path) = args.get(index) else { eprintln!("ошибка: после -o нужен путь"); return ExitCode::from(2); };
                 output = Some(PathBuf::from(path));
                 index += 1;
+            }
+            "--check-leaks" => {
+                check_leaks = true;
+            }
+            "--android" => {
+                android = true;
             }
             "--link-lib" => {
                 let Some(name) = args.get(index) else { eprintln!("ошибка: после --link-lib нужно имя библиотеки"); return ExitCode::from(2); };
@@ -245,14 +637,35 @@ fn main() -> ExitCode {
                 link_args.push(argument.clone());
                 index += 1;
             }
-            other => { eprintln!("ошибка: неизвестный параметр `{other}`"); usage(); return ExitCode::from(2); }
+            other if other.starts_with('-') => {
+                eprintln!("ошибка: неизвестный параметр `{other}`");
+                usage();
+                return ExitCode::from(2);
+            }
+            path if input.is_none() => {
+                input = Some(PathBuf::from(path));
+            }
+            other => {
+                eprintln!("ошибка: лишний аргумент `{other}`");
+                usage();
+                return ExitCode::from(2);
+            }
         }
     }
-    if command != "build" && !link_args.is_empty() {
-        eprintln!("ошибка: параметры --link-* поддерживаются только командой build");
+    let Some(input) = input else {
+        eprintln!("ошибка: не указан путь к файлу или каталогу проекта");
+        usage();
+        return ExitCode::from(2);
+    };
+    if command != "build" && (!link_args.is_empty() || android) {
+        eprintln!("ошибка: параметры --android и --link-* поддерживаются только командой build");
         return ExitCode::from(2);
     }
-    match execute(command, &input, output, &link_args) {
+    if command != "run" && check_leaks {
+        eprintln!("ошибка: параметр --check-leaks поддерживается только командой run (для бинарников используйте RAN_CHECK_LEAKS=1)");
+        return ExitCode::from(2);
+    }
+    match execute(command, &input, output, &link_args, check_leaks, android) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("ошибка: {error}"); ExitCode::FAILURE }
     }
@@ -383,5 +796,33 @@ fn main() { print(strlen("bad")); }"#;
     fn interpreter_runs_spawn_tasks_after_main_output() {
         let output = run_source("fn main() { spawn { print(\"worker\"); } print(\"main\"); }").unwrap();
         assert_eq!(output, "main\nworker\n");
+    }
+    #[test]
+    fn scaffolds_and_runs_all_project_templates() {
+        let base = env::temp_dir().join(format!("ran-scaffold-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        for template in ["game", "3d", "cli"] {
+            let dir = base.join(format!("demo_{template}"));
+            scaffold_project(&dir, template).unwrap();
+            assert!(dir.join("ran.toml").is_file());
+            assert!(dir.join("main.rn").is_file());
+            assert!(dir.join("README.md").is_file());
+            let source = load_project_source(&dir.join("main.rn")).unwrap();
+            let ir = compile(&source).unwrap();
+            assert!(ir.starts_with("RAN_IR_V1\n"));
+            let output = run_source_checked(&source).unwrap();
+            match template {
+                "game" => assert!(output.contains("\x1ePIXEL_RECT\t") && output.contains("\x1eBUTTON\t")),
+                "3d" => assert!(output.contains("\x1eSCENE3D\t") && output.contains("\x1eCAMERA3D\t")),
+                "cli" => assert!(output.contains("demo_cli ready\n4\n160\nhigh\n")),
+                _ => unreachable!(),
+            }
+        }
+        let non_empty_err = scaffold_project(&base.join("demo_game"), "game").unwrap_err();
+        assert!(non_empty_err.contains("не пуст"));
+        let bad_template_err = scaffold_project(&base.join("bad_tpl"), "unknown").unwrap_err();
+        assert!(bad_template_err.contains("неизвестный шаблон"));
+        let _ = fs::remove_dir_all(&base);
     }
 }
