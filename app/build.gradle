@@ -91,6 +91,7 @@ tasks.register('buildRustCompilerRuntime') {
     inputs.files(fileTree(rootProject.projectDir) {
         include 'Cargo.toml'
         include 'src/**'
+        include 'compiler/*.rn'
     })
     outputs.dir(file("$buildDir/generated/rustJniLibs"))
     doLast {
@@ -138,6 +139,12 @@ tasks.register('prepareRanProjectAssets', Sync) {
                 include '**/*.rh'
                 into 'include'
             }
+        }
+        // Preserve relative imports outside include/ and test/ for custom entry points.
+        from(customProjectDir) {
+            include '**/*.rn', '**/*.rh'
+            exclude 'include/**', 'test/**', 'assets/**', 'build/**', 'target/**', '.git/**', '.gradle/**'
+            exclude { details -> details.file == customEntryFile }
         }
         if (new File(customProjectDir, 'assets').isDirectory()) {
             from(new File(customProjectDir, 'assets')) {

@@ -3,21 +3,39 @@ use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 #[path = "lexer.rs"]
 mod lexer;
 use lexer::{lex_with_spans, Span, Token};
+#[path = "stage1_lexer.rs"]
+mod stage1_lexer;
+#[path = "stage1_parser.rs"]
+mod stage1_parser;
+use stage1_parser::{StatementForm, StatementTail};
+#[path = "stage1_declarations.rs"]
+mod stage1_declarations;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "json.rs"]
 mod json;
 #[allow(unused_imports)]
 pub use runtime::{run_source, run_source_checked, run_source_with_event};
+#[allow(unused_imports)]
+pub(crate) use runtime::run_compiled;
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty { Int, F64, Bool, Str, IntArray, Struct(usize), Enum(usize) }
 
 fn builtin_signature(name: &str) -> Option<(&'static str, Vec<Ty>, Ty)> {
-    use Ty::{Bool, F64, Int, Str};
+    use Ty::{Bool, F64, Int, IntArray, Str};
     let signature = match name {
         "read_file" => ("fs", vec![Str], Str),
+        "argument_into" => ("process", vec![Int, IntArray], Int),
+        "source_parent_length" => ("fs", vec![IntArray, Int], Int),
+        "read_project_into" => ("fs", vec![IntArray, Int, IntArray, Int, IntArray, Int], Int),
+        "read_source_into" => ("fs", vec![IntArray, Int, IntArray, Int], Int),
+        "read_bytes_into" => ("fs", vec![Str, IntArray], Int),
+        "write_bytes" => ("fs", vec![Str, IntArray, Int], Bool),
+        "unicode_class" => ("text", vec![Int], Int),
+        "text_byte_len" => ("text", vec![Str], Int),
+        "text_copy_bytes" => ("text", vec![IntArray, Int, Str], Int),
         "write_file" => ("fs", vec![Str, Str], Bool),
         "file_exists" => ("fs", vec![Str], Bool),
         "json_get_raw" | "json_get_string" => ("json", vec![Str, Str], Str),
@@ -73,16 +91,19 @@ fn bind_opcode(ty: Ty, global: bool, assign_only: bool) -> Result<&'static str, 
         (_, Ty::Struct(_)) => Err("ожидался скалярный или массивный тип".into()),
     }
 }
+fn prescan_type_name(name: &str, enum_names: &HashMap<String, usize>) -> Option<Ty> {
+    match name {
+        "i64" | "int" => Some(Ty::Int),
+        "f64" => Some(Ty::F64),
+        "bool" => Some(Ty::Bool),
+        "str" => Some(Ty::Str),
+        other => enum_names.get(other).copied().map(Ty::Enum),
+    }
+}
 fn parse_ty_tokens(tokens: &[Token], cursor: &mut usize, enum_names: &HashMap<String, usize>) -> Option<Ty> {
     if let Some(Token::Ident(name)) = tokens.get(*cursor) {
         *cursor += 1;
-        return match name.as_str() {
-            "i64" | "int" => Some(Ty::Int),
-            "f64" => Some(Ty::F64),
-            "bool" => Some(Ty::Bool),
-            "str" => Some(Ty::Str),
-            other => enum_names.get(other).copied().map(Ty::Enum),
-        };
+        return prescan_type_name(name, enum_names);
     }
     if tokens.get(*cursor) == Some(&Token::LBracket) && tokens.get(*cursor + 1) == Some(&Token::Ident("i64".into())) && tokens.get(*cursor + 2) == Some(&Token::RBracket) {
         *cursor += 3; return Some(Ty::IntArray);
@@ -120,6 +141,16 @@ enum Expr {
 }
 #[derive(Clone)]
 struct LoopContext { continue_label: usize, break_label: usize, scope_depth: usize }
+fn binary_operator(token: &Token) -> Option<(&'static str, u8)> {
+    Some(match token {
+        Token::OrOr => ("||", 1), Token::AndAnd => ("&&", 2),
+        Token::EqualEqual => ("==", 3), Token::BangEqual => ("!=", 3),
+        Token::Less => ("<", 3), Token::LessEqual => ("<=", 3),
+        Token::Greater => (">", 3), Token::GreaterEqual => (">=", 3),
+        Token::Plus => ("+", 4), Token::Minus => ("-", 4),
+        Token::Star => ("*", 5), Token::Slash => ("/", 5), _ => return None,
+    })
+}
 struct MatchCoverage {
     has_wildcard: bool,
     seen_true: bool,
@@ -128,6 +159,9 @@ struct MatchCoverage {
     seen_ints: HashSet<i64>,
     seen_strs: HashSet<String>,
 }
+const EXPRESSION_DEPTH_LIMIT: usize = 128;
+type FunctionHeader = (String, Vec<(String, Ty)>, Option<Ty>);
+
 struct Parser {
     tokens: Vec<Token>, spans: Vec<Span>, source_lines: Vec<String>, pos: usize, std_modules: HashSet<String>, loop_stack: Vec<LoopContext>,
     scope_depth: usize, vars: HashMap<String, Ty>, mutable_vars: HashSet<String>,
@@ -136,15 +170,20 @@ struct Parser {
     struct_names: HashMap<String, usize>, struct_defs: Vec<(String, Vec<(String, Ty)>)>,
     enum_names: HashMap<String, usize>, enum_defs: Vec<EnumDef>,
     defer_scopes: Vec<Vec<DeferEntry>>, defer_depth: usize, defer_loop_bases: Vec<usize>,
-    allow_struct_literal: bool,
+    allow_struct_literal: bool, ran_parser: bool,
+    layout: Option<stage1_declarations::Layout>,
     current_function: Option<String>, function_return_count: usize, temp_count: usize,
     unsafe_depth: usize, ir: String, task_count: usize, in_task: bool, saw_return: bool,
-    expression_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize,
+    expression_depth: usize, statement_depth: usize, game_count: usize, label_count: usize, pixel_rect_count: usize, box3d_count: usize,
 }
 
 impl Parser {
-    fn peek(&self) -> &Token { &self.tokens[self.pos] }
-    fn take(&mut self) -> Token { let token = self.tokens[self.pos].clone(); self.pos += 1; token }
+    fn peek(&self) -> &Token { self.tokens.get(self.pos).unwrap_or(&Token::Eof) }
+    fn take(&mut self) -> Token {
+        let token = self.peek().clone();
+        if token != Token::Eof { self.pos += 1; }
+        token
+    }
     fn eat(&mut self, expected: Token) -> bool {
         if *self.peek() == expected { self.pos += 1; true } else { false }
     }
@@ -184,15 +223,19 @@ impl Parser {
             return Ok(Ty::IntArray);
         }
         let name = self.ident(what)?;
-        match name.as_str() {
+        self.resolve_type_name(&name)
+    }
+
+    fn resolve_type_name(&self, name: &str) -> Result<Ty, String> {
+        match name {
             "i64" | "int" => Ok(Ty::Int),
             "f64" => Ok(Ty::F64),
             "bool" => Ok(Ty::Bool),
             "str" => Ok(Ty::Str),
             _ => {
-                if let Some(&id) = self.struct_names.get(&name) {
+                if let Some(&id) = self.struct_names.get(name) {
                     Ok(Ty::Struct(id))
-                } else if let Some(&id) = self.enum_names.get(&name) {
+                } else if let Some(&id) = self.enum_names.get(name) {
                     if self.enum_defs[id].variants.is_empty() {
                         return Err(format!("enum {name} должен быть объявлен до использования"));
                     }
@@ -230,10 +273,15 @@ impl Parser {
         let mut fields = Vec::new();
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if fields.len() >= 64 { return Err("struct Ran не может содержать больше 64 полей".into()); }
+            let syntax = self.layout.as_ref().and_then(|layout| layout.field_type(self.pos));
             let field = self.ident("имя поля struct")?;
             if fields.iter().any(|(existing, _)| existing == &field) { return Err(format!("поле {field} повторно объявлено в struct {name}")); }
-            self.expect(Token::Colon, ":")?;
-            let ty = self.parse_type("тип поля struct")?;
+            let ty = if let Some(syntax) = &syntax {
+                self.resolve_syntax_type(syntax)?
+            } else {
+                self.expect(Token::Colon, ":")?;
+                self.parse_type("тип поля struct")?
+            };
             fields.push((field, ty));
             if !self.eat(Token::Comma) { break; }
         }
@@ -267,15 +315,18 @@ impl Parser {
         let mut has_payload = false;
         while *self.peek() != Token::RBrace && *self.peek() != Token::Eof {
             if variants.len() >= 64 { return Err("enum Ran не может содержать больше 64 вариантов".into()); }
+            let variant_end = self.layout.as_ref().and_then(|layout| layout.variant_end(self.pos));
             let variant = self.ident("имя варианта enum")?;
             if variants.iter().any(|existing| existing.name == variant) {
                 return Err(format!("вариант {variant} повторно объявлен в enum {name}"));
             }
             let mut fields = Vec::new();
             if self.eat(Token::LParen) {
-                while *self.peek() != Token::RParen {
+                while variant_end.map_or_else(|| *self.peek() != Token::RParen, |end| self.pos < end - 1) {
                     if fields.len() >= 8 { return Err("вариант enum Ran не может содержать больше 8 полей".into()); }
-                    let ty = self.parse_type("тип поля варианта enum")?;
+                    let syntax = self.layout.as_ref().and_then(|layout| layout.payload_type(self.pos));
+                    let ty = if let Some(syntax) = &syntax { self.resolve_syntax_type(syntax)? }
+                        else { self.parse_type("тип поля варианта enum")? };
                     match ty {
                         Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
                         Ty::Enum(eid) if !self.enum_defs[eid].variants.is_empty() && !self.enum_defs[eid].has_payload => {}
@@ -530,6 +581,12 @@ impl Parser {
     }
 
     fn parse_match_pattern_list(&mut self) -> Result<Vec<MatchPattern>, String> {
+        if self.ran_parser {
+            if let Some((patterns, end)) = stage1_parser::try_patterns(self)? {
+                self.pos = end;
+                return Ok(patterns);
+            }
+        }
         let mut patterns = vec![self.parse_match_pattern()?];
         while self.eat(Token::Pipe) {
             patterns.push(self.parse_match_pattern()?);
@@ -695,10 +752,7 @@ impl Parser {
             self.mutable_vars = entry.mutable_vars.clone();
             let result = if entry.is_block {
                 self.expect(Token::LBrace, "{")
-                    .and_then(|()| {
-                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                        self.expect(Token::RBrace, "}")
-                    })
+                    .and_then(|()| self.block_body())
             } else {
                 self.statement()
             };
@@ -784,9 +838,31 @@ impl Parser {
     fn parse(mut self) -> Result<String, String> {
         self.parse_inner().map_err(|error| self.format_error(error))
     }
-    fn parse_inner(&mut self) -> Result<String, String> {
-        while matches!(self.peek(), Token::Ident(word) if word == "unsafe") {
-            self.parse_ffi_block()?;
+    fn predeclare(&mut self) {
+        if let Some(layout) = &self.layout {
+            for &position in &layout.enums {
+                let Token::Ident(name) = &self.tokens[position] else { unreachable!("validated enum name") };
+                if !self.enum_names.contains_key(name) {
+                    self.enum_names.insert(name.clone(), self.enum_defs.len());
+                    self.enum_defs.push(EnumDef { name: name.clone(), variants: Vec::new(), has_payload: false });
+                }
+            }
+            for (&start, header) in &layout.headers {
+                let Token::Ident(name) = &self.tokens[start + 1] else { unreachable!("validated function name") };
+                if name == "main" { continue; }
+                let params: Option<Vec<_>> = header.params.iter().map(|param| {
+                    let Token::Ident(name) = &self.tokens[param.name] else { return None; };
+                    let ty = self.prescan_type(&param.ty)?;
+                    Some((name.clone(), ty))
+                }).collect();
+                if let Some(params) = params {
+                    let result = header.result.as_ref().and_then(|ty| self.prescan_type(ty));
+                    self.function_names.insert(name.clone());
+                    self.function_params.insert(name.clone(), params);
+                    self.function_returns.insert(name.clone(), result);
+                }
+            }
+            return;
         }
         let mut scan = self.pos;
         let mut brace_depth = 0usize;
@@ -847,6 +923,173 @@ impl Parser {
                 index = cursor;
             } else { index += 1; }
         }
+    }
+
+    fn prescan_type(&self, syntax: &stage1_declarations::TypeSyntax) -> Option<Ty> {
+        match &self.tokens[syntax.start] {
+            Token::LBracket => Some(Ty::IntArray),
+            Token::Ident(name) => prescan_type_name(name, &self.enum_names),
+            _ => None,
+        }
+    }
+
+    fn resolve_syntax_type(&mut self, syntax: &stage1_declarations::TypeSyntax) -> Result<Ty, String> {
+        self.pos = syntax.end;
+        match &self.tokens[syntax.start] {
+            Token::LBracket => Ok(Ty::IntArray),
+            Token::Ident(name) => self.resolve_type_name(name),
+            _ => unreachable!("validated type syntax"),
+        }
+    }
+
+    fn check_parameter(&self, params: &[(String, Ty)], param: &str, ty: Ty) -> Result<(), String> {
+        match ty {
+            Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
+            Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
+            Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя передавать параметром функции", self.enum_defs[eid].name)),
+            Ty::Struct(_) => return Err("неподдерживаемый тип параметра struct".into()),
+        }
+        if params.iter().any(|(existing, _)| existing == param) { return Err(format!("параметр {param} объявлен повторно")); }
+        Ok(())
+    }
+
+    fn check_return_type(&self, ty: Ty) -> Result<(), String> {
+        match ty {
+            Ty::Int | Ty::F64 | Ty::Bool | Ty::Str => {}
+            Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
+            Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя возвращать из функции", self.enum_defs[eid].name)),
+            _ => return Err("функции пока возвращают только i64, f64, bool, str или простой enum".into()),
+        }
+        Ok(())
+    }
+
+    fn function_header(&mut self) -> Result<FunctionHeader, String> {
+        if let Some(header) = self.layout.as_ref().and_then(|layout| layout.headers.get(&self.pos)).cloned() {
+            self.pos += 1;
+            let name = self.ident("имя функции")?;
+            let mut params = Vec::new();
+            for syntax in &header.params {
+                self.pos = syntax.name;
+                if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
+                let param = self.ident("имя параметра")?;
+                let ty = self.resolve_syntax_type(&syntax.ty)?;
+                self.check_parameter(&params, &param, ty)?;
+                params.push((param, ty));
+            }
+            let result = if let Some(syntax) = &header.result {
+                let ty = self.resolve_syntax_type(syntax)?;
+                self.check_return_type(ty)?;
+                Some(ty)
+            } else { None };
+            self.pos = header.body;
+            return Ok((name, params, result));
+        }
+        if self.ident("объявление fn")? != "fn" { return Err("на верхнем уровне ожидается fn, let, struct или enum".into()); }
+        let name = self.ident("имя функции")?;
+        self.expect(Token::LParen, "(")?;
+        let mut params: Vec<(String, Ty)> = Vec::new();
+        while *self.peek() != Token::RParen {
+            if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
+            let param = self.ident("имя параметра")?;
+            self.expect(Token::Colon, ":")?;
+            let ty = self.parse_type("тип параметра i64, f64, bool, str, [i64] или enum")?;
+            self.check_parameter(&params, &param, ty)?;
+            params.push((param, ty));
+            if !self.eat(Token::Comma) { break; }
+        }
+        self.expect(Token::RParen, ")")?;
+        let return_type = if self.eat(Token::Minus) {
+            self.expect(Token::Greater, ">")?;
+            let ty = self.parse_type("тип возврата функции")?;
+            self.check_return_type(ty)?;
+            Some(ty)
+        } else { None };
+        Ok((name, params, return_type))
+    }
+
+    // Called immediately after the opening brace. In stage 1, Ran owns the
+    // block boundary; statement lowering and scope handling remain shared.
+    fn block_body(&mut self) -> Result<(), String> {
+        let end = self.layout.as_ref().and_then(|layout| layout.block_end(self.pos - 1));
+        if let Some(end) = end {
+            while self.pos < end { self.statement()?; }
+            if self.pos != end { return Err("инструкция вышла за границу блока".into()); }
+        } else {
+            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
+        }
+        self.expect(Token::RBrace, "}")
+    }
+
+    fn binding_prefix(&mut self, what: &str) -> Result<(String, bool), String> {
+        if let Some(name) = self.layout.as_ref().and_then(|layout| layout.binding_name(self.pos - 1)) {
+            let mutable = name != self.pos;
+            self.pos = name;
+            return Ok((self.ident(what)?, mutable));
+        }
+        let mutable = matches!(self.peek(), Token::Ident(name) if name == "mut");
+        if mutable { self.take(); }
+        Ok((self.ident(what)?, mutable))
+    }
+
+    fn experimental_tail(&self, form: StatementForm) -> Result<Option<StatementTail>, String> {
+        if self.ran_parser { stage1_parser::try_statement(self, form) } else { Ok(None) }
+    }
+
+    fn read_binding(&mut self, global: bool) -> Result<(String, bool, Expr), String> {
+        let what = if global { "имя глобальной переменной" } else { "имя переменной" };
+        let parsed = self.experimental_tail(StatementForm::Binding)?;
+        let (name, mutable) = if let Some((name, mutable)) = parsed.as_ref().and_then(|tail| tail.binding) {
+            self.pos = name;
+            (self.ident(what)?, mutable)
+        } else {
+            self.binding_prefix(what)?
+        };
+        if self.vars.contains_key(&name) {
+            return Err(if global { format!("глобальная переменная {name} объявлена повторно") }
+                else { format!("переменная {name} уже объявлена") });
+        }
+        let expr = if let Some(tail) = parsed {
+            self.pos = tail.end;
+            tail.value.expect("binding record has an expression")
+        } else {
+            self.expect(Token::Equal, "=")?;
+            let expr = self.expr(0)?;
+            self.expect(Token::Semicolon, ";")?;
+            expr
+        };
+        Ok((name, mutable, expr))
+    }
+
+    fn read_statement_expr(&mut self, form: StatementForm) -> Result<Expr, String> {
+        if let Some(tail) = self.experimental_tail(form)? {
+            self.pos = tail.end;
+            return Ok(tail.value.expect("statement record has an expression"));
+        }
+        let parenthesized = matches!(form, StatementForm::Condition | StatementForm::DelimitedCall);
+        if parenthesized { self.expect(Token::LParen, "(")?; }
+        if form == StatementForm::Assignment { self.expect(Token::Equal, "=")?; }
+        let value = self.expr(0)?;
+        if parenthesized { self.expect(Token::RParen, ")")?; }
+        if form != StatementForm::Condition { self.expect(Token::Semicolon, ";")?; }
+        Ok(value)
+    }
+
+    fn read_return_value(&mut self) -> Result<Option<Expr>, String> {
+        if let Some(tail) = self.experimental_tail(StatementForm::Return)? {
+            self.pos = tail.end;
+            return Ok(tail.value);
+        }
+        if self.eat(Token::Semicolon) { return Ok(None); }
+        let value = self.expr(0)?;
+        self.expect(Token::Semicolon, ";")?;
+        Ok(Some(value))
+    }
+
+    fn parse_inner(&mut self) -> Result<String, String> {
+        while matches!(self.peek(), Token::Ident(word) if word == "unsafe") {
+            self.parse_ffi_block()?;
+        }
+        self.predeclare();
         let mut saw_main = false;
         while *self.peek() != Token::Eof {
             if matches!(self.peek(), Token::Ident(word) if word == "unsafe")
@@ -864,13 +1107,7 @@ impl Parser {
             }
             if matches!(self.peek(), Token::Ident(word) if word == "let") {
                 self.take();
-                let is_mutable = matches!(self.peek(), Token::Ident(word) if word == "mut");
-                if is_mutable { self.take(); }
-                let name = self.ident("имя глобальной переменной")?;
-                if self.vars.contains_key(&name) { return Err(format!("глобальная переменная {name} объявлена повторно")); }
-                self.expect(Token::Equal, "=")?;
-                let expr = self.expr(0)?;
-                self.expect(Token::Semicolon, ";")?;
+                let (name, is_mutable, expr) = self.read_binding(true)?;
                 let ty = self.ty(&expr)?;
                 match ty {
                     Ty::Struct(id) => self.bind_struct_value(&name, is_mutable, id, &expr, true, false, 0)?,
@@ -885,37 +1122,7 @@ impl Parser {
                 }
                 continue;
             }
-            if self.ident("объявление fn")? != "fn" { return Err("на верхнем уровне ожидается fn, let, struct или enum".into()); }
-            let name = self.ident("имя функции")?;
-            self.expect(Token::LParen, "(")?;
-            let mut params: Vec<(String, Ty)> = Vec::new();
-            while *self.peek() != Token::RParen {
-                if params.len() >= 64 { return Err("функция Ran не может иметь больше 64 параметров".into()); }
-                let param = self.ident("имя параметра")?;
-                self.expect(Token::Colon, ":")?;
-                let ty = self.parse_type("тип параметра i64, f64, bool, str, [i64] или enum")?;
-                match ty {
-                    Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::IntArray => {}
-                    Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
-                    Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя передавать параметром функции", self.enum_defs[eid].name)),
-                    Ty::Struct(_) => return Err("неподдерживаемый тип параметра struct".into()),
-                }
-                if params.iter().any(|(existing, _)| existing == &param) { return Err(format!("параметр {param} объявлен повторно")); }
-                params.push((param, ty));
-                if !self.eat(Token::Comma) { break; }
-            }
-            self.expect(Token::RParen, ")")?;
-            let return_type = if self.eat(Token::Minus) {
-                self.expect(Token::Greater, ">")?;
-                let ty = self.parse_type("тип возврата функции")?;
-                match ty {
-                    Ty::Int | Ty::F64 | Ty::Bool | Ty::Str => {}
-                    Ty::Enum(eid) if !self.enum_defs[eid].has_payload => {}
-                    Ty::Enum(eid) => return Err(format!("enum {} с полями пока нельзя возвращать из функции", self.enum_defs[eid].name)),
-                    _ => return Err("функции пока возвращают только i64, f64, bool, str или простой enum".into()),
-                }
-                Some(ty)
-            } else { None };
+            let (name, params, return_type) = self.function_header()?;
             if name == "main" && return_type.is_some() { return Err("fn main пока не может возвращать значение".into()); }
             self.expect(Token::LBrace, "{")?;
             if name == "main" {
@@ -946,8 +1153,7 @@ impl Parser {
                 self.vars.insert(param.clone(), *ty);
                 if *ty == Ty::IntArray { self.mutable_vars.insert(param.clone()); }
             }
-            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-            self.expect(Token::RBrace, "}")?;
+            self.block_body()?;
             let root_defers = self.defer_scopes.pop().unwrap_or_default();
             if name == "main" {
                 if !root_defers.is_empty() { self.emit_defers(&root_defers)?; }
@@ -968,7 +1174,48 @@ impl Parser {
         if self.task_count > 0 && self.saw_return { return Err("return вместе со spawn пока не поддерживается".into()); }
         Ok(self.ir.clone())
     }
+    fn read_call_args(&mut self) -> Result<Vec<Expr>, String> {
+        if self.ran_parser {
+            if let Some((args, end)) = stage1_parser::try_call(self)? {
+                self.pos = end;
+                return Ok(args);
+            }
+        }
+        self.expect(Token::LParen, "(")?;
+        let mut args = Vec::new();
+        if *self.peek() != Token::RParen {
+            loop {
+                args.push(self.expr(0)?);
+                if !self.eat(Token::Comma) { break; }
+            }
+        }
+        self.expect(Token::RParen, ")")?;
+        self.expect(Token::Semicolon, ";")?;
+        Ok(args)
+    }
+
+    fn read_for_expr(&mut self, syntax: Option<(&stage1_parser::ForHeader, &stage1_parser::ForExpression)>) -> Result<Expr, String> {
+        if let Some((header, expr)) = syntax {
+            if let Some((value, end)) = header.decode(self, expr)? {
+                self.pos = end;
+                return Ok(value);
+            }
+        }
+        self.expr(0)
+    }
+
     fn statement(&mut self) -> Result<(), String> {
+        const MAX_STATEMENT_DEPTH: usize = 128;
+        if self.statement_depth >= MAX_STATEMENT_DEPTH {
+            return Err(format!("вложенность инструкций превышает {MAX_STATEMENT_DEPTH} уровней"));
+        }
+        self.statement_depth += 1;
+        let result = self.statement_inner();
+        self.statement_depth -= 1;
+        result
+    }
+
+    fn statement_inner(&mut self) -> Result<(), String> {
         if self.eat(Token::LBrace) {
             if self.in_task { return Err("вложенный блок внутри spawn пока не поддерживается".into()); }
             self.ir.push_str("SCOPE_BEGIN\n");
@@ -976,8 +1223,7 @@ impl Parser {
             self.defer_scopes.push(Vec::new());
             let outer_vars = self.vars.clone();
             let outer_mutable = self.mutable_vars.clone();
-            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-            self.expect(Token::RBrace, "}")?;
+            self.block_body()?;
             let defers = self.defer_scopes.pop().unwrap_or_default();
             if !defers.is_empty() { self.emit_defers(&defers)?; }
             self.scope_depth -= 1;
@@ -990,16 +1236,7 @@ impl Parser {
         match keyword.as_str() {
             _ if self.function_names.contains(&keyword) => {
                 if self.in_task { return Err("вызов функций из spawn пока не поддерживается".into()); }
-                self.expect(Token::LParen, "(")?;
-                let mut args = Vec::new();
-                if *self.peek() != Token::RParen {
-                    loop {
-                        args.push(self.expr(0)?);
-                        if !self.eat(Token::Comma) { break; }
-                    }
-                }
-                self.expect(Token::RParen, ")")?;
-                self.expect(Token::Semicolon, ";")?;
+                let args = self.read_call_args()?;
                 let params = self.function_params.get(&keyword).cloned().unwrap_or_default();
                 if args.len() != params.len() { return Err(format!("{keyword} ожидает {} аргументов, получено {}", params.len(), args.len())); }
                 for (argument, (param, expected)) in args.iter().zip(&params) {
@@ -1205,10 +1442,7 @@ impl Parser {
                 self.defer_loop_bases.push(self.loop_stack.len());
                 let validation = if is_block {
                     self.expect(Token::LBrace, "{")
-                        .and_then(|()| {
-                            while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                            self.expect(Token::RBrace, "}")
-                        })
+                        .and_then(|()| self.block_body())
                 } else {
                     self.statement()
                 };
@@ -1285,8 +1519,7 @@ impl Parser {
                         }
                     }
                     if self.eat(Token::LBrace) {
-                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                        self.expect(Token::RBrace, "}")?;
+                        self.block_body()?;
                     } else {
                         self.statement()?;
                     }
@@ -1304,9 +1537,7 @@ impl Parser {
                 self.ir.push_str(&format!("LABEL\tL{end_label}\n"));
             }
             "if" => {
-                self.expect(Token::LParen, "(")?;
-                let condition = self.expr(0)?;
-                self.expect(Token::RParen, ")")?;
+                let condition = self.read_statement_expr(StatementForm::Condition)?;
                 if self.ty(&condition)? != Ty::Bool { return Err("условие if должно иметь тип bool".into()); }
                 let otherwise = self.label_count;
                 let end = otherwise + 1;
@@ -1318,8 +1549,7 @@ impl Parser {
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
-                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                self.expect(Token::RBrace, "}")?;
+                self.block_body()?;
                 let if_defers = self.defer_scopes.pop().unwrap_or_default();
                 if !if_defers.is_empty() { self.emit_defers(&if_defers)?; }
                 self.scope_depth -= 1;
@@ -1335,8 +1565,7 @@ impl Parser {
                         self.statement()?;
                     } else {
                         self.expect(Token::LBrace, "{")?;
-                        while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                        self.expect(Token::RBrace, "}")?;
+                        self.block_body()?;
                     }
                     let else_defers = self.defer_scopes.pop().unwrap_or_default();
                     if !else_defers.is_empty() { self.emit_defers(&else_defers)?; }
@@ -1367,26 +1596,31 @@ impl Parser {
             }
             "for" => {
                 if self.in_task { return Err("for внутри spawn пока не поддерживается".into()); }
-                self.expect(Token::LParen, "(")?;
-                if self.ident("let в инициализаторе for")? != "let" { return Err("инициализатор for должен иметь вид let mut i = 0".into()); }
-                if self.ident("mut")? != "mut" { return Err("переменная-счётчик for должна быть mut".into()); }
+                let header = if self.ran_parser { stage1_parser::try_for_header(self)? } else { None };
+                if let Some(header) = &header {
+                    self.pos = header.initial.start - 2; // counter name, then '='
+                } else {
+                    self.expect(Token::LParen, "(")?;
+                    if self.ident("let в инициализаторе for")? != "let" { return Err("инициализатор for должен иметь вид let mut i = 0".into()); }
+                    if self.ident("mut")? != "mut" { return Err("переменная-счётчик for должна быть mut".into()); }
+                }
                 let name = self.ident("переменная-счётчик for")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
                 if self.vars.contains_key(&name) { return Err(format!("переменная {name} уже объявлена в этой области")); }
                 self.expect(Token::Equal, "=")?;
-                let initial = self.expr(0)?;
+                let initial = self.read_for_expr(header.as_ref().map(|h| (h, &h.initial)))?;
                 if self.ty(&initial)? != Ty::Int { return Err("инициализатор for должен иметь тип i64".into()); }
                 self.expect(Token::Semicolon, ";")?;
                 self.vars.insert(name.clone(), Ty::Int);
                 self.mutable_vars.insert(name.clone());
-                let condition = self.expr(0)?;
+                let condition = self.read_for_expr(header.as_ref().map(|h| (h, &h.condition)))?;
                 if self.ty(&condition)? != Ty::Bool { return Err("условие for должно иметь тип bool".into()); }
                 self.expect(Token::Semicolon, ";")?;
                 let update_name = self.ident("переменная в обновлении for")?;
                 if update_name != name { return Err("в обновлении for можно изменять только переменную-счётчик".into()); }
                 self.expect(Token::Equal, "=")?;
-                let update = self.expr(0)?;
+                let update = self.read_for_expr(header.as_ref().map(|h| (h, &h.update)))?;
                 if self.ty(&update)? != Ty::Int { return Err("обновление счётчика for должно иметь тип i64".into()); }
                 self.expect(Token::RParen, ")")?;
                 let start = self.label_count;
@@ -1407,8 +1641,7 @@ impl Parser {
                 self.expect(Token::LBrace, "{")?;
                 let loop_vars = self.vars.clone();
                 let loop_mutable_vars = self.mutable_vars.clone();
-                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                self.expect(Token::RBrace, "}")?;
+                self.block_body()?;
                 self.loop_stack.pop();
                 let body_defers = self.defer_scopes.pop().unwrap_or_default();
                 if !body_defers.is_empty() { self.emit_defers(&body_defers)?; }
@@ -1425,9 +1658,7 @@ impl Parser {
             }
             "while" => {
                 if self.in_task { return Err("while внутри spawn пока не поддерживается".into()); }
-                self.expect(Token::LParen, "(")?;
-                let condition = self.expr(0)?;
-                self.expect(Token::RParen, ")")?;
+                let condition = self.read_statement_expr(StatementForm::Condition)?;
                 if self.ty(&condition)? != Ty::Bool { return Err("условие while должно иметь тип bool (например, i < 10)".into()); }
                 let start = self.label_count;
                 let end = start + 1;
@@ -1442,8 +1673,7 @@ impl Parser {
                 self.expect(Token::LBrace, "{")?;
                 let outer_vars = self.vars.clone();
                 let outer_mutable_vars = self.mutable_vars.clone();
-                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                self.expect(Token::RBrace, "}")?;
+                self.block_body()?;
                 self.loop_stack.pop();
                 let body_defers = self.defer_scopes.pop().unwrap_or_default();
                 if !body_defers.is_empty() { self.emit_defers(&body_defers)?; }
@@ -1461,20 +1691,13 @@ impl Parser {
                 self.ir.push_str(&format!("TASK_BEGIN\t{id}\n"));
                 self.expect(Token::LBrace, "{")?;
                 self.in_task = true;
-                while *self.peek() != Token::RBrace && *self.peek() != Token::Eof { self.statement()?; }
-                self.expect(Token::RBrace, "}")?;
+                self.block_body()?;
                 self.in_task = false;
                 self.ir.push_str(&format!("TASK_END\t{id}\n"));
             }
             "let" => {
                 if self.in_task { return Err("в spawn-блоке пока разрешены только print-выражения без захвата переменных".into()); }
-                let is_mutable = matches!(self.peek(), Token::Ident(name) if name == "mut");
-                if is_mutable { self.take(); }
-                let name = self.ident("имя переменной")?;
-                if self.vars.contains_key(&name) { return Err(format!("переменная {name} уже объявлена")); }
-                self.expect(Token::Equal, "=")?;
-                let expr = self.expr(0)?;
-                self.expect(Token::Semicolon, ";")?;
+                let (name, is_mutable, expr) = self.read_binding(false)?;
                 let ty = self.ty(&expr)?;
                 match ty {
                     Ty::Struct(id) => self.bind_struct_value(&name, is_mutable, id, &expr, false, false, 0)?,
@@ -1489,10 +1712,7 @@ impl Parser {
                 }
             }
             "print" => {
-                self.expect(Token::LParen, "(")?;
-                let expr = self.expr(0)?;
-                self.expect(Token::RParen, ")")?;
-                self.expect(Token::Semicolon, ";")?;
+                let expr = self.read_statement_expr(StatementForm::DelimitedCall)?;
                 if self.in_task && contains_variable(&expr) {
                     return Err("spawn-блоки пока не захватывают переменные из внешнего кода".into());
                 }
@@ -1502,10 +1722,7 @@ impl Parser {
             }
             "free" => {
                 if self.in_task { return Err("free нельзя вызывать внутри spawn".into()); }
-                self.expect(Token::LParen, "(")?;
-                let value = self.expr(0)?;
-                self.expect(Token::RParen, ")")?;
-                self.expect(Token::Semicolon, ";")?;
+                let value = self.read_statement_expr(StatementForm::DelimitedCall)?;
                 if self.ty(&value)? != Ty::IntArray { return Err("free ожидает массив, созданный через alloc_array".into()); }
                 let encoded = self.lower_expr(&value)?;
                 self.ir.push_str(&format!("FREE_ARRAY\t{encoded}\n"));
@@ -1515,14 +1732,10 @@ impl Parser {
                 if self.in_task { return Err("return внутри spawn-блока пока не поддерживается".into()); }
                 self.saw_return = true;
                 let expected = self.current_function.as_ref().and_then(|name| self.function_returns.get(name)).copied().flatten();
-                if self.eat(Token::Semicolon) {
-                    if expected.is_some() { return Err("функция с типом возврата должна использовать return value;".into()); }
-                    if self.has_active_defers() { self.emit_all_function_defers()?; }
-                    self.ir.push_str("RETURN\n");
-                } else {
-                    if self.current_function.is_none() || expected.is_none() { return Err("return со значением допустим только в функции с -> type".into()); }
-                    let value = self.expr(0)?;
-                    self.expect(Token::Semicolon, ";")?;
+                if *self.peek() != Token::Semicolon && (self.current_function.is_none() || expected.is_none()) {
+                    return Err("return со значением допустим только в функции с -> type".into());
+                }
+                if let Some(value) = self.read_return_value()? {
                     let actual = self.ty(&value)?;
                     if Some(actual) != expected { return Err(format!("return функции ожидает {}, получен {:?}", encode_ty(expected.unwrap()), actual)); }
                     let encoded = self.lower_expr(&value)?;
@@ -1538,6 +1751,10 @@ impl Parser {
                         self.ir.push_str(&format!("{opcode}\t{encoded}\n"));
                     }
                     self.function_return_count += 1;
+                } else {
+                    if expected.is_some() { return Err("функция с типом возврата должна использовать return value;".into()); }
+                    if self.has_active_defers() { self.emit_all_function_defers()?; }
+                    self.ir.push_str("RETURN\n");
                 }
             }
             _ if self.vars.contains_key(&keyword) => {
@@ -1555,18 +1772,14 @@ impl Parser {
                         let index = self.expr(0)?;
                         self.expect(Token::RBracket, "]")?;
                         if self.ty(&index)? != Ty::Int { return Err("индекс массива должен быть целым числом".into()); }
-                        self.expect(Token::Equal, "=")?;
-                        let value = self.expr(0)?;
-                        self.expect(Token::Semicolon, ";")?;
+                        let value = self.read_statement_expr(StatementForm::Assignment)?;
                         if self.ty(&value)? != Ty::Int { return Err("массивы Ran содержат только целые числа".into()); }
                         let index_ir = self.lower_expr(&index)?;
                         let value_ir = self.lower_expr(&value)?;
                         self.ir.push_str(&format!("ARRAY_SET\t{flat_name}\t{index_ir}\t{value_ir}\n"));
                         return Ok(());
                     }
-                    self.expect(Token::Equal, "=")?;
-                    let value = self.expr(0)?;
-                    self.expect(Token::Semicolon, ";")?;
+                    let value = self.read_statement_expr(StatementForm::Assignment)?;
                     if self.ty(&value)? != field_ty { return Err(format!("поле {keyword}.{} получает значение неверного типа", path.join("."))); }
                     match field_ty {
                         Ty::Struct(sid) => self.bind_struct_value(&flat_name, true, sid, &value, false, true, 0)?,
@@ -1584,18 +1797,14 @@ impl Parser {
                     let index = self.expr(0)?;
                     self.expect(Token::RBracket, "]")?;
                     if self.ty(&index)? != Ty::Int { return Err("индекс массива должен быть целым числом".into()); }
-                    self.expect(Token::Equal, "=")?;
-                    let value = self.expr(0)?;
-                    self.expect(Token::Semicolon, ";")?;
+                    let value = self.read_statement_expr(StatementForm::Assignment)?;
                     if self.ty(&value)? != Ty::Int { return Err("массивы Ran содержат только целые числа".into()); }
                     let index_ir = self.lower_expr(&index)?;
                     let value_ir = self.lower_expr(&value)?;
                     self.ir.push_str(&format!("ARRAY_SET\t{keyword}\t{index_ir}\t{value_ir}\n"));
                     return Ok(());
                 }
-                self.expect(Token::Equal, "=")?;
-                let expr = self.expr(0)?;
-                self.expect(Token::Semicolon, ";")?;
+                let expr = self.read_statement_expr(StatementForm::Assignment)?;
                 let actual = self.ty(&expr)?;
                 let expected = self.vars[&keyword];
                 if actual != expected { return Err(format!("нельзя присвоить {actual:?} переменной {keyword} типа {expected:?}")); }
@@ -1614,11 +1823,20 @@ impl Parser {
         Ok(())
     }
     fn expr(&mut self, min_prec: u8) -> Result<Expr, String> {
-        if self.expression_depth >= 128 { return Err("вложенность выражений превышает 128 уровней".into()); }
+        if self.expression_depth >= EXPRESSION_DEPTH_LIMIT { return Err("вложенность выражений превышает 128 уровней".into()); }
         self.expression_depth += 1;
-        let result = self.expr_inner(min_prec);
+        let result = self.expr_with_frontend(min_prec);
         self.expression_depth -= 1;
         result
+    }
+    fn expr_with_frontend(&mut self, min_prec: u8) -> Result<Expr, String> {
+        if self.ran_parser && min_prec == 0 {
+            if let Some((expr, end)) = stage1_parser::try_expression(self)? {
+                self.pos = end;
+                return Ok(expr);
+            }
+        }
+        self.expr_inner(min_prec)
     }
     fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut left = match self.take() {
@@ -1703,36 +1921,7 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen, ")")?;
-                    if name == "alloc_array" {
-                        if args.len() != 1 || self.ty(&args[0])? != Ty::Int { return Err("alloc_array ожидает одну длину типа i64".into()); }
-                        Expr::AllocArray(Box::new(args.remove(0)))
-                    } else if name == "array_len" {
-                        if args.len() != 1 || self.ty(&args[0])? != Ty::IntArray { return Err("array_len ожидает один массив [i64]".into()); }
-                        Expr::ArrayLength(Box::new(args.remove(0)))
-                    } else if name == "joystick_x" || name == "joystick_y" || name == "joystick_active" {
-                        if self.in_task { return Err(format!("{name} нельзя вызывать внутри spawn")); }
-                        if args.len() != 1 { return Err(format!("{name} ожидает один строковый purpose/id")); }
-                        let id = match args.pop().unwrap() { Expr::Str(value) => value, _ => return Err(format!("аргумент {name} должен быть строковым purpose/id")) };
-                        if id.is_empty() || id.len() > 64 { return Err(format!("purpose/id {name} должен содержать 1–64 байта")); }
-                        match name.as_str() {
-                            "joystick_x" => Expr::JoystickX(id),
-                            "joystick_y" => Expr::JoystickY(id),
-                            _ => Expr::JoystickActive(id),
-                        }
-                    } else if name == "tick" {
-                        if self.in_task { return Err("tick нельзя вызывать внутри spawn".into()); }
-                        if !args.is_empty() { return Err("tick не принимает аргументы".into()); }
-                        Expr::Button("__ran_tick".into(), String::new())
-                    } else if name == "button" {
-                        if self.in_task { return Err("button нельзя вызывать внутри spawn".into()); }
-                        if args.len() != 2 { return Err("button ожидает два строковых аргумента: id и подпись".into()); }
-                        let mut args = args.into_iter();
-                        let id = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("первый аргумент button должен быть строковым id".into()) };
-                        let label = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("второй аргумент button должен быть строкой".into()) };
-                        if id.is_empty() || id.len() > 128 || label.is_empty() || label.len() > 512 { return Err("id button: 1–128 байт, подпись: 1–512 байт".into()); }
-                        if id.starts_with("__ran_") { return Err("префикс id __ran_ зарезервирован host-приложением".into()); }
-                        Expr::Button(id, label)
-                    } else { Expr::Call(name, args) }
+                    self.finish_call(name, args)?
                 } else if self.eat(Token::LBracket) {
                     let index = self.expr(0)?;
                     self.expect(Token::RBracket, "]")?;
@@ -1771,20 +1960,46 @@ impl Parser {
             token => return Err(format!("ожидалось выражение, получено {token:?}")),
         };
         loop {
-            let (op, precedence) = match self.peek() {
-                Token::OrOr => ("||", 1), Token::AndAnd => ("&&", 2),
-                Token::EqualEqual => ("==", 3), Token::BangEqual => ("!=", 3),
-                Token::Less => ("<", 3), Token::LessEqual => ("<=", 3),
-                Token::Greater => (">", 3), Token::GreaterEqual => (">=", 3),
-                Token::Plus => ("+", 4), Token::Minus => ("-", 4),
-                Token::Star => ("*", 5), Token::Slash => ("/", 5), _ => break,
-            };
+            let Some((op, precedence)) = binary_operator(self.peek()) else { break; };
             if precedence < min_prec { break; }
             self.take();
             let right = self.expr(precedence + 1)?;
             left = Expr::Binary(Box::new(left), op.to_owned(), Box::new(right));
         }
         Ok(left)
+    }
+    fn finish_call(&self, name: String, mut args: Vec<Expr>) -> Result<Expr, String> {
+        let expr = if name == "alloc_array" {
+            if args.len() != 1 || self.ty(&args[0])? != Ty::Int { return Err("alloc_array ожидает одну длину типа i64".into()); }
+            Expr::AllocArray(Box::new(args.remove(0)))
+        } else if name == "array_len" {
+            if args.len() != 1 || self.ty(&args[0])? != Ty::IntArray { return Err("array_len ожидает один массив [i64]".into()); }
+            Expr::ArrayLength(Box::new(args.remove(0)))
+        } else if name == "joystick_x" || name == "joystick_y" || name == "joystick_active" {
+            if self.in_task { return Err(format!("{name} нельзя вызывать внутри spawn")); }
+            if args.len() != 1 { return Err(format!("{name} ожидает один строковый purpose/id")); }
+            let id = match args.pop().unwrap() { Expr::Str(value) => value, _ => return Err(format!("аргумент {name} должен быть строковым purpose/id")) };
+            if id.is_empty() || id.len() > 64 { return Err(format!("purpose/id {name} должен содержать 1–64 байта")); }
+            match name.as_str() {
+                "joystick_x" => Expr::JoystickX(id),
+                "joystick_y" => Expr::JoystickY(id),
+                _ => Expr::JoystickActive(id),
+            }
+        } else if name == "tick" {
+            if self.in_task { return Err("tick нельзя вызывать внутри spawn".into()); }
+            if !args.is_empty() { return Err("tick не принимает аргументы".into()); }
+            Expr::Button("__ran_tick".into(), String::new())
+        } else if name == "button" {
+            if self.in_task { return Err("button нельзя вызывать внутри spawn".into()); }
+            if args.len() != 2 { return Err("button ожидает два строковых аргумента: id и подпись".into()); }
+            let mut args = args.into_iter();
+            let id = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("первый аргумент button должен быть строковым id".into()) };
+            let label = match args.next().unwrap() { Expr::Str(value) => value, _ => return Err("второй аргумент button должен быть строкой".into()) };
+            if id.is_empty() || id.len() > 128 || label.is_empty() || label.len() > 512 { return Err("id button: 1–128 байт, подпись: 1–512 байт".into()); }
+            if id.starts_with("__ran_") { return Err("префикс id __ran_ зарезервирован host-приложением".into()); }
+            Expr::Button(id, label)
+        } else { Expr::Call(name, args) };
+        Ok(expr)
     }
     fn ty(&self, expr: &Expr) -> Result<Ty, String> {
         self.ty_in(expr, None)
@@ -2138,7 +2353,38 @@ fn hex(bytes: &[u8]) -> String {
     for &byte in bytes { result.push(DIGITS[(byte >> 4) as usize] as char); result.push(DIGITS[(byte & 15) as usize] as char); }
     result
 }
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Frontend {
+    #[default]
+    Rust,
+    #[allow(dead_code)] // Selected by the CLI; the embedding API keeps the bootstrap lexer.
+    RanLexer,
+    #[allow(dead_code)] // Selected by the CLI.
+    RanParser,
+}
+
 pub(crate) fn compile(src: &str) -> Result<String, String> {
+    compile_with_frontend(src, Frontend::Rust)
+}
+
+pub(crate) fn compile_with_frontend(src: &str, frontend: Frontend) -> Result<String, String> {
+    // MinGW executables and some Windows embedding hosts have a small main
+    // stack. Give the recursive parser room to reach its explicit limits
+    // rather than aborting the process before it can report a source error.
+    #[cfg(windows)]
+    {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new().name("ran-frontend".into()).stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, || compile_inner(src, frontend))
+                .map_err(|error| format!("не удалось запустить фронтенд Ran: {error}"))?
+                .join().map_err(|_| "внутренняя ошибка фронтенда Ran".to_owned())?
+        })
+    }
+    #[cfg(not(windows))]
+    compile_inner(src, frontend)
+}
+
+fn compile_inner(src: &str, frontend: Frontend) -> Result<String, String> {
     if src.len() > 16 * 1024 * 1024 { return Err("исходный файл превышает ограничение 16 МиБ".into()); }
     let mut standard_modules = HashSet::new();
     let mut source = String::with_capacity(src.len());
@@ -2146,7 +2392,7 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
     for (idx, line) in src.lines().enumerate() {
         let line_no = idx + 1;
         match parse_import_line(line).map_err(|err| format!("строка {line_no}, столбец 1: {err}"))? {
-            Some(module @ ("fs" | "json" | "math" | "time")) => {
+            Some(module @ ("fs" | "json" | "math" | "time" | "text" | "process")) => {
                 standard_modules.insert(module.to_owned());
                 source.push('\n');
             }
@@ -2154,7 +2400,12 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
             None => { source.push_str(line); source.push('\n'); }
         }
     }
-    let (tokens, spans) = lex_with_spans(&source)?;
+    let (tokens, spans) = match frontend {
+        Frontend::Rust => lex_with_spans(&source),
+        Frontend::RanLexer | Frontend::RanParser => stage1_lexer::lex_with_spans(&source),
+    }?;
+    let ran_parser = matches!(frontend, Frontend::RanParser);
+    let layout = if ran_parser { stage1_declarations::parse(&tokens)? } else { None };
     Parser {
         tokens, spans, source_lines, pos: 0, std_modules: standard_modules, loop_stack: Vec::new(), scope_depth: 0,
         vars: HashMap::new(), mutable_vars: HashSet::new(), ffi_functions: HashMap::new(),
@@ -2162,10 +2413,10 @@ pub(crate) fn compile(src: &str) -> Result<String, String> {
         struct_names: HashMap::new(), struct_defs: Vec::new(),
         enum_names: HashMap::new(), enum_defs: Vec::new(),
         defer_scopes: Vec::new(), defer_depth: 0, defer_loop_bases: Vec::new(),
-        allow_struct_literal: true,
+        allow_struct_literal: true, ran_parser, layout,
         current_function: None, function_return_count: 0, temp_count: 0, unsafe_depth: 0,
         ir: "RAN_IR_V1\n".into(), task_count: 0, in_task: false, saw_return: false,
-        expression_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0,
+        expression_depth: 0, statement_depth: 0, game_count: 0, label_count: 0, pixel_rect_count: 0, box3d_count: 0,
     }.parse()
 }
 
@@ -2190,15 +2441,54 @@ fn parse_import_line(line: &str) -> Result<Option<&str>, String> {
     Ok(Some(path))
 }
 
+#[derive(Clone)]
+struct SourceOrigin {
+    file: std::sync::Arc<PathBuf>,
+    line: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ProjectSource {
+    pub(crate) text: String,
+    origins: Vec<Option<SourceOrigin>>,
+    eof: Option<SourceOrigin>,
+}
+
+impl ProjectSource {
+    // Keep the embedding API's existing diagnostic format; the CLI maps its
+    // flattened source coordinates back to the original project file.
+    pub(crate) fn diagnostic(&self, entry: &Path, error: &str) -> String {
+        let format = || -> Option<String> {
+            let (line, tail) = error.strip_prefix("строка ")?.split_once(", столбец ")?;
+            let (col, message) = tail.split_once(": ")?;
+            let line = line.parse::<usize>().ok()?;
+            let col = col.parse::<usize>().ok()?;
+            let index = line.checked_sub(1)?;
+            let origin = self.origins.get(index).and_then(Option::as_ref).or_else(|| {
+                if index >= self.origins.len() { self.eof.as_ref() } else { None }
+            })?;
+            let mut result = format!("{}:{}:{}: {}", origin.file.display(), origin.line, col, message.lines().next()?);
+            if let Some(source) = self.text.lines().nth(index) {
+                let width = origin.line.to_string().len();
+                let heading = &source[..source.char_indices().nth(col.saturating_sub(1)).map_or(source.len(), |(offset, _)| offset)];
+                let caret: String = heading.chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+                result.push_str(&format!("\n  {} | {source}\n  {:width$} | {caret}^", origin.line, ""));
+            }
+            Some(result)
+        };
+        format().unwrap_or_else(|| format!("{}: {error}", entry.display()))
+    }
+}
+
 fn expand_project_file(
     file: &Path,
     project_root: &Path,
     is_root: bool,
     visiting: &mut Vec<PathBuf>,
     visited: &mut HashSet<PathBuf>,
-    modules: &mut Vec<String>,
+    modules: &mut Vec<ProjectSource>,
     total_bytes: &mut usize,
-) -> Result<String, String> {
+) -> Result<ProjectSource, String> {
     let canonical = file.canonicalize().map_err(|error| format!("не удалось открыть импорт {}: {error}", file.display()))?;
     if !canonical.starts_with(project_root) {
         return Err(format!("импорт выходит за пределы проекта: {}", file.display()));
@@ -2209,7 +2499,7 @@ fn expand_project_file(
     if !is_root && !matches!(canonical.extension().and_then(|ext| ext.to_str()), Some("rn" | "rh")) {
         return Err(format!("поддерживаются только импорты .rn и .rh: {}", canonical.display()));
     }
-    if !is_root && visited.contains(&canonical) { return Ok(String::new()); }
+    if !is_root && visited.contains(&canonical) { return Ok(ProjectSource::default()); }
     if visited.len() >= MAX_PROJECT_MODULES { return Err("проект превышает лимит 64 файлов".into()); }
     let file_size = fs::metadata(&canonical).map_err(|error| format!("{}: {error}", canonical.display()))?.len();
     if file_size > MAX_PROJECT_SOURCE_BYTES as u64 || (*total_bytes as u64).saturating_add(file_size) > MAX_PROJECT_SOURCE_BYTES as u64 {
@@ -2218,18 +2508,22 @@ fn expand_project_file(
     let source = fs::read_to_string(&canonical).map_err(|error| format!("{}: {error}", canonical.display()))?;
     *total_bytes = total_bytes.checked_add(source.len()).ok_or_else(|| "слишком большой проект".to_owned())?;
     visiting.push(canonical.clone());
-    let mut body = String::new();
-    for line in source.lines() {
-        match parse_import_line(line)? {
-            Some(import @ ("json" | "fs" | "math" | "time")) => {
-                body.push_str("import \"");
-                body.push_str(import);
-                body.push_str("\";\n");
+    let mut body = ProjectSource::default();
+    let origin_file = std::sync::Arc::new(canonical.clone());
+    for (index, line) in source.lines().enumerate() {
+        let origin = SourceOrigin { file: origin_file.clone(), line: index + 1 };
+        let context = |error| format!("{}:{}:1: {error}", origin.file.display(), origin.line);
+        match parse_import_line(line).map_err(context)? {
+            Some(import @ ("json" | "fs" | "math" | "time" | "text" | "process")) => {
+                body.text.push_str("import \"");
+                body.text.push_str(import);
+                body.text.push_str("\";\n");
+                body.origins.push(Some(origin));
             }
             Some(import) => {
                 let relative = Path::new(import);
                 if import.contains('\\') || import.contains(':') || relative.is_absolute() || relative.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
-                    return Err(format!("путь import должен оставаться внутри проекта: {import}"));
+                    return Err(context(format!("путь import должен оставаться внутри проекта: {import}")));
                 }
                 let imported_path = match import {
                     "aabb" => project_root.join("include/aabb.rh"),
@@ -2238,18 +2532,20 @@ fn expand_project_file(
                     _ if import.starts_with("include/") => project_root.join(relative),
                     _ => canonical.parent().unwrap_or(project_root).join(relative),
                 };
-                let imported_body = expand_project_file(&imported_path, project_root, false, visiting, visited, modules, total_bytes)?;
-                if !imported_body.is_empty() { modules.push(imported_body); }
+                let imported_body = expand_project_file(&imported_path, project_root, false, visiting, visited, modules, total_bytes)
+                    .map_err(|error| format!("{error}\n  импорт из {}:{}", origin.file.display(), origin.line))?;
+                if !imported_body.text.is_empty() { modules.push(imported_body); }
             }
-            None => { body.push_str(line); body.push('\n'); }
+            None => { body.text.push_str(line); body.text.push('\n'); body.origins.push(Some(origin)); }
         }
     }
     visiting.pop();
     visited.insert(canonical);
+    body.eof = Some(SourceOrigin { file: origin_file, line: source.lines().count() + 1 });
     Ok(body)
 }
 
-pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
+pub(crate) fn load_mapped_project(path: &Path) -> Result<ProjectSource, String> {
     let root_file = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
     let mut project_root = root_file.parent().ok_or_else(|| "не удалось определить корень проекта".to_owned())?.to_path_buf();
     for ancestor in root_file.ancestors().skip(1) {
@@ -2260,8 +2556,22 @@ pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
     let mut modules = Vec::new();
     let mut total_bytes = 0usize;
     let root_source = expand_project_file(&root_file, &project_root, true, &mut visiting, &mut visited, &mut modules, &mut total_bytes)?;
-    modules.push(root_source);
-    Ok(modules.join("\n"))
+    let mut project = ProjectSource::default();
+    for module in modules {
+        project.text.push_str(&module.text);
+        project.text.push('\n');
+        project.origins.extend(module.origins);
+        project.origins.push(None);
+    }
+    project.text.push_str(&root_source.text);
+    project.origins.extend(root_source.origins);
+    project.eof = root_source.eof;
+    Ok(project)
+}
+
+#[allow(dead_code)] // The C embedding API still returns flattened source.
+pub(crate) fn load_project_source(path: &Path) -> Result<String, String> {
+    Ok(load_mapped_project(path)?.text)
 }
 
 pub(crate) fn decode_hex(value: &str) -> Result<String, String> {

@@ -61,17 +61,10 @@ pub(super) fn lex_with_spans(src: &str) -> Result<(Vec<Token>, Vec<Span>), Strin
             if c == '0' && matches!(chars.get(i + 1), Some(&'x') | Some(&'X')) {
                 advance(&mut i, &mut line, &mut col);
                 advance(&mut i, &mut line, &mut col);
-                let digits = i;
                 while i < chars.len() && chars[i].is_ascii_hexdigit() {
                     advance(&mut i, &mut line, &mut col);
                 }
-                if i == digits {
-                    return Err(format!("строка {}, столбец {}: после 0x ожидались шестнадцатеричные цифры", span.line, span.col));
-                }
-                let value: String = chars[digits..i].iter().collect();
-                let number = i64::from_str_radix(&value, 16)
-                    .map_err(|_| format!("строка {}, столбец {}: шестнадцатеричное число вне диапазона i64: 0x{value}", span.line, span.col))?;
-                out.push(Token::Number(number));
+                out.push(number_literal(NumberKind::Hex, &chars[start..i], span)?);
                 spans.push(span);
             } else {
                 advance(&mut i, &mut line, &mut col);
@@ -92,100 +85,118 @@ pub(super) fn lex_with_spans(src: &str) -> Result<(Vec<Token>, Vec<Span>), Strin
                     if matches!(chars.get(i), Some('+' | '-')) {
                         advance(&mut i, &mut line, &mut col);
                     }
-                    let exponent_start = i;
                     while i < chars.len() && chars[i].is_ascii_digit() {
                         advance(&mut i, &mut line, &mut col);
                     }
-                    if i == exponent_start {
-                        return Err(format!("строка {}, столбец {}: в экспоненте ожидалась цифра", span.line, span.col));
-                    }
                 }
-                let value: String = chars[start..i].iter().collect();
-                if is_float {
-                    let number = value.parse::<f64>()
-                        .map_err(|_| format!("строка {}, столбец {}: неверное число с плавающей точкой: {value}", span.line, span.col))?;
-                    if !number.is_finite() {
-                        return Err(format!("строка {}, столбец {}: число f64 вне конечного диапазона: {value}", span.line, span.col));
-                    }
-                    out.push(Token::Float(number));
-                    spans.push(span);
-                } else {
-                    let number = value.parse::<i64>()
-                        .map_err(|_| format!("строка {}, столбец {}: число вне диапазона: {value}", span.line, span.col))?;
-                    out.push(Token::Number(number));
-                    spans.push(span);
-                }
+                out.push(number_literal(if is_float { NumberKind::Float } else { NumberKind::Decimal }, &chars[start..i], span)?);
+                spans.push(span);
             }
             continue;
         }
         if c == '"' {
+            let start = i;
             advance(&mut i, &mut line, &mut col);
-            let mut value = String::new();
-            let mut closed = false;
             while i < chars.len() {
-                match chars[i] {
-                    '"' => {
-                        advance(&mut i, &mut line, &mut col);
-                        closed = true;
-                        break;
-                    }
-                    '\\' => {
-                        let esc_line = line;
-                        let esc_col = col;
-                        advance(&mut i, &mut line, &mut col);
-                        if i >= chars.len() { break; }
-                        value.push(match chars[i] {
-                            'n' => '\n', 't' => '\t', 'r' => '\r', '"' => '"', '\\' => '\\',
-                            other => return Err(format!("строка {esc_line}, столбец {esc_col}: неизвестная escape-последовательность \\{other}")),
-                        });
-                        advance(&mut i, &mut line, &mut col);
-                    }
-                    ch => {
-                        value.push(ch);
-                        advance(&mut i, &mut line, &mut col);
-                    }
-                }
+                let ch = chars[i];
+                advance(&mut i, &mut line, &mut col);
+                if ch == '"' { break; }
+                if ch == '\\' && i < chars.len() { advance(&mut i, &mut line, &mut col); }
             }
-            if !closed {
-                return Err(format!("строка {}, столбец {}: незакрытая строка", span.line, span.col));
-            }
-            out.push(Token::String(value));
+            out.push(string_literal(&chars[start..i], span)?);
             spans.push(span);
             continue;
         }
-        let two_char = match (c, chars.get(i + 1).copied()) {
-            (':', Some(':')) => Some(Token::ColonColon),
-            ('=', Some('=')) => Some(Token::EqualEqual),
-            ('=', Some('>')) => Some(Token::FatArrow),
-            ('!', Some('=')) => Some(Token::BangEqual),
-            ('<', Some('=')) => Some(Token::LessEqual),
-            ('>', Some('=')) => Some(Token::GreaterEqual),
-            ('&', Some('&')) => Some(Token::AndAnd),
-            ('|', Some('|')) => Some(Token::OrOr),
-            _ => None,
-        };
-        if let Some(token) = two_char {
-            advance(&mut i, &mut line, &mut col);
-            advance(&mut i, &mut line, &mut col);
-            out.push(token);
-            spans.push(span);
-            continue;
-        }
-        let token = match c {
-            '(' => Token::LParen, ')' => Token::RParen, '{' => Token::LBrace, '}' => Token::RBrace,
-            '[' => Token::LBracket, ']' => Token::RBracket,
-            ';' => Token::Semicolon, ',' => Token::Comma, ':' => Token::Colon, '.' => Token::Dot,
-            '=' => Token::Equal, '!' => Token::Bang, '<' => Token::Less, '>' => Token::Greater,
-            '|' => Token::Pipe, '+' => Token::Plus, '-' => Token::Minus, '*' => Token::Star, '/' => Token::Slash,
-            _ => return Err(format!("строка {}, столбец {}: неожиданный символ: {c}", span.line, span.col)),
-        };
-        advance(&mut i, &mut line, &mut col);
+        let (token, width) = punctuation(c, chars.get(i + 1).copied())
+            .ok_or_else(|| unexpected(c, span))?;
+        for _ in 0..width { advance(&mut i, &mut line, &mut col); }
         out.push(token);
         spans.push(span);
     }
     out.push(Token::Eof);
     spans.push(Span { line, col });
     Ok((out, spans))
+}
+
+pub(super) fn unexpected(c: char, span: Span) -> String {
+    format!("строка {}, столбец {}: неожиданный символ: {c}", span.line, span.col)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NumberKind { Decimal, Hex, Float }
+
+pub(super) fn number_literal(kind: NumberKind, chars: &[char], span: Span) -> Result<Token, String> {
+    let at = |message: &str| format!("строка {}, столбец {}: {message}", span.line, span.col);
+    match kind {
+        NumberKind::Hex => {
+            let value: String = chars[2..].iter().collect();
+            if value.is_empty() { return Err(at("после 0x ожидались шестнадцатеричные цифры")); }
+            i64::from_str_radix(&value, 16).map(Token::Number)
+                .map_err(|_| at(&format!("шестнадцатеричное число вне диапазона i64: 0x{value}")))
+        }
+        NumberKind::Float => {
+            if matches!(chars.last(), Some('e' | 'E' | '+' | '-')) {
+                return Err(at("в экспоненте ожидалась цифра"));
+            }
+            let value: String = chars.iter().collect();
+            let number = value.parse::<f64>()
+                .map_err(|_| at(&format!("неверное число с плавающей точкой: {value}")))?;
+            if !number.is_finite() { return Err(at(&format!("число f64 вне конечного диапазона: {value}"))); }
+            Ok(Token::Float(number))
+        }
+        NumberKind::Decimal => {
+            let value: String = chars.iter().collect();
+            value.parse::<i64>().map(Token::Number)
+                .map_err(|_| at(&format!("число вне диапазона: {value}")))
+        }
+    }
+}
+
+pub(super) fn string_literal(chars: &[char], span: Span) -> Result<Token, String> {
+    let mut rest = chars[1..].iter().copied();
+    let mut value = String::new();
+    let mut line = span.line;
+    let mut col = span.col + 1;
+    while let Some(ch) = rest.next() {
+        match ch {
+            '"' => return Ok(Token::String(value)),
+            '\\' => {
+                let Some(escaped) = rest.next() else { break; };
+                value.push(match escaped {
+                    'n' => '\n', 't' => '\t', 'r' => '\r', '"' => '"', '\\' => '\\',
+                    other => return Err(format!("строка {line}, столбец {col}: неизвестная escape-последовательность \\{other}")),
+                });
+                col += 2;
+            }
+            '\n' => { value.push(ch); line += 1; col = 1; }
+            _ => { value.push(ch); col += 1; }
+        }
+    }
+    Err(format!("строка {}, столбец {}: незакрытая строка", span.line, span.col))
+}
+
+pub(super) fn punctuation(c: char, next: Option<char>) -> Option<(Token, usize)> {
+    let two = match (c, next) {
+        (':', Some(':')) => Some(Token::ColonColon),
+        ('=', Some('=')) => Some(Token::EqualEqual),
+        ('=', Some('>')) => Some(Token::FatArrow),
+        ('!', Some('=')) => Some(Token::BangEqual),
+        ('<', Some('=')) => Some(Token::LessEqual),
+        ('>', Some('=')) => Some(Token::GreaterEqual),
+        ('&', Some('&')) => Some(Token::AndAnd),
+        ('|', Some('|')) => Some(Token::OrOr),
+        _ => None,
+    };
+    if let Some(token) = two { return Some((token, 2)); }
+    let one = match c {
+        '(' => Token::LParen, ')' => Token::RParen, '{' => Token::LBrace, '}' => Token::RBrace,
+        '[' => Token::LBracket, ']' => Token::RBracket,
+        ';' => Token::Semicolon, ',' => Token::Comma, ':' => Token::Colon, '.' => Token::Dot,
+        '=' => Token::Equal, '!' => Token::Bang, '<' => Token::Less, '>' => Token::Greater,
+        '|' => Token::Pipe, '+' => Token::Plus, '-' => Token::Minus, '*' => Token::Star, '/' => Token::Slash,
+        _ => return None,
+    };
+    Some((one, 1))
 }
 
 #[cfg(test)]

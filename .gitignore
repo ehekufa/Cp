@@ -7,3 +7,4 @@
 *.apk
 *.vsix
 /.local/android-signing/
+/android-aot/build/

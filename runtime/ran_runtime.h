@@ -24,6 +24,13 @@ typedef struct {
 typedef struct rn_i64_array rn_i64_array;
 
 void rn_print_i64(int64_t value);
+void rn_i64_overflow(void);
+void rn_i64_div_zero(void);
+int64_t rn_i64_neg(int64_t value);
+int64_t rn_i64_add(int64_t left, int64_t right);
+int64_t rn_i64_sub(int64_t left, int64_t right);
+int64_t rn_i64_mul(int64_t left, int64_t right);
+int64_t rn_i64_div(int64_t left, int64_t right);
 void rn_print_f64(double value);
 void rn_print_bool(int value);
 void rn_print_str(const char *value);
@@ -38,13 +45,29 @@ int64_t rn_array_get(rn_i64_array *array, int64_t index);
 void rn_array_set(rn_i64_array *array, int64_t index, int64_t value);
 void rn_array_assign(rn_i64_array **destination, rn_i64_array *source);
 void rn_array_take_assign(rn_i64_array **destination, rn_i64_array *source);
+/* Retain the handle, not its data: NULL and explicitly freed handles are safe to copy. */
+void rn_array_retain(rn_i64_array *array);
 void rn_array_release(rn_i64_array *array);
 void rn_array_free(rn_i64_array *array);
 void rn_array_free_owned(rn_i64_array *array);
+/* Byte-buffer intrinsics called by generated C. The release flag is for owned temporaries. */
+int64_t rn_unicode_class(int64_t scalar);
+int64_t rn_text_byte_len(const char *text);
+int64_t rn_text_copy_bytes(rn_i64_array *buffer, int64_t offset, const char *text, int release_buffer);
+int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_buffer);
+/* Project-relative ASCII path from a byte buffer; returns size, -1 on invalid/unreadable paths or -2 on overflow. */
+int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
+void rn_set_arguments(int argc, char **argv);
+int64_t rn_argument_into(int64_t index, rn_i64_array *buffer, int release_buffer);
+int64_t rn_source_parent_length(rn_i64_array *entry, int64_t length, int release_buffer);
+/* A zero relative length reads entry itself; otherwise resolve under its directory. */
+int64_t rn_read_project_into(rn_i64_array *entry, int64_t entry_length, rn_i64_array *path, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
+int rn_write_bytes(const char *path, rn_i64_array *buffer, int64_t length, int release_buffer);
 int rn_spawn(rn_task *task, rn_task_fn function);
 int rn_await(rn_task *task);
 void *rn_ffi_resolve(const char *library, const char *symbol);
 void rn_ffi_abort(void);
+void rn_ffi_missing(const char *library, const char *symbol);
 void rn_missing_return(const char *function_name);
 
 #ifdef __cplusplus

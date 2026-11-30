@@ -169,6 +169,99 @@ jobs:
           test "$output" = "$expected"
           test -f "$RUNNER_TEMP/player-save.json"
 
+      - name: Verify Ran self-hosting and the standalone desktop SDK
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          if ! bootstrap_log="$(bash tools/bootstrap-check.sh "$RUNNER_TEMP/singularity-sdk" 2>&1)"; then
+            printf '%s\n' "$bootstrap_log"
+            detail="$(printf '%s' "$bootstrap_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Ran bootstrap failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$bootstrap_log"
+
+      - name: Verify bootstrap project paths and spawn on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/ran-bootstrap-cli.XXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          export RAN_BOOTSTRAP_TEST_DIR="$(cygpath -m "$scratch")"
+          cargo run ${{ matrix.target_args }} -- build compiler/bootstrap.rn --backend c -o "$RAN_BOOTSTRAP_TEST_DIR/stage1.exe"
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          work = Path(os.environ['RAN_BOOTSTRAP_TEST_DIR'])
+          source = Path('examples/bootstrap_project')
+          project = work / 'explicit проект'
+          shutil.copytree(source, project)
+          entry = project / 'вход с пробелом.rn'
+          (project / 'main.rn').rename(entry)
+          command = [str(work / 'stage1.exe'), str(entry)]
+          env = dict(os.environ, RAN_CHECK_LEAKS='1')
+          reply = subprocess.check_output(command, env=env, cwd=work).strip()
+          assert reply == b'1' and (work / 'output.c').is_file(), reply
+          (work / 'output.c').unlink()
+          (project / 'lib' / 'extra.rh').write_text('let extra = missing;\n', encoding='utf-8')
+          reply = subprocess.check_output(command, env=env, cwd=work)
+          assert reply.splitlines() == [b'106', b'1', b'13'], reply
+          origin = (work / 'error.path').read_text(encoding='utf-8')
+          assert Path(origin) == project / 'lib' / 'extra.rh', origin
+          assert not (work / 'output.c').exists()
+
+          repo = Path.cwd()
+          worker_source = repo / 'examples' / 'concurrency.rn'
+          reply = subprocess.check_output([command[0], str(worker_source)], env=env, cwd=work).strip()
+          assert reply == b'1', reply
+          worker = work / 'worker.exe'
+          subprocess.check_call(['gcc', '-std=c11', '-O2', '-I', str(repo / 'runtime'),
+                                 str(work / 'output.c'), str(repo / 'runtime' / 'ran_runtime.c'),
+                                 '-o', str(worker)])
+          reply = subprocess.check_output([str(worker)], env=env, cwd=work).splitlines()
+          assert sorted(reply) == sorted([b'Main starts two workers:', b'Main continues while workers run',
+                                          b'Worker A is running', b'100', b'Worker B is running', b'200']), reply
+          PYCODE
+          if ! standalone_log="$(bash tools/singularity-check.sh "$scratch/stage1.exe" "$RUNNER_TEMP/singularity-sdk" 2>&1)"; then
+            printf '%s\n' "$standalone_log"
+            detail="$(printf '%s' "$standalone_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Standalone Singularity SDK failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$standalone_log"
+
+      - name: Compare byte-buffer C emission from the interpreter and C11
+        shell: bash
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/ran-bootstrap.XXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          source="$GITHUB_WORKSPACE/examples/bootstrap_text.rn"
+          mkdir "$scratch/interpreted" "$scratch/compiled"
+          manifest="$GITHUB_WORKSPACE/Cargo.toml"
+          binary="$scratch/emit_text${{ matrix.suffix }}"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            # rn.exe receives these as arguments, not via a shell that translates paths.
+            binary_arg="$(cygpath -m "$binary")"
+          else
+            binary_arg="$binary"
+          fi
+          if ! build_log="$(cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- build "$source" --ran-parser --backend c -o "$binary_arg" 2>&1)"; then
+            printf '%s\n' "$build_log"
+            detail="$(printf '%s' "$build_log" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()[-3000:]).decode())')"
+            echo "::error title=Byte-buffer C11 build failed (log tail base64)::$detail"
+            exit 1
+          fi
+          printf '%s\n' "$build_log"
+          interpreted="$(cd "$scratch/interpreted" && cargo run --manifest-path "$manifest" ${{ matrix.target_args }} -- run "$source" --ran-parser --check-leaks | tr -d '\r')"
+          compiled="$(cd "$scratch/compiled" && RAN_CHECK_LEAKS=1 "$binary" | tr -d '\r')"
+          printf 'Interpreter: %s\nC11: %s\n' "$interpreted" "$compiled"
+          test "$interpreted" = true
+          test "$compiled" = true
+          cmp "$scratch/interpreted/bootstrap-demo.c" "$scratch/compiled/bootstrap-demo.c"
+
       - name: Smoke-test interpreter and native backend parity
         shell: bash
         run: |
@@ -436,6 +529,30 @@ jobs:
           printf '%s\n' "$output"
           test "$output" = "42"
 
+      - name: Verify strict Singularity native codegen and checked arithmetic
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/singularity-f64"
+          cargo run ${{ matrix.target_args }} -- build examples/singularity_f64.rn --backend native -o "$binary"
+          native="$("$binary")"
+          interpreted="$(cargo run ${{ matrix.target_args }} -- run examples/singularity_f64.rn)"
+          test "$native" = "$interpreted"
+          test "$native" = "$(printf '%s\n' -2 true false true false)"
+          if cargo run ${{ matrix.target_args }} -- build examples/concurrency.rn --backend native -o "$RUNNER_TEMP/must-not-exist"; then
+            echo 'strict native mode unexpectedly accepted spawn' >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/must-not-exist"
+          printf 'fn main() { let zero = 0; print(10 / zero); }\n' > "$RUNNER_TEMP/div-zero.rn"
+          cargo run ${{ matrix.target_args }} -- build "$RUNNER_TEMP/div-zero.rn" --backend native -o "$binary"
+          set +e
+          "$binary" 2> "$RUNNER_TEMP/div-zero.log"
+          status=$?
+          set -e
+          test "$status" = 1
+          grep -q 'i64 division by zero' "$RUNNER_TEMP/div-zero.log"
+
       - name: Smoke-test native and C fallback compilers
         shell: bash
         run: |
@@ -470,7 +587,7 @@ jobs:
         run: |
           if ! cargo test ${{ matrix.target_args }} > "$RUNNER_TEMP/cargo-test.log" 2>&1; then
             cat "$RUNNER_TEMP/cargo-test.log"
-            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode())' "$RUNNER_TEMP/cargo-test.log")"
+            detail="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1], "rb").read()[-12000:]).decode())' "$RUNNER_TEMP/cargo-test.log")"
             for ((offset=0, part=1; offset<${#detail}; offset+=2000, part++)); do
               echo "::error title=Ran test output chunk ${part} (base64)::${detail:offset:2000}"
             done
@@ -491,6 +608,20 @@ jobs:
           path: |
             ${{ matrix.binary_path }}
             build/test/cgui/*cgui*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Archive standalone Singularity SDK
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -czf singularity-sdk.tar.gz singularity-sdk
+
+      - name: Upload standalone Singularity SDK
+        uses: actions/upload-artifact@v6
+        with:
+          name: singularity-standalone-${{ matrix.os }}
+          path: ${{ runner.temp }}/singularity-sdk.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -526,7 +657,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          gradle --no-daemon --stacktrace :app:assembleDebug > "$RUNNER_TEMP/android-build.log" 2>&1
+          cargo run --quiet -- build main.rn --android -o "$RUNNER_TEMP/rnh26ny-debug.apk" > "$RUNNER_TEMP/android-build.log" 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
             tail -n 50 "$RUNNER_TEMP/android-build.log" >&2
@@ -544,6 +675,9 @@ jobs:
           fi
           cat "$RUNNER_TEMP/android-build.log"
           set -e
+      - name: Verify Singularity published the debug APK
+        shell: bash
+        run: cmp "$RUNNER_TEMP/rnh26ny-debug.apk" app/build/outputs/apk/debug/app-debug.apk
       - name: Verify Android JNI dependency names
         shell: bash
         run: |
@@ -584,6 +718,77 @@ jobs:
         with:
           name: rnh26ny-android-release-apk
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  android-aot:
+    name: Singularity native Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+      - name: Install Android SDK and NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+      - name: Set up Rust for the bootstrap seed
+        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build and inspect Singularity Android AOT APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$RUNNER_TEMP/ran-seed"
+          bash tools/singularity-install.sh "$RUNNER_TEMP/ran-seed" "$RUNNER_TEMP/aot-sdk"
+          bash tools/singularity-android-apk.sh "$RUNNER_TEMP/aot-sdk/bin/singularity" examples/android_aot.rn "$RUNNER_TEMP/singularity-aot.apk"
+          python3 - "$RUNNER_TEMP/singularity-aot.apk" <<'PYCODE'
+          import struct
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names = set(apk.namelist())
+              machines = {'arm64-v8a': 183, 'x86_64': 62}
+              expected = {f'lib/{abi}/libran_program.so' for abi in machines}
+              assert {n for n in names if n.endswith('.so')} == expected, names
+              assert not any(n.endswith(('.rn', '.rh')) for n in names), names
+              for abi, machine in machines.items():
+                  data = apk.read(f'lib/{abi}/libran_program.so')
+                  assert data[:6] == b'\x7fELF\x02\x01', abi
+                  assert struct.unpack_from('<HH', data, 16) == (3, machine), abi
+                  phoff, = struct.unpack_from('<Q', data, 32)
+                  phsize, phnum = struct.unpack_from('<HH', data, 54)
+                  headers = [struct.unpack_from('<IIQQQQQQ', data, phoff + n * phsize) for n in range(phnum)]
+                  assert any(h[0] == 3 and data[h[2]:h[2]+h[5]] == b'/system/bin/linker64\0' for h in headers), abi
+                  assert all(h[7] >= 16384 for h in headers if h[0] == 1), abi
+          PYCODE
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$RUNNER_TEMP/singularity-aot.apk"
+      - name: Enable KVM for the Android AOT smoke test
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run the native APK on the Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk"
+      - name: Upload Singularity Android AOT APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: singularity-android-aot-debug
+          path: ${{ runner.temp }}/singularity-aot.apk
           if-no-files-found: error
           retention-days: 14
 
