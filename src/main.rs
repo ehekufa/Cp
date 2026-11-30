@@ -435,7 +435,7 @@ fn format_terminal_ui(raw: &str) -> Result<String, String> {
         } else if let Some(camera_fields) = content.strip_prefix("\x1eCAMERA3D\t") {
             let fields: Vec<&str> = camera_fields.split('\t').collect();
             if fields.len() != 4 { return Err("поврежденная команда camera3d в runtime".into()); }
-            output.push_str(&format!("[3D-КАМЕРА] позиция {},{},{} поворот {}°\n", fields[0], fields[1], fields[2], fields[3]));
+            output.push_str(&format!("[3D-КАМЕРА] CAMERA3D {},{},{} поворот {}°\n", fields[0], fields[1], fields[2], fields[3]));
         } else if let Some(box_fields) = content.strip_prefix("\x1eBOX3D\t") {
             let fields: Vec<&str> = box_fields.split('\t').collect();
             if fields.len() != 7 { return Err("поврежденная команда box3d в runtime".into()); }

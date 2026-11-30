@@ -366,17 +366,29 @@ jobs:
       - name: Smoke-test rn new templates and Reef Runner showcase game
         shell: bash
         run: |
+          run_checked() {
+            local label="$1"
+            shift
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              local b64
+              b64="$(printf '%s' "$out" | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
+              echo "::error title=${label} (base64)::${b64}"
+              exit 1
+            fi
+            printf '%s\n' "$out"
+          }
           for tpl in game 3d cli; do
             dir="$RUNNER_TEMP/ran-smoke-$tpl"
             rm -rf "$dir"
-            cargo run ${{ matrix.target_args }} -- new "$dir" --template "$tpl"
-            cargo run ${{ matrix.target_args }} -- check "$dir"
-            cargo run ${{ matrix.target_args }} -- run --check-leaks "$dir"
+            run_checked "rn new $tpl" cargo run ${{ matrix.target_args }} -- new "$dir" --template "$tpl"
+            run_checked "rn check $tpl" cargo run ${{ matrix.target_args }} -- check "$dir"
+            run_checked "rn run $tpl" cargo run ${{ matrix.target_args }} -- run --check-leaks "$dir"
             rm -rf "$dir"
           done
-          cargo run ${{ matrix.target_args }} -- check examples/reef_runner.rn
-          reef_out="$(cargo run ${{ matrix.target_args }} -- run --check-leaks examples/reef_runner.rn)"
-          printf '%s\n' "$reef_out"
+          run_checked "rn check reef_runner" cargo run ${{ matrix.target_args }} -- check examples/reef_runner.rn
+          reef_out="$(run_checked "rn run reef_runner" cargo run ${{ matrix.target_args }} -- run --check-leaks examples/reef_runner.rn)"
           grep -q 'REEF RUNNER' <<< "$reef_out"
           grep -q '\[ПИКСЕЛЬНЫЙ ПРЯМОУГОЛЬНИК\]' <<< "$reef_out"
 
