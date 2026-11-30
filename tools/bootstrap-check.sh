@@ -38,6 +38,8 @@ cd "$root"
 # Interpret the fixture with the full Ran toolchain for an independent oracle.
 expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
 [[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep\n42\nparsed\ntrue\nparsed\n7\n19' ]]
+expected_cleanup=$(cargo run --quiet -- run examples/bootstrap_defer.rn --check-leaks)
+[[ $expected_cleanup == $'second\nnested\n4\ninner\n99\n7\nbare\n23\n2\n1\n2\n0\n1\n2\n3\narm\nroot' ]]
 cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
@@ -52,14 +54,22 @@ compile_c stage3.c stage3
 emit stage3 "$seed"
 cmp stage3.c output.c
 
-fixture="$root/examples/bootstrap_core.rn"
-emit stage2 "$fixture"
-mv output.c fixture-stage2.c
-emit stage3 "$fixture"
-cmp fixture-stage2.c output.c
-compile_c output.c fixture
-actual=$(RAN_CHECK_LEAKS=1 ./fixture)
-[[ $actual == "$expected" ]] || { printf 'Fixture expected:\n%s\nActual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
+compare_fixture() {
+    local fixture=$1 expected_output=$2 actual
+    emit stage2 "$fixture"
+    mv output.c fixture-stage2.c
+    emit stage3 "$fixture"
+    cmp fixture-stage2.c output.c
+    compile_c output.c fixture
+    actual=$(RAN_CHECK_LEAKS=1 ./fixture)
+    [[ $actual == "$expected_output" ]] || {
+        printf '%s expected:\n%s\nActual:\n%s\n' "$fixture" "$expected_output" "$actual" >&2
+        return 1
+    }
+}
+
+compare_fixture "$root/examples/bootstrap_core.rn" "$expected"
+compare_fixture "$root/examples/bootstrap_defer.rn" "$expected_cleanup"
 
 # A rejected input must fail in the Ran frontend (before invoking the C compiler),
 # carry its exact source location, and leave no C output.
@@ -124,6 +134,10 @@ reject 1:35 107 'enum E { A(i64) } fn main() {} fn make() -> E { return E::A(1);
 reject 1:60 108 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => { x = 2; } } }'
 reject 1:69 106 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => {} } print(x); }'
 reject 1:63 106 'enum E { A(i64) } fn main() { let x = 0; match E::A(1) { E::A(x) => {} } }'
+reject 1:21 109 'fn main() { defer { return; } }'
+reject 1:34 109 'fn main() { while (true) { defer break; } }'
+reject 1:36 109 'fn main() { while (true) { defer { continue; } } }'
+reject 1:25 106 'fn main() { defer print(later); let later = 0; }'
 
 printf 'fn main() { print(9223372036854775807 + 1); }\n' > overflow.rn
 emit stage3 overflow.rn
@@ -140,4 +154,4 @@ status=0
 test "$status" = 1
 grep -F 'Ran array:' arrays.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\n%s\n' "$actual"
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core and defer fixtures match the interpreter.\n'

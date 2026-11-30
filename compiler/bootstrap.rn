@@ -47,6 +47,13 @@ let mut match_patterns = alloc_array(8192);
 let mut patterns_used = 0;
 let mut match_slots = 0;
 let mut allow_struct_literal = true;
+let mut defer_bytes = alloc_array(524288);
+let mut defers = alloc_array(8192);
+let mut loop_defers = alloc_array(64);
+let mut defer_used = 0;
+let mut defers_count = 0;
+let mut defer_depth = 0;
+let mut defer_loop_floor = 0;
 
 fn fail_at(code: i64, offset: i64) {
     if (problem == 0) { problem = code; error_at = offset; }
@@ -888,13 +895,7 @@ fn match_cases(slot: i64, ty: i64, as_expr: bool, depth: i64) -> i64 {
         } else {
             emit(") ");
             if (scan.kind == 123) { block(depth); }
-            else {
-                let saved_base = scope_base;
-                scope_base = vars;
-                emit("{\n"); statement(depth); emit("}\n");
-                vars = scope_base;
-                scope_base = saved_base;
-            }
+            else { scoped_statement(depth); }
         }
         vars = arm_vars;
         scope_base = arm_scope;
@@ -1187,10 +1188,103 @@ fn for_tail(depth: i64) {
     let update = expression(1, 1);
     require(1, update, update_at);
     need(41); emit(") ");
-    loop_depth = loop_depth + 1;
-    block(depth + 1);
-    loop_depth = loop_depth - 1;
+    loop_body(depth + 1);
     vars = base;
+}
+
+// Each active defer stores a byte range in the scratch arena. Capturing the
+// checked C body once preserves lexical variable identities and lets us copy
+// it onto each exit path without parsing the source again.
+fn emit_defers(base: i64) {
+    let mut n = 0;
+    n = defers_count;
+    while (n > base && problem == 0) {
+        n = n - 1;
+        let start = defers[n * 2];
+        let end = defers[n * 2 + 1];
+        if (used + end - start > 524288) { fail(3); return; }
+        let mut i = 0;
+        i = start;
+        while (i < end) {
+            dst[used] = defer_bytes[i];
+            used = used + 1; i = i + 1;
+        }
+    }
+}
+
+fn scoped_statement(depth: i64) {
+    let saved_scope = scope_base;
+    let cleanup_base = defers_count;
+    let bytes_base = defer_used;
+    scope_base = vars;
+    emit("{\n"); statement(depth);
+    emit_defers(cleanup_base);
+    defers_count = cleanup_base;
+    defer_used = bytes_base;
+    vars = scope_base;
+    scope_base = saved_scope;
+    emit("}\n");
+}
+
+fn defer_tail(depth: i64) {
+    if (defer_depth >= 16 || depth >= 64 || defers_count >= 4096) { fail(3); return; }
+    next();
+    let start = used;
+    let bytes_base = defer_used;
+    let saved_floor = defer_loop_floor;
+    defer_loop_floor = loop_depth;
+    defer_depth = defer_depth + 1;
+    if (scan.kind == 123) {
+        block(depth + 1);
+        if (scan.kind == 59) { next(); }
+    } else { scoped_statement(depth + 1); }
+    defer_depth = defer_depth - 1;
+    defer_loop_floor = saved_floor;
+    if (problem != 0) { return; }
+    if (bytes_base + used - start > 524288) { fail(3); return; }
+    let mut i = 0;
+    i = start;
+    while (i < used) {
+        defer_bytes[defer_used] = dst[i];
+        defer_used = defer_used + 1; i = i + 1;
+    }
+    used = start;
+    defers[defers_count * 2] = bytes_base;
+    defers[defers_count * 2 + 1] = defer_used;
+    defers_count = defers_count + 1;
+}
+
+fn return_tail(offset: i64) {
+    if (defer_depth != 0) { fail_at(9, offset); return; }
+    next();
+    if (scan.kind == 59) {
+        if (return_type != 0) { fail_at(9, offset); return; }
+        need(59);
+        emit_defers(0);
+        emit("return;\n");
+        return;
+    }
+    if (return_type == 0) { fail_at(9, offset); return; }
+    let cleanup = defers_count != 0;
+    if (cleanup) {
+        emit("{\n"); typing(used, return_type); emit("rn_return = ");
+    } else { emit("return "); }
+    let actual = expression(1, 1);
+    require(return_type, actual, offset);
+    has_return = true;
+    need(59); emit(";\n");
+    if (cleanup) {
+        emit_defers(0);
+        emit("return rn_return;\n}\n");
+    }
+}
+
+fn loop_body(depth: i64) {
+    if (loop_depth >= 64) { fail(3); return; }
+    loop_defers[loop_depth] = defers_count;
+    loop_depth = loop_depth + 1;
+    block(depth);
+    loop_depth = loop_depth - 1;
 }
 
 fn statement(depth: i64) {
@@ -1204,27 +1298,19 @@ fn statement(depth: i64) {
     let continuing = word("continue");
     let printing = word("print");
     let select = word("match");
+    let delayed = word("defer");
     if (declaration) { binding(DeclMode::Local); }
     else if (branch) { if_tail(depth); }
     else if (counted) { for_tail(depth); }
     else if (select) { let unused = match_node(false, depth + 1); }
+    else if (delayed) { defer_tail(depth); }
     else if (loop) {
         emit("while ("); next(); condition(); emit(") ");
-        loop_depth = loop_depth + 1;
-        block(depth + 1);
-        loop_depth = loop_depth - 1;
-    } else if (returning) {
-        emit("return"); next();
-        if (scan.kind != 59) {
-            if (return_type == 0) { fail_at(9, offset); }
-            emit(" ");
-            let actual = expression(1, 1);
-            require(return_type, actual, offset);
-            has_return = true;
-        } else if (return_type != 0) { fail_at(9, offset); }
-        need(59); emit(";\n");
-    } else if (breaking || continuing) {
-        if (loop_depth == 0) { fail_at(9, offset); }
+        loop_body(depth + 1);
+    } else if (returning) { return_tail(offset); }
+    else if (breaking || continuing) {
+        if (loop_depth == 0 || (defer_depth != 0 && loop_depth <= defer_loop_floor)) { fail_at(9, offset); return; }
+        emit_defers(loop_defers[loop_depth - 1]);
         copy(); next(); need(59); emit(";\n");
     } else if (printing) {
         next(); need(40);
@@ -1243,15 +1329,19 @@ fn statement(depth: i64) {
 fn block(depth: i64) {
     if (depth > 64) { fail(3); return; }
     let outer = scope_base;
+    let cleanup_base = defers_count;
+    let bytes_base = defer_used;
     scope_base = vars;
     need(123); emit("{\n");
     let locals = used;
     while (problem == 0 && scan.kind != 125) { statement(depth); }
-    if (depth == 1) { match_locals(locals); }
     if (depth == 1 && return_type != 0) {
         if (!has_return) { fail(9); }
         emit("rn_missing_return(\"bootstrap function\");\nreturn 0;\n");
-    }
+    } else { emit_defers(cleanup_base); }
+    if (depth == 1) { match_locals(locals); }
+    defers_count = cleanup_base;
+    defer_used = bytes_base;
     vars = scope_base;
     scope_base = outer;
     need(125); emit("}\n");
@@ -1434,6 +1524,14 @@ fn compile() {
 }
 
 fn main() {
+    defer {
+        free(src); free(dst); free(key);
+        free(variables); free(signatures); free(parameters);
+        free(structs); free(fields); free(literal_marks);
+        free(enums); free(variants); free(variant_types);
+        free(match_patterns); free(bound_fields); free(match_types);
+        free(defer_bytes); free(defers); free(loop_defers);
+    }
     scan.size = read_bytes_into("input.rn", src);
     compile();
     let mut report = CompileResult::Success;
@@ -1456,9 +1554,4 @@ fn main() {
         }
         CompileResult::Error(code, row, col) => { print(code); print(row); print(col); }
     }
-    free(src); free(dst); free(key);
-    free(variables); free(signatures); free(parameters);
-    free(structs); free(fields); free(literal_marks);
-    free(enums); free(variants); free(variant_types);
-    free(match_patterns); free(bound_fields); free(match_types);
 }
