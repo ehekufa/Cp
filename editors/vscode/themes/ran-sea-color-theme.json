@@ -1,0 +1,208 @@
+{
+  "name": "Ran Deep Sea",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#0b141e",
+    "editor.foreground": "#d8e9f5",
+    "editor.lineHighlightBackground": "#112030",
+    "editor.selectionBackground": "#1d3d5a",
+    "editorCursor.foreground": "#38bdf8",
+    "editorLineNumber.foreground": "#4a6580",
+    "editorLineNumber.activeForeground": "#93c5fd",
+    "editorIndentGuide.background1": "#182b3e",
+    "editorIndentGuide.activeBackground1": "#2b4d6e",
+    "editorBracketHighlight.foreground1": "#38bdf8",
+    "editorBracketHighlight.foreground2": "#34d399",
+    "editorBracketHighlight.foreground3": "#fbbf24",
+    "activityBar.background": "#081018",
+    "activityBar.foreground": "#7dd3fc",
+    "sideBar.background": "#09111a",
+    "sideBar.foreground": "#c3d8e8",
+    "statusBar.background": "#071826",
+    "statusBar.foreground": "#7dd3fc",
+    "titleBar.activeBackground": "#081018",
+    "titleBar.activeForeground": "#d8e9f5",
+    "tab.activeBackground": "#0b141e",
+    "tab.inactiveBackground": "#09111a"
+  },
+  "tokenColors": [
+    {
+      "name": "Comments",
+      "scope": [
+        "comment",
+        "comment.line"
+      ],
+      "settings": {
+        "foreground": "#5c7a94",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Documentation Comments",
+      "scope": [
+        "comment.line.documentation"
+      ],
+      "settings": {
+        "foreground": "#7399b8",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Comment Tags",
+      "scope": [
+        "storage.type.class.todo"
+      ],
+      "settings": {
+        "foreground": "#fbbf24",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Strings",
+      "scope": [
+        "string",
+        "string.quoted"
+      ],
+      "settings": {
+        "foreground": "#6ee7b7"
+      }
+    },
+    {
+      "name": "String Escapes",
+      "scope": [
+        "constant.character.escape"
+      ],
+      "settings": {
+        "foreground": "#f472b6",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Illegal Escapes",
+      "scope": [
+        "invalid.illegal"
+      ],
+      "settings": {
+        "foreground": "#f87171",
+        "fontStyle": "underline"
+      }
+    },
+    {
+      "name": "Control Keywords",
+      "scope": [
+        "keyword.control"
+      ],
+      "settings": {
+        "foreground": "#c084fc",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Declaration Keywords and Storage",
+      "scope": [
+        "storage.type",
+        "storage.modifier"
+      ],
+      "settings": {
+        "foreground": "#38bdf8"
+      }
+    },
+    {
+      "name": "Unsafe Modifier",
+      "scope": [
+        "storage.modifier.unsafe",
+        "storage.modifier.extern"
+      ],
+      "settings": {
+        "foreground": "#fb923c",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Types and Struct/Enum Names",
+      "scope": [
+        "support.type.primitive",
+        "entity.name.type"
+      ],
+      "settings": {
+        "foreground": "#2dd4bf"
+      }
+    },
+    {
+      "name": "Functions",
+      "scope": [
+        "entity.name.function"
+      ],
+      "settings": {
+        "foreground": "#60a5fa"
+      }
+    },
+    {
+      "name": "Builtin Functions",
+      "scope": [
+        "support.function.builtin"
+      ],
+      "settings": {
+        "foreground": "#7dd3fc",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Numbers",
+      "scope": [
+        "constant.numeric"
+      ],
+      "settings": {
+        "foreground": "#fbbf24"
+      }
+    },
+    {
+      "name": "Booleans and Enum Variants",
+      "scope": [
+        "constant.language.boolean",
+        "constant.other.enum",
+        "constant.other.caps"
+      ],
+      "settings": {
+        "foreground": "#fb923c"
+      }
+    },
+    {
+      "name": "Properties and Fields",
+      "scope": [
+        "variable.other.property"
+      ],
+      "settings": {
+        "foreground": "#bae6fd"
+      }
+    },
+    {
+      "name": "Wildcard",
+      "scope": [
+        "variable.language.wildcard"
+      ],
+      "settings": {
+        "foreground": "#94a3b8",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Operators",
+      "scope": [
+        "keyword.operator"
+      ],
+      "settings": {
+        "foreground": "#93c5fd"
+      }
+    },
+    {
+      "name": "Punctuation",
+      "scope": [
+        "punctuation"
+      ],
+      "settings": {
+        "foreground": "#8aa5be"
+      }
+    }
+  ]
+}

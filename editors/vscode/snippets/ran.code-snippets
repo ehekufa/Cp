@@ -1,0 +1,242 @@
+{
+  "Main Entry Point": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "    $0",
+      "}"
+    ],
+    "description": "Ran program entry point fn main()"
+  },
+  "Function (void)": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:param}: ${3:i64}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a void Ran function"
+  },
+  "Function (with return type)": {
+    "prefix": "fnr",
+    "body": [
+      "fn ${1:name}(${2:param}: ${3:i64}) -> ${4:i64} {",
+      "    $0",
+      "    return ${5:0};",
+      "}"
+    ],
+    "description": "Declare a typed Ran function with return value"
+  },
+  "Let Variable": {
+    "prefix": "let",
+    "body": [
+      "let ${1:name} = ${2:0};$0"
+    ],
+    "description": "Declare an immutable local or global variable"
+  },
+  "Let Mutable Variable": {
+    "prefix": "letm",
+    "body": [
+      "let mut ${1:name} = ${2:0};$0"
+    ],
+    "description": "Declare a mutable local or global variable"
+  },
+  "Struct Declaration": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:x}: ${3:i64},",
+      "    ${4:y}: ${5:i64},",
+      "}$0"
+    ],
+    "description": "Declare a Ran struct (supports nested structs and enums)"
+  },
+  "Enum Declaration (unit)": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Direction} {",
+      "    ${2:North},",
+      "    ${3:South},",
+      "    ${4:East},",
+      "    ${5:West},",
+      "}$0"
+    ],
+    "description": "Declare a unit Ran enum"
+  },
+  "Enum Declaration (tagged payload)": {
+    "prefix": "enump",
+    "body": [
+      "enum ${1:Shape} {",
+      "    ${2:Empty},",
+      "    ${3:Circle}(${4:f64}),",
+      "    ${5:Rect}(${6:i64}, ${7:i64}),",
+      "}$0"
+    ],
+    "description": "Declare a tagged Ran enum with payload fields"
+  },
+  "Match Statement": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "    ${2:PatternA} => { ${3:print(1);} }",
+      "    _ => { ${4:print(0);} }",
+      "}$0"
+    ],
+    "description": "Pattern matching statement"
+  },
+  "Match Expression": {
+    "prefix": "matche",
+    "body": [
+      "let ${1:result} = match ${2:value} {",
+      "    ${3:PatternA} => ${4:1},",
+      "    _ => ${5:0},",
+      "};$0"
+    ],
+    "description": "Pattern matching expression returning a value"
+  },
+  "Defer Single Statement": {
+    "prefix": "defer",
+    "body": [
+      "defer ${1:free(buf)};$0"
+    ],
+    "description": "Register a block-scoped LIFO deferred statement"
+  },
+  "Defer Block": {
+    "prefix": "deferb",
+    "body": [
+      "defer {",
+      "    $0",
+      "}"
+    ],
+    "description": "Register a block-scoped LIFO deferred block"
+  },
+  "Heap Array With Defer Free": {
+    "prefix": "alloc",
+    "body": [
+      "let mut ${1:buf} = alloc_array(${2:16});",
+      "defer free(${1:buf});",
+      "$0"
+    ],
+    "description": "Allocate a heap [i64] array with automatic LIFO cleanup via defer"
+  },
+  "For Loop": {
+    "prefix": "for",
+    "body": [
+      "for (let mut ${1:i} = ${2:0}; ${1:i} < ${3:10}; ${1:i} = ${1:i} + 1) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Ran for loop"
+  },
+  "While Loop": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Ran while loop"
+  },
+  "If Statement": {
+    "prefix": "if",
+    "body": [
+      "if (${1:condition}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Conditional if block"
+  },
+  "If Else Statement": {
+    "prefix": "ifelse",
+    "body": [
+      "if (${1:condition}) {",
+      "    ${2:}",
+      "} else {",
+      "    $0",
+      "}"
+    ],
+    "description": "Conditional if / else block"
+  },
+  "Import Standard or Header Module": {
+    "prefix": "imp",
+    "body": [
+      "import \"${1|math,time,fs,json,include/box2d.rh,include/box3d.rh,include/aabb.rh,include/new_year.rh|}\";$0"
+    ],
+    "description": "Import a Ran standard library module or .rh header"
+  },
+  "Unsafe Extern C FFI Block": {
+    "prefix": "extern",
+    "body": [
+      "unsafe extern \"C\"${1: from \"${2:libname}\"} {",
+      "    fn ${3:c_func}(${4:arg}: ${5|i64,*const u8|}) -> i64;",
+      "}$0"
+    ],
+    "description": "Declare an unsafe C ABI foreign function interface block"
+  },
+  "Spawn Background Task": {
+    "prefix": "spawn",
+    "body": [
+      "spawn {",
+      "    ${1:print(\"worker\");}",
+      "}$0"
+    ],
+    "description": "Launch an isolated concurrent Ran task"
+  },
+  "3D Scene Setup": {
+    "prefix": "scene3d",
+    "body": [
+      "scene3d(${1:16}, ${2:8}, ${3:16});",
+      "camera3d(${4:8}, ${5:3}, ${6:14}, ${7:0});",
+      "box3d(${8:6}, ${9:0}, ${10:6}, ${11:2}, ${12:2}, ${13:2}, ${14:0x38bdf8});$0"
+    ],
+    "description": "Initialize a Ran 3D scene with camera and box"
+  },
+  "Pixel Art Rectangle": {
+    "prefix": "pixel",
+    "body": [
+      "pixel_rect(${1:0}, ${2:0}, ${3:8}, ${4:8}, ${5:0x38bdf8});$0"
+    ],
+    "description": "Draw a colored pixel rectangle"
+  },
+  "Interactive Button": {
+    "prefix": "button",
+    "body": [
+      "if (button(\"${1:btn_id}\", \"${2:Click me}\")) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Handle a Ran UI button press"
+  },
+  "Virtual Joystick": {
+    "prefix": "joystick",
+    "body": [
+      "Joystick(${1:140}, ${2:700}, ${3:112}, \"${4:move}\");",
+      "let ${5:jx} = joystick_x(\"${4:move}\");",
+      "let ${6:jy} = joystick_y(\"${4:move}\");$0"
+    ],
+    "description": "Declare a virtual joystick and read its X/Y axes"
+  },
+  "Project Menu Game Entry": {
+    "prefix": "game",
+    "body": [
+      "game(\"${1:My Ran Game}\", \"${2:examples/my_game.rn}\");$0"
+    ],
+    "description": "Register a runnable .rn entry in main.rn"
+  },
+  "Box2D Physics World": {
+    "prefix": "box2d",
+    "body": [
+      "import \"include/box2d.rh\";",
+      "",
+      "fn main() {",
+      "    let world = box2d_world_create(0, -9810);",
+      "    defer box2d_world_destroy(world);",
+      "    let body = box2d_body_create(world, BOX2D_DYNAMIC, 0, 5000);",
+      "    box2d_body_add_box(body, 500, 500, 1000, 300);",
+      "    box2d_world_step(world, 16667, 4);",
+      "    print(box2d_body_y(body));$0",
+      "}"
+    ],
+    "description": "Starter template using Box2D physics and defer cleanup"
+  }
+}

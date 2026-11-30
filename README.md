@@ -29,6 +29,14 @@ It comes with basic 3D rendering via Raylib, Box2D/Box3D physics, a C11 GUI libr
 ## Where can I download?
 You can download the completed builds and APKs in the [Releases](https://github.com/ehekufa/ranlang/releases).
 
+## VS Code Extension (`.rn` / `.rh`)
+Syntax highlighting, 26 code snippets, bracket/folding configuration, and the optional **Ran Deep Sea** color theme live in [`editors/vscode`](editors/vscode/README.md):
+
+```sh
+python3 editors/vscode/scripts/package-vsix.py
+code --install-extension editors/vscode/ran-lang-1.0.0.vsix
+```
+
 ## 🤖 Development Note
 This project was built using an AI-assisted workflow. I designed the language architecture, runtime integration (Raylib, Box2D/Box3D, Android OpenGL ES), and overall direction, using LLMs as a coding partner to accelerate implementation and prototyping. Feedback, bug reports, and PRs are very welcome!
 
