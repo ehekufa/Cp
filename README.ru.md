@@ -17,6 +17,8 @@
 
 Собери три энергокапсулы, обходи патруль и доберись до выхода до того, как закончится кислород. **WASD / стрелки** — движение, **R** — заново, **Esc** — выйти. Игровая логика и генератор музыки — на Ran; Raylib и тонкий адаптер ввода, 3D и звука — на C.
 
+Игра собирается для Linux и Windows x86-64, а также для Android (ARM64 и x86-64) с сенсорным управлением.
+
 На Linux с CMake, заголовками X11 и OpenGL:
 
 ```sh
@@ -24,7 +26,7 @@ bash tools/package-neon-vault.sh build/singularity-sdk build/neon-vault-release
 ./build/neon-vault-release/game/neon-vault
 ```
 
-CI проверяет, что комплект **SDK + игра + два звуковых трека** занимает от 2 до 8 МБ в распакованном виде. [Подробнее об игре](games/neon-vault/README.md).
+CI проверяет диапазон **2–8 МБ** для распакованного комплекта «игра + SDK» на ПК и подписанного игрового APK для Android. [Запуск и сборка по платформам](games/neon-vault/README.md).
 
 Android AOT остаётся отдельным консольным APK без VM. [Сборка Android](docs/singularity.md#android-aot-native-console-programs). Графические библиотеки [cgui](cgui/) и физики сохранены; старые игры на API удалённой VM не стали автоматически совместимыми.
 

@@ -17,6 +17,8 @@ On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot 
 
 Collect three cells, avoid the patrol, and reach the gate before the oxygen runs out. **WASD / arrows** move, **R** restarts, and **Esc** quits. Ran implements the game simulation and original soundtrack synthesis; C implements the Raylib window, graphics, input and audio bridge.
 
+Desktop: Linux and Windows x86-64. Android: ARM64 and x86-64 with on-screen controls.
+
 On Linux with CMake and X11/OpenGL development packages:
 
 ```sh
@@ -24,7 +26,7 @@ bash tools/package-neon-vault.sh build/singularity-sdk build/neon-vault-release
 ./build/neon-vault-release/game/neon-vault
 ```
 
-CI tests an OpenGL window and enforces a **2–8 MB unpacked game + SDK bundle** including the two music tracks. [Game documentation](games/neon-vault/README.md).
+CI enforces **2–8 MB** for the desktop game + SDK bundle (unpacked) and the signed Android game APK. [Launch, controls and platform build instructions](games/neon-vault/README.md).
 
 Android still supports a [native console APK](docs/singularity.md#android-aot-native-console-programs). The independent C libraries, including [cgui](cgui/), remain. Former VM-based game sources are retained for reference and do not automatically run in the new host.
 

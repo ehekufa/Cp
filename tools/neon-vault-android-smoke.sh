@@ -22,6 +22,14 @@ wait_log() {
         sleep 1
     done
     printf '%s\nMissing Android game log: %s\n' "$log" "$1" >&2
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        local detail
+        detail=$(printf '%s' "$log" | tail -c 4000)
+        detail=${detail//%/%25}
+        detail=${detail//$'\r'/%0D}
+        detail=${detail//$'\n'/%0A}
+        printf '::error title=Missing Android game log (%s)::%s\n' "$1" "$detail"
+    fi
     return 1
 }
 wait_log 'NEON_VAULT: first frame; tracks=2'
