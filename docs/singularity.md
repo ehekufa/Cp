@@ -37,7 +37,7 @@ not parse C headers. Declare the signature in Ran using `unsafe extern "C"`.
 ```
 
 Use only trusted C code and linker inputs. A failed compiler or linker does
-not overwrite a prior output. The [`Neon Vault`](../games/neon-vault) renderer
+not overwrite a prior output. The [`Cloudline`](../games/cloudline) renderer
 is a mixed-source example with a real native library.
 
 ## Android AOT (native console programs)

@@ -149,11 +149,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Build and test the Windows Neon Vault executable
+      - name: Build and test the Windows Cloudline executable
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
-          if ! package_log="$(bash tools/package-neon-vault.sh "$RUNNER_TEMP/singularity-sdk" "$RUNNER_TEMP/neon-vault-release" 2>&1)"; then
+          if ! package_log="$(bash tools/package-cloudline.sh "$RUNNER_TEMP/singularity-sdk" "$RUNNER_TEMP/cloudline-release" 2>&1)"; then
             printf '%s\n' "$package_log"
             detail="$(printf '%s' "$package_log" | tail -c 3000)"
             detail="${detail//%/%25}"
@@ -164,21 +164,21 @@ jobs:
           fi
           printf '%s\n' "$package_log"
           cd "$RUNNER_TEMP"
-          tar -cf neon-vault-windows-x64.tar neon-vault-release
-          size=$(wc -c < neon-vault-windows-x64.tar)
+          tar -cf cloudline-windows-x64.tar cloudline-release
+          size=$(wc -c < cloudline-windows-x64.tar)
           test "$size" -ge 2000000 && test "$size" -le 8000000
 
       - name: Upload the Windows game and SDK
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v6
         with:
-          name: neon-vault-singularity-windows-x64
-          path: ${{ runner.temp }}/neon-vault-windows-x64.tar
+          name: cloudline-singularity-windows-x64
+          path: ${{ runner.temp }}/cloudline-windows-x64.tar
           if-no-files-found: error
           retention-days: 14
 
-  neon-vault:
-    name: Neon Vault native 3D game and 2–8 MB SDK bundle
+  cloudline:
+    name: Cloudline 2D and 3D platformers and 2–8 MB SDK bundle
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -186,24 +186,34 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgl1-mesa-dev libgl1-mesa-dri libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev xvfb xauth
-      - name: Build Singularity and the 3D game with C only
+      - name: Build Singularity and both games with C only
         shell: bash
         run: |
           ./singularity bootstrap "$RUNNER_TEMP/game-sdk"
-          bash tools/package-neon-vault.sh "$RUNNER_TEMP/game-sdk" "$RUNNER_TEMP/neon-vault-release"
+          bash tools/package-cloudline.sh "$RUNNER_TEMP/game-sdk" "$RUNNER_TEMP/cloudline-release"
       - name: Exercise OpenGL rendering and gameplay under Xvfb
         shell: bash
         run: |
-          log="$RUNNER_TEMP/neon-vault-window.log"
-          LIBGL_ALWAYS_SOFTWARE=1 NEON_VAULT_TEST=window xvfb-run -a "$RUNNER_TEMP/neon-vault-release/game/neon-vault" | tee "$log"
-          grep -F 'Neon Vault: native simulation OK' "$log"
-          tar -cf "$RUNNER_TEMP/neon-vault-linux-x64.tar" -C "$RUNNER_TEMP" neon-vault-release
-          size=$(wc -c < "$RUNNER_TEMP/neon-vault-linux-x64.tar")
+          log="$RUNNER_TEMP/cloudline-window.log"
+          mkdir "$RUNNER_TEMP/cloudline-gallery"
+          cd "$RUNNER_TEMP/cloudline-gallery"
+          LIBGL_ALWAYS_SOFTWARE=1 CLOUDLINE_CAPTURE=1 CLOUDLINE_TEST=window xvfb-run -a "$RUNNER_TEMP/cloudline-release/game/cloudline" | tee "$log"
+          grep -F 'Cloudline: both worlds completed' "$log"
+          test -s 01-cloudline.png && test -s 02-skybound.png && test -s 03-lantern-run.png
+          tar -cf "$RUNNER_TEMP/cloudline-linux-x64.tar" -C "$RUNNER_TEMP" cloudline-release
+          size=$(wc -c < "$RUNNER_TEMP/cloudline-linux-x64.tar")
           test "$size" -ge 2000000 && test "$size" -le 8000000
       - uses: actions/upload-artifact@v6
         with:
-          name: neon-vault-singularity-linux-x64
-          path: ${{ runner.temp }}/neon-vault-linux-x64.tar
+          name: cloudline-singularity-linux-x64
+          path: ${{ runner.temp }}/cloudline-linux-x64.tar
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cloudline-screenshots
+          path: ${{ runner.temp }}/cloudline-gallery/*.png
           if-no-files-found: error
           retention-days: 14
 
@@ -254,10 +264,10 @@ jobs:
                   assert all(h[7] >= 16384 for h in headers if h[0] == 1), abi
           PYCODE
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$RUNNER_TEMP/singularity-aot.apk"
-      - name: Build and inspect Neon Vault for Android
+      - name: Build and inspect Cloudline for Android
         shell: bash
         run: |
-          if ! package_log="$(bash tools/package-neon-vault-android.sh "$RUNNER_TEMP/aot-sdk" "$RUNNER_TEMP/neon-vault.apk" 2>&1)"; then
+          if ! package_log="$(bash tools/package-cloudline-android.sh "$RUNNER_TEMP/aot-sdk" "$RUNNER_TEMP/cloudline.apk" 2>&1)"; then
             printf '%s\n' "$package_log"
             detail="$(printf '%s' "$package_log" | tail -c 3000)"
             detail="${detail//%/%25}"
@@ -267,7 +277,7 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$package_log"
-          python3 - "$RUNNER_TEMP/neon-vault.apk" <<'PYCODE'
+          python3 - "$RUNNER_TEMP/cloudline.apk" <<'PYCODE'
           import struct
           import sys
           import zipfile
@@ -275,12 +285,12 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as apk:
               machines = {'arm64-v8a': 183, 'x86_64': 62}
               assert {n for n in apk.namelist() if n.endswith('.so')} == {
-                  f'lib/{abi}/libneon_vault.so' for abi in machines
+                  f'lib/{abi}/libcloudline.so' for abi in machines
               }
               for track in ('vault.wav', 'escape.wav'):
                   assert apk.read(f'assets/{track}')[:4] == b'RIFF'
               for abi, machine in machines.items():
-                  data = apk.read(f'lib/{abi}/libneon_vault.so')
+                  data = apk.read(f'lib/{abi}/libcloudline.so')
                   assert data[:6] == b'\x7fELF\x02\x01', abi
                   assert struct.unpack_from('<HH', data, 16) == (3, machine), abi
                   phoff, = struct.unpack_from('<Q', data, 32)
@@ -289,11 +299,11 @@ jobs:
                   assert all(h[0] != 3 for h in headers), abi
                   assert all(h[7] >= 16384 for h in headers if h[0] == 1), abi
           PYCODE
-      - name: Upload Neon Vault Android APK
+      - name: Upload Cloudline Android APK
         uses: actions/upload-artifact@v6
         with:
-          name: neon-vault-android-debug
-          path: ${{ runner.temp }}/neon-vault.apk
+          name: cloudline-android-debug
+          path: ${{ runner.temp }}/cloudline.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -310,7 +320,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
-          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/neon-vault-android-smoke.sh "$RUNNER_TEMP/neon-vault.apk"
+          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/cloudline-android-smoke.sh "$RUNNER_TEMP/cloudline.apk"
       - name: Upload Singularity Android AOT APK
         uses: actions/upload-artifact@v6
         with:

@@ -22,7 +22,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += ['**/libneon_vault.so']
+            keepDebugSymbols += ['**/libcloudline.so']
         }
     }
     // Keep WAV assets directly seekable by Android's AssetManager.

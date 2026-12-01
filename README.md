@@ -13,20 +13,16 @@
 
 On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot and installs a relocatable SDK under `build/singularity-sdk`. Once installed, `check` and `emit-c` do not invoke `CC`; `build` and `run` use `CC` for generated C and any supplied `--c-source` translation units. [CLI and Android reference](docs/singularity.md) · [Compiler subset and reproducibility](docs/bootstrap.md).
 
-## Neon Vault — native 3D game
+## Cloudline — 3D and 2D platformers
 
-Collect three cells, avoid the patrol, and reach the gate before the oxygen runs out. **WASD / arrows** move, **R** restarts, and **Esc** quits. Ran implements the game simulation and original soundtrack synthesis; C implements the Raylib window, graphics, input and audio bridge.
-
-Desktop: Linux and Windows x86-64. Android: ARM64 and x86-64 with on-screen controls.
-
-On Linux with CMake and X11/OpenGL development packages:
+Cloudline is the playable demo in the root [`main.rn`](main.rn): **Skybound** (3D floating gardens) and **Lantern Run** (2D twilight ridge). Switch using **Worlds** or **1 / 2**; on Android use a thumbstick and a separate jump button. Both games share the same Ran physics, checkpoints and progression. The C/Raylib adapter handles rendering and input.
 
 ```sh
-bash tools/package-neon-vault.sh build/singularity-sdk build/neon-vault-release
-./build/neon-vault-release/game/neon-vault
+bash tools/package-cloudline.sh build/singularity-sdk build/cloudline-release
+./build/cloudline-release/game/cloudline
 ```
 
-CI enforces **2–8 MB** for the desktop game + SDK bundle (unpacked) and the signed Android game APK. [Launch, controls and platform build instructions](games/neon-vault/README.md).
+[Windows and Android builds, controls, and level editing](games/cloudline/README.md). The combined desktop package and the Android game APK each meet a 2–8 MB packaging gate.
 
 Android still supports a [native console APK](docs/singularity.md#android-aot-native-console-programs). The independent C libraries, including [cgui](cgui/), remain. Former VM-based game sources are retained for reference and do not automatically run in the new host.
 

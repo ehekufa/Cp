@@ -1,5 +1,163 @@
+// CLOUDLINE • edit the layouts, jump and game rules here. Units: centimetres.
+// Codes at the C boundary: 0 = game picker, 1 = Skybound, 2 = Lantern Run.
+unsafe extern "C" {
+    fn cl_open() -> i64;
+    fn cl_poll() -> i64;
+    fn cl_steps() -> i64;
+    fn cl_action() -> i64;
+    fn cl_axis(axis: i64) -> i64;
+    fn cl_jump() -> i64;
+    fn cl_pose(x: i64, y: i64, z: i64, dx: i64, dz: i64) -> i64;
+    fn cl_begin(mode: i64, chips: i64, goal: i64, pad: i64) -> i64;
+    fn cl_platform(index: i64, x: i64, h: i64, z: i64, width: i64, depth: i64) -> i64;
+    fn cl_marker(kind: i64, x: i64, y: i64, z: i64) -> i64;
+    fn cl_end() -> i64;
+    fn cl_close() -> i64;
+}
+
+let mut mode = 0;
+let mut px = 0;
+let mut py = 0;
+let mut pz = 0;
+let mut vx = 0;
+let mut vz = 0;
+let mut vy = 0;
+let mut facing_x = 1;
+let mut facing_z = 0;
+let mut coyote = 0;
+let mut buffer = 0;
+let mut landed = 0;
+let mut checkpoint = 0;
+let mut a = false;
+let mut b = false;
+let mut c = false;
+let mut won = false;
+
+fn abs(v: i64) -> i64 { if (v < 0) { return 0 - v; } return v; }
+
+fn approach(v: i64, target: i64, rate: i64) -> i64 {
+    if (abs(target - v) <= rate) { return target; }
+    if (target > v) { return v + rate; }
+    return v - rate;
+}
+
+fn count() -> i64 {
+    let mut n = 0;
+    if (a) { n = n + 1; }
+    if (b) { n = n + 1; }
+    if (c) { n = n + 1; }
+    return n;
+}
+
+fn respawn(platforms: [i64]) {
+    let p = checkpoint * 5;
+    px = platforms[p]; py = platforms[p + 1]; pz = platforms[p + 2];
+    vx = 0; vy = 0; vz = 0; coyote = 6; buffer = 0; landed = checkpoint;
+    facing_x = 1; facing_z = 0;
+    if (mode == 1) { facing_x = 0; facing_z = 0 - 1; }
+}
+
+fn start(to: i64, platforms: [i64]) {
+    mode = to; checkpoint = 0;
+    a = false; b = false; c = false; won = false;
+    respawn(platforms);
+}
+
+// Pickups are placed as x, height of the nearby platform, z.
+fn close_to(markers: [i64], i: i64, radius: i64) -> bool {
+    let dx = px - markers[i];
+    let dz = pz - markers[i + 2];
+    return dx * dx + dz * dz < radius * radius && abs(py - markers[i + 1]) < 95;
+}
+
+fn tick(platforms: [i64], markers: [i64], axis_x: i64, axis_z: i64) {
+    if (won) { return; }
+    let speed = 9;
+    vx = approach(vx, axis_x * speed / 100, 3);
+    vz = approach(vz, axis_z * speed / 100, 3);
+    if (abs(vx) > 0 || abs(vz) > 0) { facing_x = vx; facing_z = vz; }
+    px = px + vx; pz = pz + vz;
+    if (buffer > 0 && coyote > 0) {
+        vy = 19; coyote = 0; buffer = 0;
+    }
+    if (buffer > 0) { buffer = buffer - 1; }
+    if (coyote > 0) { coyote = coyote - 1; }
+    let old_y = py;
+    py = py + vy;
+    vy = vy - 1;
+    landed = 0 - 1;
+    if (vy <= 0) {
+        for (let mut i = 0; i < array_len(platforms); i = i + 5) {
+            let height = platforms[i + 1];
+            if (old_y >= height && py <= height && abs(px - platforms[i]) < platforms[i + 3] / 2 + 13
+                && abs(pz - platforms[i + 2]) < platforms[i + 4] / 2 + 13) {
+                py = height; vy = 0; coyote = 6; landed = i / 5;
+                if (landed == 3) { checkpoint = 3; }
+            }
+        }
+    }
+    if (py < 0 - 430) { respawn(platforms); }
+    if (close_to(markers, 0, 65)) { a = true; }
+    if (close_to(markers, 3, 65)) { b = true; }
+    if (close_to(markers, 6, 65)) { c = true; }
+    if (a && b && c && close_to(markers, 9, 75)) { won = true; }
+}
+
+fn draw(platforms: [i64], markers: [i64]) {
+    let mut goal = 0;
+    if (won) { goal = 1; }
+    let pose = unsafe { cl_pose(px, py, pz, facing_x, facing_z) };
+    let begin = unsafe { cl_begin(mode, count(), goal, landed) };
+    for (let mut i = 0; i < array_len(platforms); i = i + 5) {
+        let island = unsafe { cl_platform(i / 5, platforms[i], platforms[i + 1], platforms[i + 2], platforms[i + 3], platforms[i + 4]) };
+    }
+    if (!a) { let light_a = unsafe { cl_marker(1, markers[0], markers[1], markers[2]) }; }
+    if (!b) { let light_b = unsafe { cl_marker(1, markers[3], markers[4], markers[5]) }; }
+    if (!c) { let light_c = unsafe { cl_marker(1, markers[6], markers[7], markers[8]) }; }
+    let mut gate = 2;
+    if (a && b && c) { gate = 3; }
+    let portal = unsafe { cl_marker(gate, markers[9], markers[10], markers[11]) };
+    let end = unsafe { cl_end() };
+}
+
 fn main() {
-    let answer = 40 + 2;
-    print("Привет, Ran!");
-    print(answer);
+    // x, top y, z, width, depth. Platform #3 is the checkpoint in both games.
+    let sky = [0,0,0,360,300, 0,30,-350,310,200, 130,75,-655,300,215,
+        110,35,-985,385,240, -110,100,-1310,310,180, -185,160,-1605,320,210, 70,110,-1950,500,275];
+    let sky_lights = [0,30,-350, 110,35,-985, -185,160,-1605, 70,110,-1980];
+    let lantern = [0,0,0,420,200, 420,30,0,215,200, 745,95,0,225,200,
+        1080,35,0,260,200, 1450,100,0,220,200, 1770,155,0,220,200, 2150,60,0,360,200];
+    let lantern_lights = [420,30,0, 1080,35,0, 1770,155,0, 2210,60,0];
+
+    mode = 0;
+    let opened = unsafe { cl_open() };
+    if (opened == 0) { return; }
+    defer { let close = unsafe { cl_close() }; }
+    let mut running = unsafe { cl_poll() };
+    while (running != 0) {
+        let action = unsafe { cl_action() };
+        if (action == 1) { start(1, sky); }
+        else if (action == 2) { start(2, lantern); }
+        else if (action == 3) { mode = 0; }
+        else if (action == 4 && mode == 1) { start(1, sky); }
+        else if (action == 4 && mode == 2) { start(2, lantern); }
+        if (mode == 0) {
+            let begin = unsafe { cl_begin(0, 0, 0, 0) };
+            let end = unsafe { cl_end() };
+        } else {
+            let jump = unsafe { cl_jump() };
+            if (jump != 0) { buffer = 7; }
+            let x = unsafe { cl_axis(0) };
+            let mut z = 0;
+            if (mode == 1) { z = unsafe { cl_axis(1) }; }
+            let steps = unsafe { cl_steps() };
+            for (let mut i = 0; i < steps; i = i + 1) {
+                if (mode == 1) { tick(sky, sky_lights, x, z); }
+                else { tick(lantern, lantern_lights, x, z); }
+            }
+            if (mode == 1) { draw(sky, sky_lights); }
+            else { draw(lantern, lantern_lights); }
+        }
+        running = unsafe { cl_poll() };
+    }
 }

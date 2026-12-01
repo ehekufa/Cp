@@ -15,29 +15,30 @@ toolchain=$ndk/build/cmake/android.toolchain.cmake
 [[ -f $toolchain ]] || { printf 'Android NDK toolchain not found: %s\n' "$toolchain" >&2; exit 2; }
 export ANDROID_HOME=$android_sdk
 build_tools=$android_sdk/build-tools/35.0.0
-work=$(mktemp -d "$parent/.neon-vault-android.XXXXXX")
+work=$(mktemp -d "$parent/.cloudline-android.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$work/assets"
-"$sdk/bin/singularity" emit-c "$root/games/neon-vault/main.rn" -o "$work/neon.c"
-assets=$(cd "$work/assets" && "$sdk/bin/singularity" run --check-leaks "$root/games/neon-vault/soundtrack.rn")
+"$sdk/bin/singularity" emit-c "$root/main.rn" -o "$work/neon.c"
+assets=$(cd "$work/assets" && "$sdk/bin/singularity" run --check-leaks "$root/games/cloudline/soundtrack.rn")
 [[ $assets == $'true\ntrue' ]]
+cp -- "$root/games/cloudline/assets/"* "$work/assets/"
 cp -- "$root/LICENSE" "$work/assets/RAN-LICENSE.txt"
 cp -- "$root/third_party/raylib/LICENSE" "$work/assets/RAYLIB-LICENSE.txt"
 for abi in arm64-v8a x86_64; do
-    cmake -S "$root/games/neon-vault/android" -B "$work/$abi" \
+    cmake -S "$root/games/cloudline/android" -B "$work/$abi" \
         -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DANDROID_ABI="$abi" -DANDROID_PLATFORM=23 \
         -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-        -DNEON_GENERATED_C="$work/neon.c" -DNEON_RUNTIME="$sdk/lib/singularity/runtime"
+        -DCLOUDLINE_GENERATED_C="$work/neon.c" -DCLOUDLINE_RUNTIME="$sdk/lib/singularity/runtime"
     cmake --build "$work/$abi" --parallel
     mkdir -p "$work/libs/$abi"
-    cp -- "$work/$abi/libneon_vault.so" "$work/libs/$abi/"
+    cp -- "$work/$abi/libcloudline.so" "$work/libs/$abi/"
 done
 "${GRADLE:-gradle}" -p "$root" --no-daemon --console=plain \
     "-PneonBuildDir=$work/build" "-PneonLibs=$work/libs" "-PneonAssets=$work/assets" \
-    :neon-vault-android:assembleDebug
-apk=$work/build/outputs/apk/debug/neon-vault-android-debug.apk
+    :cloudline-android:assembleDebug
+apk=$work/build/outputs/apk/debug/cloudline-android-debug.apk
 [[ -s $apk ]] || { printf 'Gradle did not produce %s\n' "$apk" >&2; find "$work/build/outputs" -name '*.apk' >&2; exit 1; }
 "$build_tools/apksigner" verify "$apk" || { printf 'APK signature verification failed\n' >&2; exit 1; }
 if ! "$build_tools/zipalign" -c -P 16 4 "$apk"; then
@@ -51,4 +52,4 @@ if (( bytes < 2000000 || bytes > 8000000 )); then
     exit 1
 fi
 mv -f -- "$apk" "$output"
-printf 'Neon Vault Android: %s bytes\n%s\n' "$bytes" "$output"
+printf 'Cloudline Android: %s bytes\n%s\n' "$bytes" "$output"

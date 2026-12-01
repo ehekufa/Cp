@@ -3,7 +3,7 @@
 ## Current architecture
 
 - Singularity is the main CLI. Its compiler is written in Ran, emits C11 and builds successive generations of itself. The portable snapshot and C runtime bootstrap without Cargo, Rust or C++.
-- Neon Vault is an ahead-of-time compiled 3D game, with Ran logic and a narrow C/Raylib presentation layer. Mixed C sources and native libraries can be linked directly by the launcher.
+- Cloudline is an ahead-of-time compiled 3D game, with Ran logic and a narrow C/Raylib presentation layer. Mixed C sources and native libraries can be linked directly by the launcher.
 - Android AOT uses the NDK and a native console APK. Cgui and physics remain independently buildable native libraries. The former VM-dependent GUI hosts and source execution ABI were removed, not silently emulated.
 
 ## Next

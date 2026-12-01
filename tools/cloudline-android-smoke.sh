@@ -33,7 +33,7 @@ wait_log() {
     printf '%s\nMissing Android game log: %s\n' "$log" "$1" >&2
     if [[ ${GITHUB_ACTIONS:-} == true ]]; then
         local detail
-        detail=$( { adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true; printf '%s\n' "$log" | grep -F NEON_VAULT | tail -20; } )
+        detail=$( { adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true; printf '%s\n' "$log" | grep -F CLOUDLINE | tail -20; } )
         detail=${detail//%/%25}
         detail=${detail//$'\r'/%0D}
         detail=${detail//$'\n'/%0A}
@@ -41,16 +41,12 @@ wait_log() {
     fi
     return 1
 }
-wait_log 'NEON_VAULT: first frame; tracks=2'
-# Read the centers of the controls from the rendered viewport rather than
-# hard-coding coordinates that vary with the Android window insets.
-controls=$(adb logcat -d -s 'raylib:I' | sed -nE 's/.* up=([0-9]+),([0-9]+) restart=([0-9]+),([0-9]+).*/\1 \2 \3 \4/p')
-read -r up_x up_y restart_x restart_y <<< "$controls"
-# Inject DOWN and UP separately: `input swipe` floods the native event loop
-# with MOVE events even without movement, and the game can miss the held state.
-# Keep the press held until the actual simulation reports the input result.
+wait_log 'CLOUDLINE: ready tracks=2 art=2'
+line=$(adb logcat -d -s 'raylib:I' | grep -F 'CLOUDLINE: ready')
+pattern='sky=([0-9]+),([0-9]+) lantern=([0-9]+),([0-9]+) menu=([0-9]+),([0-9]+) move=([0-9]+),([0-9]+) jump=([0-9]+),([0-9]+)'
+[[ $line =~ $pattern ]]
+read -r sky_x sky_y lantern_x lantern_y menu_x menu_y move_x move_y jump_x jump_y <<< "${BASH_REMATCH[*]:1}"
 sleep 2
-adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true
 press_until() {
     local x=$1 y=$2 event=$3 status=0
     adb shell input touchscreen motionevent DOWN "$x" "$y"
@@ -58,5 +54,9 @@ press_until() {
     adb shell input touchscreen motionevent UP "$x" "$y"
     return "$status"
 }
-press_until "$up_x" "$up_y" 'NEON_VAULT: cells=1'
-press_until "$restart_x" "$restart_y" 'NEON_VAULT: cells=0'
+press_until "$sky_x" "$sky_y" 'CLOUDLINE: scene=1'
+press_until "$move_x" "$move_y" 'CLOUDLINE: moved scene=1'
+press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=1'
+press_until "$menu_x" "$menu_y" 'CLOUDLINE: scene=0'
+press_until "$lantern_x" "$lantern_y" 'CLOUDLINE: scene=2'
+press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=2'

@@ -5,7 +5,7 @@ The former `ran-raylib` source execution host was removed with the VM.
 remain as reference sources for a future native host; they are not currently
 runnable through `singularity run` or the console Android APK.
 
-The [Neon Vault game](../games/neon-vault) has a separate native Raylib adapter.
+The [Cloudline game](../games/cloudline) has a separate native Raylib adapter.
 
 The independent C GUI library [`cgui`](../cgui), vendored Raylib sources, and
 Box2D/Box3D bridge are retained. Build the cgui and physics libraries with:

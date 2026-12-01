@@ -13,20 +13,16 @@
 
 На Windows используйте Git Bash и MinGW GCC. Первый запуск собирает проверяемый C11-снимок компилятора и устанавливает переносимый SDK в `build/singularity-sdk`. После установки `check` и `emit-c` работают без C-компилятора. `build` и `run` вызывают `CC`: он компилирует и сгенерированный код, и `.c`, указанные через `--c-source`. C-библиотеки можно подключать без переписывания. [Команды и ограничения](docs/singularity.md) · [Самосборка](docs/bootstrap.md).
 
-## Neon Vault — 3D-игра
+## Cloudline — два платформера в одной игре
 
-Собери три энергокапсулы, обходи патруль и доберись до выхода до того, как закончится кислород. **WASD / стрелки** — движение, **R** — заново, **Esc** — выйти. Игровая логика и генератор музыки — на Ran; Raylib и тонкий адаптер ввода, 3D и звука — на C.
-
-Игра собирается для Linux и Windows x86-64, а также для Android (ARM64 и x86-64) с сенсорным управлением.
-
-На Linux с CMake, заголовками X11 и OpenGL:
+В корневом [`main.rn`](main.rn) — **Skybound**, 3D-платформер по парящим садам, и **Lantern Run**, 2D-платформер по сумеречному хребту. Переключение через **Worlds** или **1 / 2**. На Android — аналоговый джойстик и отдельная кнопка прыжка. Уровни, движение, столкновения и контрольные точки меняются в `main.rn`; графика и ввод — в C/Raylib.
 
 ```sh
-bash tools/package-neon-vault.sh build/singularity-sdk build/neon-vault-release
-./build/neon-vault-release/game/neon-vault
+bash tools/package-cloudline.sh build/singularity-sdk build/cloudline-release
+./build/cloudline-release/game/cloudline
 ```
 
-CI проверяет диапазон **2–8 МБ** для распакованного комплекта «игра + SDK» на ПК и подписанного игрового APK для Android. [Запуск и сборка по платформам](games/neon-vault/README.md).
+[Запуск на Windows и Android, управление и редактирование уровней](games/cloudline/README.md). Лимит **2–8 МБ** проверяется для распакованного настольного комплекта и для игрового APK.
 
 Android AOT остаётся отдельным консольным APK без VM. [Сборка Android](docs/singularity.md#android-aot-native-console-programs). Графические библиотеки [cgui](cgui/) и физики сохранены; старые игры на API удалённой VM не стали автоматически совместимыми.
 
