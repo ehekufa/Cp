@@ -41,7 +41,7 @@ wait_log() {
     fi
     return 1
 }
-wait_log 'CLOUDLINE: ready tracks=2 art=2'
+wait_log 'CLOUDLINE: ready tracks=2 art=3'
 line=$(adb logcat -d -s 'raylib:I' | grep -F 'CLOUDLINE: ready')
 pattern='sky=([0-9]+),([0-9]+) lantern=([0-9]+),([0-9]+) menu=([0-9]+),([0-9]+) move=([0-9]+),([0-9]+) jump=([0-9]+),([0-9]+)'
 [[ $line =~ $pattern ]]

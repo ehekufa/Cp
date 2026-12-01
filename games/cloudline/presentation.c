@@ -17,8 +17,8 @@ static bool held_jump, held_menu;
 static float U,T,accumulator,side_cam,cam_x,cam_y,cam_z;
 static Vector2 axis, stick;
 static Vector3 pos,dir,last_pos;
-static Texture2D cover,ridge_art;
-static Font face;
+static Texture2D cover,ridge_art,sky_art;
+static Font face,small_face;
 static Music music[2];
 static unsigned char *music_bytes[2];
 static unsigned char *asset(const char *name,int *size) {
@@ -40,8 +40,9 @@ static unsigned rnd(unsigned x) {x ^= x>>16; x *= 0x7feb352dU; x ^= x>>15; x *= 
 static float randf(unsigned x) {return (rnd(x)&0xffff)/65535.f;}
 static float length(Vector2 p) {return sqrtf(p.x*p.x+p.y*p.y);}
 static Vector2 limit(Vector2 p) {float l=length(p); if(l>1){p.x/=l;p.y/=l;} return p;}
-static void text(const char *s,float x,float y,float size,Color c) {DrawTextEx(face,s,(Vector2){x,y},size*U,.45f*U,c);}
-static float width(const char *s,float size) {return MeasureTextEx(face,s,size*U,.45f*U).x;}
+static Font text_face(float size) {return size*U<43?small_face:face;}
+static void text(const char *s,float x,float y,float size,Color c) {DrawTextEx(text_face(size),s,(Vector2){x,y},size*U,.45f*U,c);}
+static float width(const char *s,float size) {return MeasureTextEx(text_face(size),s,size*U,.45f*U).x;}
 static void center(const char *s,float x,float y,float size,Color c) {text(s,x-width(s,size)/2,y,size,c);}
 static void panel(Rectangle r,Color bg,Color rim) {DrawRectangleRounded(r,.22f,12,bg);DrawRectangleRoundedLinesEx(r,.22f,12,1.2f*U,rim);}
 static void photo(Texture2D tex,Rectangle dst,float pan) {
@@ -149,13 +150,20 @@ int64_t cl_open(void) {
     SetTargetFPS(test?0:60);
     int n=0;
     unsigned char *f=asset("SpaceGrotesk-Bold.ttf",&n);
-    face=f?LoadFontFromMemory(".ttf",f,n,112,NULL,0):GetFontDefault();
-    if(f)UnloadFileData(f);
+    face=small_face=GetFontDefault();
+    if(f){
+        face=LoadFontFromMemory(".ttf",f,n,112,NULL,0);
+        small_face=LoadFontFromMemory(".ttf",f,n,36,NULL,0);
+        UnloadFileData(f);
+    }
     if(!IsFontValid(face))face=GetFontDefault();
+    if(!IsFontValid(small_face))small_face=GetFontDefault();
     SetTextureFilter(face.texture,TEXTURE_FILTER_BILINEAR);
-    const char *art[]={"cover.jpg","ridge.jpg"};
-    Texture2D *textures[]={&cover,&ridge_art};
-    for(int i=0;i<2;++i){
+    SetTextureFilter(small_face.texture,TEXTURE_FILTER_BILINEAR);
+    const char *art[]={"cover.jpg","ridge.jpg","sky.jpg"};
+    Texture2D *textures[]={&cover,&ridge_art,&sky_art};
+    for(int i=0;i<3;++i){
+        *textures[i]=(Texture2D){0};
         f=asset(art[i],&n);
         if(!f)continue;
         Image img=LoadImageFromMemory(".jpg",f,n);
@@ -250,24 +258,16 @@ static void picker(void) {
     }
     if(!mobile())text("1 / 2   SELECT A WORLD",W-239*U,H-28*U,13,Fade(cream,.8f));
 }
-static void cloud(float x,float y,float s,Color c) {
-    DrawEllipse((int)x,(int)y,s,s*.23f,c);
-    DrawEllipse((int)(x-s*.34f),(int)(y-s*.09f),s*.52f,s*.23f,c);
-    DrawEllipse((int)(x+s*.24f),(int)(y-s*.16f),s*.55f,s*.25f,c);
-}
 static void sky(void) {
-    DrawRectangleGradientV(0,0,W,H,(Color){63,75,133,255},(Color){255,194,162,255});
-    Vector2 sun={W*.79f,H*.18f};
-    DrawCircleGradient((int)sun.x,(int)sun.y,155*U,Fade(gold,.38f),Fade(gold,0));
-    DrawCircleV(sun,40*U,(Color){255,234,179,255});
-    DrawCircleLinesV(sun,60*U,Fade(cream,.5f));
-    DrawCircleLinesV(sun,70*U,Fade(cream,.18f));
-    for(unsigned i=0;i<30;++i) {
-        float x=fmodf(randf(i*3)*W+T*(2+(i%3))+.12f*W,W*1.3f)-.15f*W;
-        float y=H*(.45f+.53f*randf(i*3+1));
-        cloud(x,y,(43+161*randf(i*3+2))*U,Fade(i%2?cream:lilac,.10f+.19f*randf(i+91)));
+    if(sky_art.id){
+        float bleed=H*.054f;
+        photo(sky_art,(Rectangle){-bleed,-bleed,W+bleed*2,H+bleed*2},.51f+.28f*sinf(cam_x*.17f));
+        DrawRectangleGradientV(0,0,W,(int)(H*.23f),Fade(ink,.44f),BLANK);
+    } else DrawRectangleGradientV(0,0,W,H,(Color){63,75,133,255},(Color){255,194,162,255});
+    for(unsigned i=0;i<34;++i){
+        float y=H*.67f*randf(i*2+121),x=fmodf(W*randf(i*2+120)+T*(1+i%4),W);
+        DrawCircleV((Vector2){x,y},(1+randf(i+181))*U,Fade(cream,.31f+.26f*sinf(T+i)));
     }
-    for(unsigned i=0;i<37;++i){float y=H*.72f*randf(i*2+121);DrawCircleV((Vector2){W*randf(i*2+120),y},(1+randf(i+181))*U,Fade(cream,.25f+.32f*sinf(T+i)));}
 }
 static void ridge(void) {
     photo(ridge_art,(Rectangle){0,0,W,H},.15f+.72f*clampf(pos.x/22,0,1));
@@ -309,12 +309,6 @@ int64_t cl_begin(int64_t mode,int64_t chips,int64_t goal,int64_t p) {
     cam_z=snap?pos.z:mix(cam_z,pos.z,.11f);
     Camera3D cam={{cam_x+2.35f,cam_y+4.7f,cam_z+6.9f},{cam_x,cam_y+.30f,cam_z-4.3f},{0,1,0},51,CAMERA_PERSPECTIVE};
     BeginMode3D(cam);
-    for(unsigned i=0;i<18;++i){
-        float x=(randf(i+312)-.5f)*47,z=-3-randf(i+243)*42;
-        float f=1.2f+2.3f*randf(i+512);
-        Vector3 b={x+sinf(T*.13f+i),-3.1f-randf(i+582)*3,z};
-        DrawSphereEx(b,f,3,6,Fade((Color){255,223,205,255},.17f));
-    }
     return 0;
 }
 
@@ -517,7 +511,7 @@ static void hud(void){
     Rectangle m=menu_button();panel(m,Fade(ink,.79f),Fade(lilac,.62f));
     center("WORLDS",m.x+m.width/2,m.y+10*U,17,cream);
     center(view==1?"01  /  SKYBOUND":"02  /  LANTERN RUN",W/2.f,22*U,25,cream);
-    center(view==1?"The floating gardens":"The twilight ridge",W/2.f,54*U,16,Fade(cream,.85f));
+    center("Collect three lights and find the portal",W/2.f,54*U,16,Fade(cream,.89f));
     Rectangle s={W-155*U,17*U,135*U,52*U};panel(s,Fade(ink,.79f),Fade(gold,.52f));
     for(int i=0;i<3;++i)DrawPoly((Vector2){s.x+(22+i*22)*U,s.y+s.height/2},4,7.5f*U,0,i<shards?gold:Fade(lilac,.32f));
     text(TextFormat("%d/3",shards),s.x+91*U,s.y+15*U,16,cream);
@@ -539,7 +533,7 @@ int64_t cl_end(void){
     if(mobile()&&!log_shown) {
         log_shown=1;
         Rectangle a=card(1),b=card(2),m=menu_button();Vector2 o=joy_center(),j=jump_center();
-        TraceLog(LOG_INFO,"CLOUDLINE: ready tracks=%d art=%d sky=%d,%d lantern=%d,%d menu=%d,%d move=%d,%d jump=%d,%d",tracks,(cover.id!=0)+(ridge_art.id!=0),
+        TraceLog(LOG_INFO,"CLOUDLINE: ready tracks=%d art=%d sky=%d,%d lantern=%d,%d menu=%d,%d move=%d,%d jump=%d,%d",tracks,(cover.id!=0)+(ridge_art.id!=0)+(sky_art.id!=0),
                  (int)(a.x+a.width/2),(int)(a.y+a.height/2),(int)(b.x+b.width/2),(int)(b.y+b.height/2),
                  (int)(m.x+m.width/2),(int)(m.y+m.height/2),(int)o.x,(int)(o.y-joy_radius()*.82f),(int)j.x,(int)j.y);
     }
@@ -556,6 +550,8 @@ int64_t cl_close(void){
     if(sounds){for(int i=0;i<2;++i){if(got_tracks[i])UnloadMusicStream(music[i]);if(music_bytes[i])UnloadFileData(music_bytes[i]);}CloseAudioDevice();}
     if(cover.id)UnloadTexture(cover);
     if(ridge_art.id)UnloadTexture(ridge_art);
+    if(sky_art.id)UnloadTexture(sky_art);
     if(face.texture.id!=GetFontDefault().texture.id)UnloadFont(face);
+    if(small_face.texture.id!=GetFontDefault().texture.id)UnloadFont(small_face);
     CloseWindow();return 0;
 }
