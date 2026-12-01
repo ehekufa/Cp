@@ -2,14 +2,23 @@
 set -euo pipefail
 if [[ $# != 1 ]]; then printf 'Usage: %s <game.apk>\n' "$0" >&2; exit 2; fi
 app=dev.ran.neonvault
+immersive=$(adb shell settings get secure immersive_mode_confirmations | tr -d '\r')
 cleanup() {
     adb shell am force-stop "$app" >/dev/null 2>&1 || true
     adb shell wm size reset >/dev/null 2>&1 || true
+    if [[ $immersive == null ]]; then
+        adb shell settings delete secure immersive_mode_confirmations >/dev/null 2>&1 || true
+    else
+        adb shell settings put secure immersive_mode_confirmations "$immersive" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 adb install -r "$1"
 adb shell wm size 540x960
 adb shell input keyevent 82
+# A fresh emulator shows the system's first-use fullscreen tutorial on top
+# of the game. Acknowledge it before launch, then restore the setting on exit.
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb logcat -c
 adb shell am start -W -n "$app/.VaultActivity"
 
