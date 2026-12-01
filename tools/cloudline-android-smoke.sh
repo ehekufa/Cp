@@ -46,6 +46,10 @@ line=$(adb logcat -d -s 'raylib:I' | grep -F 'CLOUDLINE: ready')
 pattern='sky=([0-9]+),([0-9]+) lantern=([0-9]+),([0-9]+) menu=([0-9]+),([0-9]+) move=([0-9]+),([0-9]+) jump=([0-9]+),([0-9]+)'
 [[ $line =~ $pattern ]]
 read -r sky_x sky_y lantern_x lantern_y menu_x menu_y move_x move_y jump_x jump_y <<< "${BASH_REMATCH[*]:1}"
+if (( sky_x < 40 || lantern_y < 100 || jump_x < 200 )); then
+    printf '::error title=Invalid Android game viewport::%s\n' "$line"
+    exit 1
+fi
 sleep 2
 press_until() {
     local x=$1 y=$2 event=$3 status=0

@@ -139,7 +139,10 @@ int64_t cl_open(void) {
     held_menu=held_jump=false; accumulator=T=0;
     if(headless)return 1;
 #if defined(__ANDROID__)
-    InitWindow(0,0,"Cloudline");
+    // Give the Android backend a stable logical viewport even when the first
+    // NativeActivity surface has not yet reported its final dimensions.
+    // Raylib scales it (including touch coordinates) to the physical display.
+    InitWindow(960,540,"Cloudline");
 #else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE|FLAG_MSAA_4X_HINT);
     InitWindow(W,H,"Cloudline - Two little platformers");
