@@ -20,7 +20,7 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$work/assets"
-"$sdk/bin/singularity" emit-c "$root/main.rn" -o "$work/neon.c"
+"$sdk/bin/singularity" emit-c "$root/main.rn" -o "$work/generated.c"
 assets=$(cd "$work/assets" && "$sdk/bin/singularity" run --check-leaks "$root/games/cloudline/soundtrack.rn")
 [[ $assets == $'true\ntrue' ]]
 cp -- "$root/games/cloudline/assets/"* "$work/assets/"
@@ -30,13 +30,13 @@ for abi in arm64-v8a x86_64; do
     cmake -S "$root/games/cloudline/android" -B "$work/$abi" \
         -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DANDROID_ABI="$abi" -DANDROID_PLATFORM=23 \
         -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-        -DCLOUDLINE_GENERATED_C="$work/neon.c" -DCLOUDLINE_RUNTIME="$sdk/lib/singularity/runtime"
+        -DCLOUDLINE_GENERATED_C="$work/generated.c" -DCLOUDLINE_RUNTIME="$sdk/lib/singularity/runtime"
     cmake --build "$work/$abi" --parallel
     mkdir -p "$work/libs/$abi"
     cp -- "$work/$abi/libcloudline.so" "$work/libs/$abi/"
 done
 "${GRADLE:-gradle}" -p "$root" --no-daemon --console=plain \
-    "-PneonBuildDir=$work/build" "-PneonLibs=$work/libs" "-PneonAssets=$work/assets" \
+    "-PcloudlineBuildDir=$work/build" "-PcloudlineLibs=$work/libs" "-PcloudlineAssets=$work/assets" \
     :cloudline-android:assembleDebug
 apk=$work/build/outputs/apk/debug/cloudline-android-debug.apk
 [[ -s $apk ]] || { printf 'Gradle did not produce %s\n' "$apk" >&2; find "$work/build/outputs" -name '*.apk' >&2; exit 1; }

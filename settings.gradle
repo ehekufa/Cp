@@ -13,7 +13,7 @@ rootProject.name = "RnH26NY"
 if (providers.gradleProperty('ranAotLibs').isPresent()) {
     include(':android-aot')
 }
-if (providers.gradleProperty('neonLibs').isPresent()) {
+if (providers.gradleProperty('cloudlineLibs').isPresent()) {
     include(':cloudline-android')
     project(':cloudline-android').projectDir = file('games/cloudline/android')
 }
