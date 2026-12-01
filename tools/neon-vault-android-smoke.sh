@@ -24,7 +24,7 @@ wait_log() {
     printf '%s\nMissing Android game log: %s\n' "$log" "$1" >&2
     if [[ ${GITHUB_ACTIONS:-} == true ]]; then
         local detail
-        detail=$(printf '%s' "$log" | tail -c 4000)
+        detail=$( { adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true; printf '%s\n' "$log" | grep -F NEON_VAULT | tail -20; } )
         detail=${detail//%/%25}
         detail=${detail//$'\r'/%0D}
         detail=${detail//$'\n'/%0A}
@@ -37,9 +37,17 @@ wait_log 'NEON_VAULT: first frame; tracks=2'
 # hard-coding coordinates that vary with the Android window insets.
 controls=$(adb logcat -d -s 'raylib:I' | sed -nE 's/.* up=([0-9]+),([0-9]+) restart=([0-9]+),([0-9]+).*/\1 \2 \3 \4/p')
 read -r up_x up_y restart_x restart_y <<< "$controls"
-# Let the launch animation finish and the activity receive touch focus.
+# Inject DOWN and UP separately: `input swipe` floods the native event loop
+# with MOVE events even without movement, and the game can miss the held state.
+# Keep the press held until the actual simulation reports the input result.
 sleep 2
-adb shell input touchscreen swipe "$up_x" "$up_y" "$up_x" "$up_y" 5500
-wait_log 'NEON_VAULT: cells=1'
-adb shell input touchscreen swipe "$restart_x" "$restart_y" "$restart_x" "$restart_y" 1000
-wait_log 'NEON_VAULT: cells=0'
+adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true
+press_until() {
+    local x=$1 y=$2 event=$3 status=0
+    adb shell input touchscreen motionevent DOWN "$x" "$y"
+    wait_log "$event" || status=$?
+    adb shell input touchscreen motionevent UP "$x" "$y"
+    return "$status"
+}
+press_until "$up_x" "$up_y" 'NEON_VAULT: cells=1'
+press_until "$restart_x" "$restart_y" 'NEON_VAULT: cells=0'

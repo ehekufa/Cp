@@ -35,7 +35,7 @@ static void sample_touch(void) {
     int count = GetTouchPointCount();
     if (count && !touch_count) {
         Vector2 point = GetTouchPosition(0);
-        TraceLog(LOG_DEBUG, "NEON_VAULT: touch x=%.0f y=%.0f", point.x, point.y);
+        TraceLog(LOG_INFO, "NEON_VAULT: touch x=%.0f y=%.0f", point.x, point.y);
     }
     touch_count = count;
     for (int i = 0; i < count; ++i) {
