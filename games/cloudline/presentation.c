@@ -6,16 +6,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#include <stdatomic.h>
+#endif
 
 #define PI_F 3.141592654f
 #define TAU (PI_F*2)
 static const Color ink={19,25,52,255}, cream={255,243,213,255}, mint={128,243,213,255};
 static const Color coral={255,113,117,255}, gold={255,205,114,255}, lilac={177,169,247,255};
 static int W,H,frame,view,previous,choice,jump,headless,test,step_count,tracks,playing,won,shards,pad;
-static int sounds, got_tracks[2], log_pose, log_jump, log_shown, joy_id=-1;
-static bool held_jump, held_menu;
+static int sounds, got_tracks[2], log_pose, log_jump, log_shown;
 static float U,T,accumulator,side_cam,cam_x,cam_y,cam_z;
-static Vector2 axis, stick;
+static Vector2 axis;
 static Vector3 pos,dir,last_pos;
 static Texture2D cover,ridge_art,sky_art;
 static Font face,small_face;
@@ -57,9 +60,6 @@ static Rectangle card(int n) {
 }
 static Rectangle menu_button(void) {return (Rectangle){22*U,17*U,110*U,45*U};}
 static Rectangle next_button(void) {return (Rectangle){W*.5f-113*U,H*.54f+46*U,226*U,52*U};}
-static Vector2 joy_center(void) {return (Vector2){97*U,H-93*U};}
-static Vector2 jump_center(void) {return (Vector2){W-96*U,H-90*U};}
-static float joy_radius(void) {return 62*U;}
 static bool in(Vector2 p,Rectangle r) {return CheckCollisionPointRec(p,r);}
 static bool mobile(void) {
 #if defined(__ANDROID__)
@@ -68,33 +68,34 @@ static bool mobile(void) {
     return false;
 #endif
 }
-static bool touch_point(int id,Vector2 *p) {
-    int n=GetTouchPointCount();
-    for(int i=0;i<n && i<10;++i) if(GetTouchPointId(i)==id){*p=GetTouchPosition(i);return true;}
-    return false;
+
+#ifdef __ANDROID__
+// The native game and the Android UI run on separate threads. The Java layer
+// publishes axes as one word and latches button edges until Ran consumes them.
+static atomic_uint ui_frame, ui_size;
+static atomic_uint ui_axes = 100 | (100u << 8);
+static atomic_int ui_choice, ui_jump;
+JNIEXPORT void JNICALL Java_dev_ran_neonvault_VaultActivity_nativeViewport(JNIEnv *e,jclass c,jint w,jint h) {
+    (void)e;(void)c;
+    if(w<160 || h<100 || w>12000 || h>12000)return;
+    double scale=fmin(1,fmin(1920.0/w,1080.0/h));
+    unsigned width=(unsigned)lround(w*scale),height=(unsigned)lround(h*scale);
+    atomic_store(&ui_size,width | (height<<16));
 }
-static void touch_input(void) {
-    bool menu=false, fire=false, next=false;
-    int n=GetTouchPointCount();
-    Vector2 o=joy_center(), j=jump_center(), k={0};
-    if (joy_id>=0 && !touch_point(joy_id,&k)) joy_id=-1;
-    for(int i=0;i<n && i<10;++i) {
-        Vector2 p=GetTouchPosition(i);
-        if(view==0){if(!held_menu) for(int m=1;m<=2;++m) if(in(p,card(m))) choice=m;menu=true;continue;}
-        if(in(p,menu_button())) menu=true;
-        if(won && in(p,next_button())) next=true;
-        if(CheckCollisionPointCircle(p,j,52*U)) fire=true;
-        if(!won && joy_id<0 && CheckCollisionPointCircle(p,o,joy_radius()*1.25f)) {joy_id=GetTouchPointId(i);k=p;}
-    }
-    if(view && !held_menu) {if(menu) choice=3; else if(next) choice=view==1?2:1;}
-    held_menu=menu||next;
-    jump=fire&&!held_jump; held_jump=fire;
-    if(view && joy_id>=0) {
-        stick=limit((Vector2){(k.x-o.x)/joy_radius(),(k.y-o.y)/joy_radius()});
-        float l=length(stick);
-        if(l>.14f){float gain=(l-.14f)/(.86f*l);axis=(Vector2){stick.x*gain,stick.y*gain};}
-    }
+JNIEXPORT jint JNICALL Java_dev_ran_neonvault_VaultActivity_nativeFrame(JNIEnv *e,jclass c) {
+    (void)e;(void)c;return (jint)atomic_load(&ui_frame);
 }
+JNIEXPORT void JNICALL Java_dev_ran_neonvault_VaultActivity_nativeStick(JNIEnv *e,jclass c,jint x,jint y) {
+    (void)e;(void)c;
+    if(x< -100||x>100||y< -100||y>100)return;
+    atomic_store(&ui_axes,(unsigned)(x+100)|((unsigned)(y+100)<<8));
+}
+JNIEXPORT void JNICALL Java_dev_ran_neonvault_VaultActivity_nativeAction(JNIEnv *e,jclass c,jint action) {
+    (void)e;(void)c;
+    if(action==6)atomic_store(&ui_jump,1);
+    else if(action>=1&&action<=4)atomic_store(&ui_choice,action);
+}
+#endif
 
 // Scripted path through both actual Ran simulations. Coordinates are test waypoints,
 // not alternate physics, pickups, progress, or levels.
@@ -134,21 +135,27 @@ int64_t cl_open(void) {
     headless=m && strcmp(m,"headless")==0;
     test=headless || (m && strcmp(m,"window")==0);
     gallery=test && !headless && getenv("CLOUDLINE_CAPTURE")!=NULL;
-    W=1280;H=720;U=1;joy_id=-1;
+    W=1280;H=720;U=1;
     view=previous=frame=leg=leap=fall_test=won=shards=completed=log_pose=log_jump=log_shown=0;
-    held_menu=held_jump=false; accumulator=T=0;
+    accumulator=T=0;
     if(headless)return 1;
 #if defined(__ANDROID__)
-    // Give the Android backend a stable logical viewport even when the first
-    // NativeActivity surface has not yet reported its final dimensions.
-    // Raylib scales it (including touch coordinates) to the physical display.
-    InitWindow(960,540,"Cloudline");
+    atomic_store(&ui_frame,0);
+    atomic_store(&ui_axes,100 | (100u<<8));
+    atomic_store(&ui_choice,0);atomic_store(&ui_jump,0);
+    unsigned size=atomic_load(&ui_size);
+    W=size ? (int)(size&65535u) : 960;
+    H=size ? (int)(size>>16) : 540;
+    InitWindow(W,H,"Cloudline");
 #else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE|FLAG_MSAA_4X_HINT);
     InitWindow(W,H,"Cloudline - Two little platformers");
     if(IsWindowReady()) SetWindowMinSize(720,450);
 #endif
     if(!IsWindowReady()) return 0;
+    // GLES can expose only a 16-bit depth buffer. A tight frustum keeps the
+    // islands, visor and other near-coplanar details from fighting for depth.
+    rlSetClipPlanes(.35,65.0);
     SetExitKey(KEY_NULL);
     SetTargetFPS(test?0:60);
     int n=0;
@@ -172,7 +179,10 @@ int64_t cl_open(void) {
         Image img=LoadImageFromMemory(".jpg",f,n);
         if(IsImageValid(img)){*textures[i]=LoadTextureFromImage(img);UnloadImage(img);}
         UnloadFileData(f);
-        if(textures[i]->id)SetTextureFilter(*textures[i],TEXTURE_FILTER_BILINEAR);
+        if(textures[i]->id) {
+            GenTextureMipmaps(textures[i]);
+            SetTextureFilter(*textures[i],TEXTURE_FILTER_TRILINEAR);
+        }
     }
     playing=-1;tracks=0;
     if(!test)InitAudioDevice();
@@ -190,7 +200,7 @@ int64_t cl_open(void) {
     return 1;
 }
 int64_t cl_poll(void) {
-    ++frame;choice=jump=0;axis=(Vector2){0};stick=(Vector2){0};
+    ++frame;choice=jump=0;axis=(Vector2){0};
     if(test){
         expect(frame<1400,"tour timed out");
         if(completed==3)return 0;
@@ -206,7 +216,12 @@ int64_t cl_poll(void) {
     step_count=(int)(accumulator*60);
     accumulator-=step_count/60.f;
     if(step_count>5)step_count=5;
-    if(mobile())touch_input();
+#ifdef __ANDROID__
+    unsigned a=atomic_load(&ui_axes);
+    axis=(Vector2){((int)(a&255)-100)*.01f,((int)(a>>8)-100)*.01f};
+    choice=atomic_exchange(&ui_choice,0);
+    jump=atomic_exchange(&ui_jump,0);
+#endif
     if(IsKeyPressed(KEY_ESCAPE)||IsKeyPressed(KEY_BACK)||IsKeyPressed(KEY_TAB)){
         if(!view && !IsKeyPressed(KEY_TAB))return 0;
         choice=3;
@@ -298,13 +313,17 @@ int64_t cl_begin(int64_t mode,int64_t chips,int64_t goal,int64_t p) {
         if(playing!=next){if(playing>=0&&got_tracks[playing])StopMusicStream(music[playing]);playing=next;if(got_tracks[next])PlayMusicStream(music[next]);}
         if(got_tracks[next])UpdateMusicStream(music[next]);
     }
-    if(mobile()&&view!=previous){joy_id=-1;log_pose=log_jump=0;TraceLog(LOG_INFO,"CLOUDLINE: scene=%d",view);}
+    if(mobile()&&view!=previous){log_pose=log_jump=0;TraceLog(LOG_INFO,"CLOUDLINE: scene=%d",view);}
     if(view && mobile() && !log_pose && (fabsf(pos.x)>.28f || fabsf(pos.z)>.28f)) { log_pose=1;TraceLog(LOG_INFO,"CLOUDLINE: moved scene=%d",view); }
     if(view && mobile() && !log_jump && pad<0 && (pos.y-last_pos.y)>.07f){log_jump=1;TraceLog(LOG_INFO,"CLOUDLINE: jumped scene=%d",view);}
     bool snap=view!=previous || choice==4 || fabsf(last_pos.x-pos.x)+fabsf(last_pos.z-pos.z)>3.8f;
     last_pos=pos;
     BeginDrawing();ClearBackground(ink);
-    if(!view){picker();return 0;}
+    if(!view){
+        if(mobile())photo(cover,(Rectangle){0,0,W,H},.68f);
+        else picker();
+        return 0;
+    }
     if(view==2){side_cam=snap?pos.x:mix(side_cam,pos.x,.12f);ridge();return 0;}
     sky();
     cam_x=snap?pos.x:mix(cam_x,pos.x,.09f);
@@ -342,7 +361,7 @@ static void island(int id,float x,float y,float z,float w,float d) {
     }
     for(int i=0;i<7;++i){
         float f=(i-3)/7.f;
-        DrawLine3D(location(x+w*f,y+.004f,z-d*.41f),location(x+w*f,y+.004f,z+d*.41f),Fade((Color){239,255,230,255},.12f));
+        DrawLine3D(location(x+w*f,y+.018f,z-d*.41f),location(x+w*f,y+.018f,z+d*.41f),Fade((Color){239,255,230,255},.12f));
     }
     for(int i=0;i<13;++i){
         unsigned seed=(unsigned)(773*id+4*i);
@@ -357,7 +376,7 @@ static void island(int id,float x,float y,float z,float w,float d) {
         DrawSphereEx(location(x0,y+.40f,z0),.115f,4,8,id==3?mint:gold);
         // The thin waterfalls are purely decorative.
         if(id%2==1){
-            float x1=x-a*.84f,z1=z-b*.28f;
+            float x1=x-a-.055f,z1=z-b*.28f;
             // Vertical faceted cascade from the rim. Fade with height in separate strips.
             for(int i=0;i<5;++i){
                 float h0=y-i*.35f,h1=h0-.35f;
@@ -490,25 +509,10 @@ static void hero2(void){
 }
 
 static void controls(void){
-    if(!mobile()){
-        const char *help=view==1?"WASD / ARROWS   Move     SPACE   Jump     TAB   Worlds":"A D / ARROWS   Move     SPACE   Jump     TAB   Worlds";
-        float w=width(help,16)+37*U;
-        panel((Rectangle){W/2.f-w/2,H-56*U,w,36*U},Fade(ink,.79f),Fade(lilac,.5f));
-        center(help,W/2.f,H-49*U,16,cream);return;
-    }
-    Vector2 o=joy_center(),j=jump_center();float r=joy_radius();
-    DrawCircleV(o,r,Fade(ink,.72f));
-    DrawCircleLinesV(o,r,Fade(cream,.62f));
-    DrawCircleLinesV(o,r*.72f,Fade(cream,.33f));
-    for(int i=0;i<4;++i){if(view==2&&i%2)continue;
-        float a=TAU*i/4;DrawCircleV((Vector2){o.x+cosf(a)*r*.82f,o.y+sinf(a)*r*.82f},3*U,Fade(mint,.77f));}
-    Vector2 knob={o.x+stick.x*r*.78f,o.y+stick.y*r*.78f};
-    DrawCircleV(knob,26*U,Fade(mint,.77f));DrawCircleLinesV(knob,26*U,cream);
-    DrawCircleV(j,51*U,Fade(ink,.78f));DrawCircleLinesV(j,51*U,Fade(gold,.90f));
-    DrawCircleV(j,42*U,Fade(gold,held_jump?.55f:.17f));
-    DrawLineEx((Vector2){j.x-8*U,j.y-3*U},(Vector2){j.x,j.y-12*U},2.5f*U,gold);
-    DrawLineEx((Vector2){j.x,j.y-12*U},(Vector2){j.x+8*U,j.y-3*U},2.5f*U,gold);
-    center("JUMP",j.x,j.y+7*U,16,cream);
+    const char *help=view==1?"WASD / ARROWS   Move     SPACE   Jump     TAB   Worlds":"A D / ARROWS   Move     SPACE   Jump     TAB   Worlds";
+    float w=width(help,16)+37*U;
+    panel((Rectangle){W/2.f-w/2,H-56*U,w,36*U},Fade(ink,.79f),Fade(lilac,.5f));
+    center(help,W/2.f,H-49*U,16,cream);
 }
 static void hud(void){
     Rectangle m=menu_button();panel(m,Fade(ink,.79f),Fade(lilac,.62f));
@@ -531,14 +535,15 @@ int64_t cl_end(void){
     if(headless)return 0;
     if(view==1){hero3();EndMode3D();}
     if(view==2)hero2();
-    if(view)hud();
+    if(view&&!mobile())hud();
     EndDrawing();
+#ifdef __ANDROID__
+    atomic_store(&ui_frame,(unsigned)(32|view|(shards<<2)|(won<<4)));
+#endif
     if(mobile()&&!log_shown) {
         log_shown=1;
-        Rectangle a=card(1),b=card(2),m=menu_button();Vector2 o=joy_center(),j=jump_center();
-        TraceLog(LOG_INFO,"CLOUDLINE: ready tracks=%d art=%d sky=%d,%d lantern=%d,%d menu=%d,%d move=%d,%d jump=%d,%d",tracks,(cover.id!=0)+(ridge_art.id!=0)+(sky_art.id!=0),
-                 (int)(a.x+a.width/2),(int)(a.y+a.height/2),(int)(b.x+b.width/2),(int)(b.y+b.height/2),
-                 (int)(m.x+m.width/2),(int)(m.y+m.height/2),(int)o.x,(int)(o.y-joy_radius()*.82f),(int)j.x,(int)j.y);
+        TraceLog(LOG_INFO,"CLOUDLINE: ready tracks=%d art=%d viewport=%dx%d",tracks,
+                 (cover.id!=0)+(ridge_art.id!=0)+(sky_art.id!=0),W,H);
     }
     if(gallery){
         if(frame==1)TakeScreenshot("01-cloudline.png");
@@ -556,5 +561,8 @@ int64_t cl_close(void){
     if(sky_art.id)UnloadTexture(sky_art);
     if(face.texture.id!=GetFontDefault().texture.id)UnloadFont(face);
     if(small_face.texture.id!=GetFontDefault().texture.id)UnloadFont(small_face);
+#ifdef __ANDROID__
+    atomic_store(&ui_frame,0);
+#endif
     CloseWindow();return 0;
 }

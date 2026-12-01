@@ -320,7 +320,14 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
-          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/cloudline-android-smoke.sh "$RUNNER_TEMP/cloudline.apk"
+          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/cloudline-android-smoke.sh "$RUNNER_TEMP/cloudline.apk" "$RUNNER_TEMP/cloudline-android-gallery"
+      - name: Upload screenshots of the native Android UI
+        uses: actions/upload-artifact@v6
+        with:
+          name: cloudline-android-screenshots
+          path: ${{ runner.temp }}/cloudline-android-gallery/*.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload Singularity Android AOT APK
         uses: actions/upload-artifact@v6
         with:

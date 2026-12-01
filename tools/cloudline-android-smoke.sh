@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 ]]; then printf 'Usage: %s <game.apk>\n' "$0" >&2; exit 2; fi
+if [[ $# < 1 || $# > 2 ]]; then printf 'Usage: %s <game.apk> [screenshot-directory]\n' "$0" >&2; exit 2; fi
 app=dev.ran.neonvault
 immersive=$(adb shell settings get secure immersive_mode_confirmations | tr -d '\r')
 cleanup() {
@@ -25,7 +25,7 @@ adb shell am start -W -n "$app/.VaultActivity"
 wait_log() {
     for ((i=0; i<30; ++i)); do
         local log
-        log=$(adb logcat -d -s 'raylib:I' 'AndroidRuntime:E')
+        log=$(adb logcat -d -s 'raylib:I' 'CloudlineUI:I' 'AndroidRuntime:E')
         if [[ $log == *"$1"* ]]; then printf '%s\n' "$1"; return 0; fi
         if [[ $log == *'FATAL EXCEPTION'* ]]; then break; fi
         sleep 1
@@ -42,7 +42,8 @@ wait_log() {
     return 1
 }
 wait_log 'CLOUDLINE: ready tracks=2 art=3'
-line=$(adb logcat -d -s 'raylib:I' | grep -F 'CLOUDLINE: ready')
+wait_log 'CLOUDLINE: vector HUD'
+line=$(adb logcat -d -s 'CloudlineUI:I' | grep -F 'CLOUDLINE: vector HUD' | tail -1)
 pattern='sky=([0-9]+),([0-9]+) lantern=([0-9]+),([0-9]+) menu=([0-9]+),([0-9]+) move=([0-9]+),([0-9]+) jump=([0-9]+),([0-9]+)'
 [[ $line =~ $pattern ]]
 read -r sky_x sky_y lantern_x lantern_y menu_x menu_y move_x move_y jump_x jump_y <<< "${BASH_REMATCH[*]:1}"
@@ -58,11 +59,24 @@ press_until() {
     adb shell input touchscreen motionevent UP "$x" "$y"
     return "$status"
 }
-press_until "$sky_x" "$sky_y" 'CLOUDLINE: scene=1'
+tap_until() {
+    adb shell input touchscreen tap "$1" "$2"
+    wait_log "$3"
+}
+capture() {
+    if [[ -n ${2:-} ]]; then
+        mkdir -p -- "$2"
+        adb exec-out screencap -p > "$2/$1.png"
+    fi
+}
+capture 01-worlds "${2:-}"
+tap_until "$sky_x" "$sky_y" 'CLOUDLINE: scene=1'
+capture 02-skybound "${2:-}"
 # Jump at the spawn before holding forward: on a fast emulator the held
 # movement can run off the starting platform while the log check sleeps.
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=1'
 press_until "$move_x" "$move_y" 'CLOUDLINE: moved scene=1'
-press_until "$menu_x" "$menu_y" 'CLOUDLINE: scene=0'
-press_until "$lantern_x" "$lantern_y" 'CLOUDLINE: scene=2'
+tap_until "$menu_x" "$menu_y" 'CLOUDLINE: scene=0'
+tap_until "$lantern_x" "$lantern_y" 'CLOUDLINE: scene=2'
+capture 03-lantern-run "${2:-}"
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=2'
