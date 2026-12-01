@@ -55,8 +55,10 @@ press_until() {
     return "$status"
 }
 press_until "$sky_x" "$sky_y" 'CLOUDLINE: scene=1'
-press_until "$move_x" "$move_y" 'CLOUDLINE: moved scene=1'
+# Jump at the spawn before holding forward: on a fast emulator the held
+# movement can run off the starting platform while the log check sleeps.
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=1'
+press_until "$move_x" "$move_y" 'CLOUDLINE: moved scene=1'
 press_until "$menu_x" "$menu_y" 'CLOUDLINE: scene=0'
 press_until "$lantern_x" "$lantern_y" 'CLOUDLINE: scene=2'
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=2'
