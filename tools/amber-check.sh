@@ -56,6 +56,7 @@ reject() {
 valid_decl='amber t: frozen [i64] = make(1);'
 valid_builder='amber fn make(out: [i64]) { out[0] = 42; }'
 reject 108 "$valid_decl" "$valid_builder" 'fn main() { t[0] = 0; }'
+reject 107 "$valid_decl" "$valid_builder" 'fn main() { let mut alias = t; alias[0] = 0; }'
 reject 107 "$valid_decl" "$valid_builder" 'fn mutator(a: [i64]) { a[0] = 1; } fn main() { mutator(t); }'
 reject 108 "$valid_decl" "$valid_builder" 'fn main() { free(t); }'
 reject 115 "$valid_decl" 'amber fn make(out: [i64]) { print(1); } fn main() {}'
@@ -78,6 +79,11 @@ printf '%s\n' "$valid_decl" 'amber fn make(out: [i64]) { while (true) {} } fn ma
 HOST_CC=false "$sdk" check budget.rn >/dev/null
 if "$sdk" emit-c budget.rn -o preserved.c > diagnostic 2>&1; then exit 1; fi
 grep -F 'Amber: builder step budget exhausted' diagnostic
+[[ $(<preserved.c) == 'existing artifact' ]]
+
+printf '%s\n' "$valid_decl" 'amber fn make(out: [i64]) { out[0] = 9223372036854775807 + 1; } fn main() {}' > overflow.rn
+if "$sdk" emit-c overflow.rn -o preserved.c > diagnostic 2>&1; then exit 1; fi
+grep -F 'i64 overflow' diagnostic
 [[ $(<preserved.c) == 'existing artifact' ]]
 
 printf '%s\n' "$valid_decl" "$valid_builder" 'fn main() { print(t[1]); }' > bounds.rn

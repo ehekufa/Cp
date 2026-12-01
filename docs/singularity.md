@@ -20,7 +20,8 @@ archive for Linux, Windows and macOS. `CC` defaults to `cc` (MinGW `gcc` on Wind
 
 `run` invokes the temporary executable directly in the caller's working
 directory, forwards arguments after `--` and returns its exit status. `check`
-and `emit-c` use only the installed compiler. There is no VM or alternate
+uses only the installed compiler. `emit-c` also uses a host C compiler when
+the project has [Amber values](amber.md). There is no VM or alternate
 assembly backend. Unsupported syntax is reported rather than silently rerouted.
 See [the supported Ran subset](bootstrap.md).
 
