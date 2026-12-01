@@ -38,8 +38,13 @@ done
     "-PneonBuildDir=$work/build" "-PneonLibs=$work/libs" "-PneonAssets=$work/assets" \
     :neon-vault-android:assembleDebug
 apk=$work/build/outputs/apk/debug/neon-vault-android-debug.apk
-"$build_tools/apksigner" verify "$apk"
-"$build_tools/zipalign" -c -P 16 4 "$apk"
+[[ -s $apk ]] || { printf 'Gradle did not produce %s\n' "$apk" >&2; find "$work/build/outputs" -name '*.apk' >&2; exit 1; }
+"$build_tools/apksigner" verify "$apk" || { printf 'APK signature verification failed\n' >&2; exit 1; }
+if ! "$build_tools/zipalign" -c -P 16 4 "$apk"; then
+    "$build_tools/zipalign" -c -v -P 16 4 "$apk" >&2 || true
+    printf 'APK ZIP alignment verification failed\n' >&2
+    exit 1
+fi
 bytes=$(wc -c < "$apk")
 if (( bytes < 2000000 || bytes > 8000000 )); then
     printf 'Game APK size %s bytes is outside the 2–8 MB budget\n' "$bytes" >&2

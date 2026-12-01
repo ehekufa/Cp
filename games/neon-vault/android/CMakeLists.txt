@@ -17,5 +17,5 @@ set_target_properties(neon_vault PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YE
 target_compile_options(neon_vault PRIVATE -ffp-contract=off)
 # Pull the NativeActivity entry point (and its android_main) from static Raylib.
 # 16 KiB mapping support is required on newer Android devices.
-target_link_options(neon_vault PRIVATE -Wl,--undefined=ANativeActivity_onCreate -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
+target_link_options(neon_vault PRIVATE -Wl,--undefined=ANativeActivity_onCreate -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--strip-debug)
 target_link_libraries(neon_vault PRIVATE raylib dl)

@@ -155,7 +155,7 @@ jobs:
         run: |
           if ! package_log="$(bash tools/package-neon-vault.sh "$RUNNER_TEMP/singularity-sdk" "$RUNNER_TEMP/neon-vault-release" 2>&1)"; then
             printf '%s\n' "$package_log"
-            detail="$(printf '%s' "$package_log" | tail -c 4500)"
+            detail="$(printf '%s' "$package_log" | tail -c 3000)"
             detail="${detail//%/%25}"
             detail="${detail//$'\r'/%0D}"
             detail="${detail//$'\n'/%0A}"
@@ -259,7 +259,7 @@ jobs:
         run: |
           if ! package_log="$(bash tools/package-neon-vault-android.sh "$RUNNER_TEMP/aot-sdk" "$RUNNER_TEMP/neon-vault.apk" 2>&1)"; then
             printf '%s\n' "$package_log"
-            detail="$(printf '%s' "$package_log" | tail -c 4500)"
+            detail="$(printf '%s' "$package_log" | tail -c 3000)"
             detail="${detail//%/%25}"
             detail="${detail//$'\r'/%0D}"
             detail="${detail//$'\n'/%0A}"

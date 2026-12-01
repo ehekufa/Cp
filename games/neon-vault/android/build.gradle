@@ -17,6 +17,14 @@ android {
     }
     sourceSets.main.jniLibs.srcDir file(providers.gradleProperty('neonLibs').get())
     sourceSets.main.assets.srcDir file(providers.gradleProperty('neonAssets').get())
-    // Stream the WAV assets without ZIP decompression on Android.
+    // The system extracts the compressed libraries before loading them.
+    // Their ELF load segments are still aligned to 16 KiB by the linker.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/libneon_vault.so']
+        }
+    }
+    // Keep WAV assets directly seekable by Android's AssetManager.
     androidResources { noCompress += ['wav'] }
 }
