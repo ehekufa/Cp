@@ -1,6 +1,6 @@
 # Text and byte buffers for compiler bootstrapping
 
-These operations are available in compiled programs through the C11 runtime. `rn build` selects its C fallback when Singularity does not support an operation. They do not require `unsafe` or consume the C FFI surface.
+These operations are available in compiled programs through the C11 runtime. Singularity links the C runtime when it builds a program. They do not require `unsafe` or consume the C FFI surface.
 
 | Import | Function | Contract |
 | --- | --- | --- |
@@ -23,6 +23,6 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 
 `read_project_into(entry_bytes, entry_length, relative_bytes, relative_length, buffer, offset)` uses the same return codes and buffer rules. With a zero relative length it reads the explicit entry path, otherwise it resolves a restricted project-relative path below the entry's parent. `source_parent_length(entry_bytes, entry_length)` returns the byte length of that parent prefix (including the final separator, if present).
 
-`import "text";` also makes `unicode_class(scalar: i64) -> i64` available: 1 for alphabetic characters, 2 for other numeric characters, 3 for whitespace, 0 otherwise. The standalone C runtime uses the checked-in Unicode 16 table; `tools/gen-unicode-class.rs` regenerates it with a Rust toolchain using that Unicode version.
+`import "text";` also makes `unicode_class(scalar: i64) -> i64` available: 1 for alphabetic characters, 2 for other numeric characters, 3 for whitespace, 0 otherwise. The standalone C runtime uses the checked-in Unicode 16 table.
 
-`import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `rn run program.rn -- arguments...` to pass arguments to the temporary native executable.
+`import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `singularity run program.rn -- arguments...` to pass arguments to the temporary native executable.

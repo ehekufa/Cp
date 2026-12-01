@@ -1,0 +1,104 @@
+// Neon Vault: collect three cells, then reach the gate before oxygen runs out.
+unsafe extern "C" {
+    fn nv_open() -> i64;
+    fn nv_frame() -> i64;
+    fn nv_key(key: i64) -> i64;
+    fn nv_begin(x: i64, z: i64, cells: i64, oxygen: i64, status: i64) -> i64;
+    fn nv_object(kind: i64, x: i64, z: i64) -> i64;
+    fn nv_end() -> i64;
+    fn nv_close() -> i64;
+}
+
+let mut px = 200;
+let mut pz = 200;
+let mut cells = 0;
+let mut collected_a = false;
+let mut collected_b = false;
+let mut collected_c = false;
+let mut oxygen = 3600;
+let mut status = 0;
+let mut tick = 0;
+
+fn reset() {
+    px = 200; pz = 200;
+    cells = 0; collected_a = false; collected_b = false; collected_c = false;
+    oxygen = 3600; status = 0; tick = 0;
+}
+
+fn wall(x: i64, z: i64) -> bool {
+    if (x == 0 || x == 9 || z == 0 || z == 9) { return true; }
+    return (x == 3 && z >= 2 && z <= 6) || (x == 6 && z >= 3 && z <= 7) || (z == 6 && x == 4);
+}
+
+fn walkable(x: i64, z: i64) -> bool {
+    if (x < 65 || z < 65 || x > 835 || z > 835) { return false; }
+    return !wall((x + 66) / 100, (z + 66) / 100) && !wall((x + 34) / 100, (z + 66) / 100)
+        && !wall((x + 66) / 100, (z + 34) / 100) && !wall((x + 34) / 100, (z + 34) / 100);
+}
+
+fn nearby(x: i64, z: i64, radius: i64) -> bool {
+    let dx = px - x;
+    let dz = pz - z;
+    return dx * dx + dz * dz <= radius * radius;
+}
+
+fn drone_x() -> i64 {
+    let cycle = tick - tick / 240 * 240;
+    if (cycle < 120) { return 400 + cycle; }
+    return 640 - cycle;
+}
+
+fn update() {
+    let restart = unsafe { nv_key(4) };
+    if (restart != 0) { reset(); return; }
+    if (status != 0) { return; }
+    let left = unsafe { nv_key(0) };
+    let right = unsafe { nv_key(1) };
+    let up = unsafe { nv_key(2) };
+    let down = unsafe { nv_key(3) };
+    let dx = right - left;
+    let dz = down - up;
+    let mut speed = 5;
+    if (dx != 0 && dz != 0) { speed = 4; }
+    let x = px + dx * speed;
+    let z = pz + dz * speed;
+    if (walkable(x, pz)) { px = x; }
+    if (walkable(px, z)) { pz = z; }
+    if (!collected_a && nearby(200, 100, 25)) { collected_a = true; cells = cells + 1; }
+    if (!collected_b && nearby(500, 100, 25)) { collected_b = true; cells = cells + 1; }
+    if (!collected_c && nearby(800, 500, 25)) { collected_c = true; cells = cells + 1; }
+    oxygen = oxygen - 1;
+    tick = tick + 1;
+    let drone = drone_x();
+    if (nearby(drone, 400, 55)) { oxygen = oxygen - 16; }
+    if (oxygen <= 0) { oxygen = 0; status = 2; }
+    else if (cells == 3 && nearby(800, 800, 32)) { status = 1; }
+}
+
+fn draw() {
+    let ignored_1 = unsafe { nv_begin(px, pz, cells, oxygen, status) };
+    for (let mut z = 0; z < 10; z = z + 1) {
+        for (let mut x = 0; x < 10; x = x + 1) {
+            if (wall(x, z)) { let ignored_2 = unsafe { nv_object(0, x * 100, z * 100) }; }
+        }
+    }
+    if (!collected_a) { let ignored_3 = unsafe { nv_object(1, 200, 100) }; }
+    if (!collected_b) { let ignored_4 = unsafe { nv_object(1, 500, 100) }; }
+    if (!collected_c) { let ignored_5 = unsafe { nv_object(1, 800, 500) }; }
+    if (cells == 3) { let ignored_6 = unsafe { nv_object(3, 800, 800) }; }
+    else { let ignored_7 = unsafe { nv_object(2, 800, 800) }; }
+    let drone = drone_x();
+    let ignored_8 = unsafe { nv_object(4, drone, 400) };
+    let ignored_9 = unsafe { nv_end() };
+}
+
+fn main() {
+    let opened = unsafe { nv_open() };
+    if (opened == 0) { return; }
+    defer { let ignored_10 = unsafe { nv_close() }; }
+    let mut running = unsafe { nv_frame() };
+    while (running != 0) {
+        update(); draw();
+        running = unsafe { nv_frame() };
+    }
+}

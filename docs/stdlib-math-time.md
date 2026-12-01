@@ -25,9 +25,6 @@ fn main() {
 
 No implicit conversions are performed between `i64` and `f64`. `f32` is not implemented. `rand` is a non-cryptographic PRNG and must not be used for security-sensitive values.
 
-**Backend status:** both C11 compilers support these intrinsics. The Linux
-x86-64 assembly generator supports scalar `f64` operations in its restricted
-subset, but not the math/time intrinsics. `rn build --backend auto` uses C11
-where necessary. `rn run` always uses C11; the standalone SDK has only the C11
-path. The native suite covers these operations in `backend_f64.rn`,
-`backend_math_time.rn`, `float_math.rn` and `bootstrap_time.rn`.
+**Backend status:** the Singularity C11 path supports these intrinsics. The
+native suite covers them in `backend_f64.rn`, `backend_math_time.rn`,
+`float_math.rn` and `bootstrap_time.rn`.

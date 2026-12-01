@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seed with rn once, then use only the Ran compiler and system C toolchain.
+# Rebuild from the portable C11 snapshot and verify self-hosting.
 set -euo pipefail
 if [[ $# -gt 1 ]]; then
     printf 'Usage: %s [new-sdk-directory]\n' "$0" >&2
@@ -54,12 +54,13 @@ expected_time=$'true\ntrue\ntrue'
 expected_ffi=7
 expected_project=$'42\n3'
 expected_concurrency=$'Main starts two workers:\nMain continues while workers run\nWorker A is running\n100\nWorker B is running\n200'
-cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
+bash tools/singularity-seed.sh "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
 
 emit stage1 "$seed"
 mv output.c stage2.c
+cmp -- "$root/compiler/bootstrap.c" stage2.c
 compile_c stage2.c stage2
 emit stage2 "$seed"
 mv output.c stage3.c

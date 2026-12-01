@@ -54,6 +54,7 @@ source=$sdk/share/singularity/bootstrap.rn
 # compare the compiler's self-translation before running conformance fixtures.
 PATH="$sdk/bin:$PATH" CC=false singularity check "$source" >/dev/null
 CC=false "$standalone" emit-c "$source" -o self-before.c >/dev/null
+cmp -- "$root/compiler/bootstrap.c" self-before.c
 "$standalone" build "$source" -o "next stage$suffix" >/dev/null
 mv -f -- "next stage$suffix" "$sdk/lib/singularity/ran-bootstrap$suffix"
 CC=false "$standalone" emit-c "$source" -o self-after.c >/dev/null
@@ -158,6 +159,23 @@ if (( windows )); then cc=${CC:-gcc}; fi
 [[ $("./linked$suffix" | tr -d '\r') == 42 ]]
 ffi_output=$("$standalone" run ../ffi_linked.rn --link-search '../link libs' --link-lib ran_stage_test | tr -d '\r')
 [[ $ffi_output == 42 ]]
+
+# Compile a C translation unit into the program, with an explicit header path.
+mkdir -p -- 'C headers'
+printf '#define OFFSET 2\n' > 'C headers/native.h'
+cat > 'direct native.c' <<'C'
+#include <stdint.h>
+#include "native.h"
+int64_t ran_test_add(int64_t number) { return number + OFFSET; }
+C
+native_output=$("$standalone" run ../ffi_linked.rn --c-source 'direct native.c' --c-include 'C headers' | tr -d '\r')
+[[ $native_output == 42 ]]
+printf 'old binary\n' > previous
+printf 'this is not C\n' > 'broken.c'
+status=0
+"$standalone" build ../ffi_linked.rn --c-source broken.c -o previous > driver.out 2> driver.err || status=$?
+[[ $status != 0 && $(<previous) == 'old binary' && ! -s driver.out ]]
+grep -F 'C compiler failed' driver.err
 
 # An invalid source cannot invoke CC or overwrite a prior artifact. A failed
 # linker also cannot overwrite it. Test both independently of the toolchain.

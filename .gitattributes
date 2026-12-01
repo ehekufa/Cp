@@ -12,3 +12,6 @@ tests/** linguist-documentation=false
 
 # Shell launchers must remain executable text on Git Bash checkouts.
 tools/*.sh text eol=lf
+
+/singularity text eol=lf
+/compiler/bootstrap.c text eol=lf linguist-generated=true

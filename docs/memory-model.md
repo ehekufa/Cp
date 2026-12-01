@@ -4,7 +4,7 @@ Ran 1.0 uses a small hybrid model for native `[i64]` arrays. It intentionally do
 
 ## Automatic arrays: deterministic reference counting
 
-Array literals (`[1, 2, 3]`) are automatic values. The C runtime retains their backing storage when another binding shares the handle; copying a handle does not copy its elements. The backing vector is dropped by Rust when its last runtime reference leaves the interpreter's maps/scopes. There is no tracing collector and no stop-the-world GC pause. Today arrays contain only `i64`, so array-to-array reference cycles cannot be constructed through the language.
+Array literals (`[1, 2, 3]`) are automatic values. The C runtime retains their backing storage when another binding shares the handle; copying a handle does not copy its elements. The C runtime releases the backing array when its last managed reference is dropped. There is no tracing collector and no stop-the-world GC pause. Today arrays contain only `i64`, so array-to-array reference cycles cannot be constructed through the language.
 
 ```rn
 fn increment(values: [i64]) {

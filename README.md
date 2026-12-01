@@ -1,56 +1,35 @@
-# Ran
+# Ran / Singularity
 
 [Русский](README.ru.md)
 
-Ran is a small compiled language with `.rn` programs, `.rh` project headers, explicit resource management, and a native C ABI. There is no VM or interpreter in this checkout.
-
-## Run a program
-
-With Rust/Cargo and a system C/C++ toolchain installed, run the transitional `rn` driver from the checkout:
+**Singularity is Ran's primary compiler.** The lexer, checker and C11 generator are written in Ran. Bootstrapping from source needs Bash and a system C11 compiler, not Cargo, Rust, C++ or a VM.
 
 ```sh
-cargo run -- run examples/hello.rn
-cargo run -- run --check-leaks examples/manual_memory.rn
-cargo run -- new my-app
-cargo run -- run my-app
+./singularity bootstrap
+./singularity run examples/hello.rn
+./singularity check examples/arena_project
+./singularity build examples/ffi_linked.rn --c-source tests/ffi_test_library.c -o ffi-demo
 ```
 
-`rn run` compiles a temporary C11 executable and starts it in your working directory. Pass program arguments after `--`. `check` validates source; `emit-c` emits C11; `build` publishes an executable. `build --backend native` and `emit-asm` select the restricted Linux x86-64 machine-code path without using the C generator. `build --backend auto` falls back only to another compiler backend, never to an interpreter.
+On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot and installs a relocatable SDK under `build/singularity-sdk`. Once installed, `check` and `emit-c` do not invoke `CC`; `build` and `run` use `CC` for generated C and any supplied `--c-source` translation units. [CLI and Android reference](docs/singularity.md) · [Compiler subset and reproducibility](docs/bootstrap.md).
+
+## Neon Vault — native 3D game
+
+Collect three cells, avoid the patrol, and reach the gate before the oxygen runs out. **WASD / arrows** move, **R** restarts, and **Esc** quits. Ran implements the game simulation and original soundtrack synthesis; C implements the Raylib window, graphics, input and audio bridge.
+
+On Linux with CMake and X11/OpenGL development packages:
 
 ```sh
-cargo run -- build examples/hello.rn --backend c -o ./hello
-./hello
+bash tools/package-neon-vault.sh build/singularity-sdk build/neon-vault-release
+./build/neon-vault-release/game/neon-vault
 ```
 
-## Use the self-hosted compiler
+CI tests an OpenGL window and enforces a **2–8 MB unpacked game + SDK bundle** including the two music tracks. [Game documentation](games/neon-vault/README.md).
+
+Android still supports a [native console APK](docs/singularity.md#android-aot-native-console-programs). The independent C libraries, including [cgui](cgui/), remain. Former VM-based game sources are retained for reference and do not automatically run in the new host.
 
 ```sh
-cargo run -- build compiler/bootstrap.rn --backend c -o ./ran-seed
-bash tools/singularity-install.sh ./ran-seed ./ran-sdk
-./ran-sdk/bin/singularity run --check-leaks examples/arena_project
-```
-
-On Windows, use Git Bash with MinGW GCC and give the seed an `.exe` suffix. After installation, the relocatable SDK does not need Rust, Cargo, C++ or the checkout. Its compiler is written in Ran. `check` and `emit-c` need no system compiler; `run` and `build` need a C11 compiler and linker. [Supported language core and reproducible bootstrap](docs/bootstrap.md) · [SDK documentation](docs/singularity.md).
-
-## Android
-
-Use Android AOT to compile and package a native console application for ARM64 and x86-64. The APK contains no Ran source assets or VM. With an installed SDK, Android NDK, JDK and Gradle:
-
-```sh
-bash tools/singularity-android-apk.sh ./ran-sdk/bin/singularity examples/android_aot.rn ./singularity-aot.apk
-```
-
-[Requirements and instructions](docs/singularity.md#android-aot-native-console-programs).
-
-The former Android playground, Raylib script host, source-execution C ABI, experimental `--ran-parser` / `--ran-lexer` flags, and interpreter-only JSON/string file operations were retired with the VM. The game sources are retained as reference examples, not runnable demos. The independent [`cgui`](cgui/) and [native physics libraries](docs/raylib-3d.md) remain.
-
-## Validate
-
-```sh
-cargo test
 bash tools/bootstrap-check.sh
 ```
 
-The bootstrap gate checks three compiler generations and runs native fixtures against expected output, including generated files, FFI and leak checks. See the [roadmap](docs/roadmap.md) for remaining work on the self-hosted compiler and native hosts.
-
-[MIT License](LICENSE)
+The gate verifies the pinned C11 snapshot, byte-identical self-translation and native fixture output. [MIT License](LICENSE).

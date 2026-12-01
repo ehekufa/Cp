@@ -30,7 +30,12 @@ fn main() {
 }
 ```
 
-The prototype supports up to six arguments (`i64` or `*const u8`), `i64` return values, and 64-bit C ABIs. `rn run` resolves symbols from the current process/system libraries or loads the library named by `from` (`.so`/`.dylib` on Unix-like platforms, `.dll` on Windows). The native Box2D/Box3D facade uses `from "ran_physics"`; desktop and Android CMake build/package this shared bridge alongside the host, while the bridge statically links the upstream engines. The C fallback can also emit a runtime loader call for `from`; Singularity currently falls back to the C backend when it sees this binding. For ordinary link-time dependencies, pass `--link-lib NAME`, `--link-search DIR`, and, when needed, `--link-arg ARG`. Named dynamic libraries still need to be present at the specified path on the target machine. Only call trusted symbols with the exact declared signature. FFI is unsafe, not a sandbox.
+Singularity supports up to six arguments (`i64` or `*const u8`), `i64`
+return values and 64-bit C ABIs. Without `from`, the system linker resolves
+symbols; with `from`, the C runtime uses the host's dynamic loader. Supply
+`--c-source` to compile another translation unit or `--link-lib` and
+`--link-search` for native libraries. Only call trusted symbols with the exact
+declared signature. FFI is unsafe, not a sandbox.
 
 A later project-manifest mechanism may select and package libraries. The exact syntax is provisional until the project/package format exists. A raw symbol is never guessed from a C header; an explicit declaration must provide its ABI signature.
 
@@ -58,7 +63,7 @@ Variadic functions, C++ name mangling/classes/exceptions, callbacks, async callb
 
 ## Safety and portability rules
 
-- Rust implementation details never define the public ABI by accident: the ABI is explicitly `C`, and exported names/layouts are tested from C.
+- Compiler implementation details never define the public ABI by accident: the ABI is explicitly `C`, and exported names/layouts are tested from C.
 - Raw pointers cannot be dereferenced in safe Ran code. `unsafe` is required for raw FFI calls unless wrapped by a checked safe API.
 - Strings are not implicitly interchangeable with C strings. `CString`/`CStr`-style conversion must state encoding, termination, nullability, and who frees memory.
 - A foreign function's declared signature must match the linked symbol. A mismatch is undefined behavior; the compiler can validate syntax/types, while integration tests validate known bindings.

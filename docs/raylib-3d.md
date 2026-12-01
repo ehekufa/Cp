@@ -3,7 +3,9 @@
 The former `ran-raylib` source execution host was removed with the VM.
 `examples/capsule_shooter.rn`, `examples/snake_3d.rn`, and the other games
 remain as reference sources for a future native host; they are not currently
-runnable through `rn run` or the console Android APK.
+runnable through `singularity run` or the console Android APK.
+
+The [Neon Vault game](../games/neon-vault) has a separate native Raylib adapter.
 
 The independent C GUI library [`cgui`](../cgui), vendored Raylib sources, and
 Box2D/Box3D bridge are retained. Build the cgui and physics libraries with:
