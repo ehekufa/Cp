@@ -19,7 +19,7 @@ static int held(int a, int b) { return IsKeyDown(a) || IsKeyDown(b); }
 
 #if defined(__ANDROID__)
 static unsigned char *track_data[2];
-static int touch_mask, last_touch_mask, first_frame;
+static int touch_mask, last_touch_mask, first_frame, touch_count;
 
 static Rectangle touch_button(int key) {
     float h = (float)GetScreenHeight(), w = (float)GetScreenWidth();
@@ -33,6 +33,11 @@ static void sample_touch(void) {
     last_touch_mask = touch_mask;
     touch_mask = 0;
     int count = GetTouchPointCount();
+    if (count && !touch_count) {
+        Vector2 point = GetTouchPosition(0);
+        TraceLog(LOG_DEBUG, "NEON_VAULT: touch x=%.0f y=%.0f", point.x, point.y);
+    }
+    touch_count = count;
     for (int i = 0; i < count; ++i) {
         Vector2 point = GetTouchPosition(i);
         for (int key = 0; key < 5; ++key)
@@ -62,8 +67,8 @@ int64_t nv_open(void) {
     test = headless || (mode && strcmp(mode, "window") == 0);
     if (headless) return 1;
 #if defined(__ANDROID__)
-    touch_mask = last_touch_mask = first_frame = 0;
-    InitWindow(960, 540, "Neon Vault");
+    touch_mask = last_touch_mask = first_frame = touch_count = 0;
+    InitWindow(0, 0, "Neon Vault");
 #else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1024, 720, "Neon Vault | Singularity / Ran");
@@ -236,7 +241,10 @@ int64_t nv_end(void) {
 #if defined(__ANDROID__)
     if (!first_frame) {
         first_frame = 1;
-        TraceLog(LOG_INFO, "NEON_VAULT: first frame; tracks=%d", loaded[0] + loaded[1]);
+        Rectangle up = touch_button(2), restart = touch_button(4);
+        TraceLog(LOG_INFO, "NEON_VAULT: first frame; tracks=%d up=%d,%d restart=%d,%d",
+                 loaded[0] + loaded[1], (int)(up.x + up.width/2), (int)(up.y + up.height/2),
+                 (int)(restart.x + restart.width/2), (int)(restart.y + restart.height/2));
     }
 #endif
     return 0;

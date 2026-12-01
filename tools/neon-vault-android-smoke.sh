@@ -33,9 +33,13 @@ wait_log() {
     return 1
 }
 wait_log 'NEON_VAULT: first frame; tracks=2'
-# The fixed landscape emulator viewport is 960×540; hold the UP button
-# until Ran awards the first cell, then exercise the on-screen restart.
-adb shell input swipe 100 390 100 390 2200
+# Read the centers of the controls from the rendered viewport rather than
+# hard-coding coordinates that vary with the Android window insets.
+controls=$(adb logcat -d -s 'raylib:I' | sed -nE 's/.* up=([0-9]+),([0-9]+) restart=([0-9]+),([0-9]+).*/\1 \2 \3 \4/p')
+read -r up_x up_y restart_x restart_y <<< "$controls"
+# Let the launch animation finish and the activity receive touch focus.
+sleep 2
+adb shell input touchscreen swipe "$up_x" "$up_y" "$up_x" "$up_y" 5500
 wait_log 'NEON_VAULT: cells=1'
-adb shell input swipe 885 490 885 490 300
+adb shell input touchscreen swipe "$restart_x" "$restart_y" "$restart_x" "$restart_y" 1000
 wait_log 'NEON_VAULT: cells=0'

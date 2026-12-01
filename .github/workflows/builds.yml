@@ -289,6 +289,14 @@ jobs:
                   assert all(h[0] != 3 for h in headers), abi
                   assert all(h[7] >= 16384 for h in headers if h[0] == 1), abi
           PYCODE
+      - name: Upload Neon Vault Android APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: neon-vault-android-debug
+          path: ${{ runner.temp }}/neon-vault.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Enable KVM for the Android AOT smoke test
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -308,14 +316,6 @@ jobs:
         with:
           name: singularity-android-aot-debug
           path: ${{ runner.temp }}/singularity-aot.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload Neon Vault Android APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: neon-vault-android-debug
-          path: ${{ runner.temp }}/neon-vault.apk
           if-no-files-found: error
           retention-days: 14
 
