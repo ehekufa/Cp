@@ -32,12 +32,13 @@ trap 'exit 143' TERM
 
 lib=$stage/lib/singularity
 share=$stage/share/singularity
-mkdir -p -- "$stage/bin" "$lib/runtime" "$share"
+mkdir -p -- "$stage/bin" "$lib/runtime" "$share/include"
 cp -- "$root/tools/singularity.sh" "$stage/bin/singularity"
 cp -- "$seed" "$lib/ran-bootstrap$suffix"
-chmod +x -- "$stage/bin/singularity" "$lib/ran-bootstrap$suffix"
+chmod +x "$stage/bin/singularity" "$lib/ran-bootstrap$suffix"
 cp -- "$root/runtime/ran_runtime.c" "$root/runtime/ran_runtime.h" \
     "$root/runtime/unicode_class.inc" "$root/runtime/unicode-LICENSE.txt" "$lib/runtime/"
+cp -- "$root/examples/arena_project/include/arena.rh" "$share/include/"
 cp -- "$root/compiler/bootstrap.rn" "$root/LICENSE" "$share/"
 
 command_path=$stage/bin/singularity

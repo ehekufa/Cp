@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seed with rn once, then use only the Ran compiler and system C toolchain.
+# Rebuild from the portable C11 snapshot and verify self-hosting.
 set -euo pipefail
 if [[ $# -gt 1 ]]; then
     printf 'Usage: %s [new-sdk-directory]\n' "$0" >&2
@@ -43,38 +43,24 @@ emit() {
 }
 
 cd "$root"
-# Interpret the fixture with the full Ran toolchain for an independent oracle.
-expected=$(cargo run --quiet -- run examples/bootstrap_core.rn --check-leaks)
-[[ $expected == $'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep\n42\nparsed\ntrue\nparsed\n7\n19' ]]
-expected_cleanup=$(cargo run --quiet -- run examples/bootstrap_defer.rn --check-leaks)
-[[ $expected_cleanup == $'second\nnested\n4\ninner\n99\n7\nbare\n23\n2\n1\n2\n0\n1\n2\n3\narm\nroot' ]]
-expected_float=$(cargo run --quiet -- run examples/bootstrap_f64.rn --check-leaks)
-[[ $expected_float == $'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5' ]]
-expected_arrays=$(cargo run --quiet -- run examples/bootstrap_arrays.rn --check-leaks)
-[[ $expected_arrays == $'10\n10\n21\n10\n10\n11\n42\n7' ]]
-expected_literals=$(cargo run --quiet -- run examples/bootstrap_array_literals.rn --check-leaks)
-[[ $expected_literals == $'1\n11\n30\n42\n0\n1\n2' ]]
-expected_unicode=$(cargo run --quiet -- run examples/bootstrap_unicode.rn --check-leaks)
-[[ $expected_unicode == $'45\nПривет, 世界 🦀7 ??/' ]]
-expected_time=$(cargo run --quiet -- run examples/bootstrap_time.rn --check-leaks)
-[[ $expected_time == $'true\ntrue\ntrue' ]]
-expected_ffi=$(cargo run --quiet -- run examples/ffi_strlen.rn --check-leaks)
-[[ $expected_ffi == 7 ]]
-expected_project=$(cargo run --quiet -- run examples/bootstrap_project/main.rn --check-leaks)
-[[ $expected_project == $'42\n3' ]]
-shared_fixtures=(backend_arrays backend_conformance backend_f64 backend_functions backend_language_features backend_math_time backend_struct)
-shared_expected=()
-for fixture in "${shared_fixtures[@]}"; do
-    shared_expected+=("$(cargo run --quiet -- run "examples/$fixture.rn" --check-leaks)")
-done
-expected_concurrency=$(cargo run --quiet -- run examples/concurrency.rn --check-leaks)
-[[ $expected_concurrency == $'Main starts two workers:\nMain continues while workers run\nWorker A is running\n100\nWorker B is running\n200' ]]
-cargo run --quiet -- build compiler/bootstrap.rn --backend c -o "$work/stage1"
+# Pinned console and artifact expectations: the bootstrap gate never runs a VM.
+expected=$'bootstrap core\n13\ntyped\ntrue\n12\n5\n8\nupdated\ntrue\ntrue\n31\n1\n11\nstep\n42\nparsed\ntrue\nparsed\n7\n19'
+expected_cleanup=$'second\nnested\n4\ninner\n99\n7\nbare\n23\n2\n1\n2\n0\n1\n2\n3\narm\nroot'
+expected_float=$'2\n1.5\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n2.5'
+expected_arrays=$'10\n10\n21\n10\n10\n11\n42\n7'
+expected_literals=$'1\n11\n30\n42\n0\n1\n2'
+expected_unicode=$'45\nПривет, 世界 🦀7 ??/'
+expected_time=$'true\ntrue\ntrue'
+expected_ffi=7
+expected_project=$'42\n3'
+expected_concurrency=$'Main starts two workers:\nMain continues while workers run\nWorker A is running\n100\nWorker B is running\n200'
+bash tools/singularity-seed.sh "$work/stage1"
 cd "$work"
 seed="$root/compiler/bootstrap.rn"
 
 emit stage1 "$seed"
 mv output.c stage2.c
+cmp -- "$root/compiler/bootstrap.c" stage2.c
 compile_c stage2.c stage2
 emit stage2 "$seed"
 mv output.c stage3.c
@@ -123,9 +109,12 @@ cmp linked-stage2.c output.c
 compile_c output.c ffi-linked "$root/tests/ffi_test_library.c"
 [[ $(RAN_CHECK_LEAKS=1 ./ffi-linked) == 42 ]]
 
-for i in "${!shared_fixtures[@]}"; do
-    compare_fixture "$root/examples/${shared_fixtures[$i]}.rn" "${shared_expected[$i]}"
-done
+native_fixture() { compare_fixture "$root/examples/$1.rn" "$2"; }
+# shellcheck source=native-fixtures.sh
+source "$root/tools/native-fixtures.sh"
+run_native_fixtures
+expected_fixture_file > bootstrap-demo.expected.c
+cmp -- bootstrap-demo.expected.c bootstrap-demo.c
 
 same_lines() {
     diff -u <(printf '%s\n' "$1" | LC_ALL=C sort) <(printf '%s\n' "$2" | LC_ALL=C sort)
@@ -205,9 +194,7 @@ fn communicate() -> i64 {
 
 fn main() { print(communicate()); }
 RAN
-    expected_dynamic=$(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run main.rn --check-leaks)
-    [[ $expected_dynamic == $'67\n58' ]]
-    compare_fixture main.rn "$expected_dynamic"
+    compare_fixture main.rn $'67\n58'
 
     # Resolution failure is a regular diagnostic and exit, not an abort.
     mv "$lib" hidden-library
@@ -224,11 +211,10 @@ cp -R -- "$root/examples/bootstrap_project/." project/
     ln -s ../stage2 stage2
     ln -s ../stage3 stage3
     compare_fixture main.rn "$expected_project"
-    # The interpreted bootstrap also resolves imports through the byte I/O
-    # intrinsic, and must emit exactly the same C as the native stages.
+    # The C11 seed must also resolve imports and emit exactly the same C.
     cp output.c native.c
     rm output.c
-    test "$(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run "$seed" --check-leaks)" = 1
+    test "$(RAN_CHECK_LEAKS=1 ../stage1)" = 1
     cmp native.c output.c
 
     reject_project() {
@@ -278,9 +264,6 @@ rm -- output.c
 cmp explicit-stage1.c output.c
 compile_c output.c explicit-project
 [[ $(RAN_CHECK_LEAKS=1 ./explicit-project) == "$expected_project" ]]
-rm -- output.c
-[[ $(cargo run --quiet --manifest-path "$root/Cargo.toml" -- run "$seed" --check-leaks -- "$work/$cli_source") == 1 ]]
-cmp explicit-stage1.c output.c
 [[ ! -e input.rn && ! -e "$cli_project/output.c" ]]
 
 rm -- output.c
@@ -355,9 +338,10 @@ reject 1:52 109 'enum E { A(i64) } fn main() { match E::A(1) { E::A() => {} } }'
 reject 1:67 106 'enum E { A(i64, bool) } fn main() { match E::A(1, true) { E::A(x, x) => {} } }'
 reject 1:47 109 'enum E { A(i64), B } fn main() { match E::B { E::A(x) | E::B => {} } }'
 reject 1:65 109 'enum E { A(i64), B(i64) } fn main() { match E::A(1) { E::A(_) | E::B(x) => {} } }'
-reject 1:57 107 'enum E { A(i64) } fn main() { let e = match true { _ => E::A(1) }; }'
-reject 1:43 107 'enum E { A(i64) } fn main() {} fn display(e: E) {}'
-reject 1:35 107 'enum E { A(i64) } fn main() {} fn make() -> E { return E::A(1); }'
+reject 1:23 108 'fn change(a: [i64]) { a = [1]; } fn main() {}'
+reject 1:72 107 'enum E { A([i64]) } fn main() { let a = [1]; let e = match true { _ => E::A(a) }; }'
+reject 1:45 107 'enum E { A([i64]) } fn main() {} fn display(e: E) {}'
+reject 1:37 107 'enum E { A([i64]) } fn main() {} fn make() -> E { let a = [1]; return E::A(a); }'
 reject 1:60 108 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => { x = 2; } } }'
 reject 1:69 106 'enum E { A(i64) } fn main() { match E::A(1) { E::A(x) => {} } print(x); }'
 reject 1:63 106 'enum E { A(i64) } fn main() { let x = 0; match E::A(1) { E::A(x) => {} } }'
@@ -446,6 +430,6 @@ status=0
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
 
-printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI, spawn and project fixtures pass; shared fixtures match the interpreter.\n'
+printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI, spawn and project fixtures pass; shared fixtures match their expected native outputs.\n'
 
 (cd -- "$invocation" && bash "$root/tools/singularity-check.sh" "$work/stage1" "$@")

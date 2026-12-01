@@ -15,7 +15,9 @@ work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -- "$work/forbidden" "$work/project sources" "$work/build area" "$work/link libs"
 cp -R -- "$root/examples/bootstrap_project/." "$work/project sources/"
-cp -- "$root/examples/"backend_*.rn "$root/examples/ffi_linked.rn" "$root/examples/concurrency.rn" "$work/"
+cp -- "$root/examples/"backend_*.rn "$root/examples/ffi_linked.rn" "$root/examples/concurrency.rn" \
+    "$root/examples/"{android_aot,array_arguments,bootstrap_eval_order,bootstrap_match,bootstrap_text,countdown,control_flow,float_math,hello,manual_memory,singularity_f64}.rn \
+    "$work/"
 cp -- "$root/tests/ffi_test_library.c" "$work/link libs/"
 
 for tool in cargo rustc rustup c++ g++ clang++; do
@@ -24,7 +26,7 @@ for tool in cargo rustc rustup c++ g++ clang++; do
 printf '%s\n' "$0" >> "$RAN_FORBIDDEN_LOG"
 exit 97
 SH
-    chmod +x -- "$work/forbidden/$tool"
+    chmod +x "$work/forbidden/$tool"
 done
 export RAN_FORBIDDEN_LOG=$work/forbidden.log
 export PATH="$work/forbidden:$PATH" CARGO="$work/forbidden/cargo" \
@@ -52,28 +54,38 @@ source=$sdk/share/singularity/bootstrap.rn
 # compare the compiler's self-translation before running conformance fixtures.
 PATH="$sdk/bin:$PATH" CC=false singularity check "$source" >/dev/null
 CC=false "$standalone" emit-c "$source" -o self-before.c >/dev/null
+cmp -- "$root/compiler/bootstrap.c" self-before.c
 "$standalone" build "$source" -o "next stage$suffix" >/dev/null
 mv -f -- "next stage$suffix" "$sdk/lib/singularity/ran-bootstrap$suffix"
 CC=false "$standalone" emit-c "$source" -o self-after.c >/dev/null
 cmp -- self-before.c self-after.c
 
-compile_and_compare() {
+native_fixture() {
     local name=$1 expected=$2 actual
-    local executable=./compiled$suffix
-    "$standalone" build "../$name.rn" -o "$executable" >/dev/null
-    actual=$("$executable" | tr -d '\r')
+    actual=$("$standalone" run --check-leaks "../$name.rn" | tr -d '\r')
     if [[ $actual != "$expected" ]]; then
         printf '%s expected:\n%s\nActual:\n%s\n' "$name" "$expected" "$actual" >&2
         return 1
     fi
 }
-compile_and_compare backend_arrays $'21\n2\n7'
-compile_and_compare backend_conformance $'3\nmiddle\n1\ntrue\n7'
-compile_and_compare backend_f64 $'3.75\ntrue'
-compile_and_compare backend_functions $'5\n3\n5\n5'
-compile_and_compare backend_language_features $'55\ntrue\nfalse\n7\n42\nvertical\n42\n42\n21'
-compile_and_compare backend_math_time $'3\n2.5\n0\n0\n1\ntrue\ntrue\ntrue'
-compile_and_compare backend_struct $'3.75\n-2\nhome\ntrue\n1'
+# shellcheck source=native-fixtures.sh
+source "$root/tools/native-fixtures.sh"
+run_native_fixtures
+expected_fixture_file > bootstrap-demo.expected.c
+cmp -- bootstrap-demo.expected.c bootstrap-demo.c
+
+cat > lazy.rn <<'RN'
+let mut current = 5;
+fn effect() -> bool { print("not lazy"); return true; }
+fn advance() -> i64 { current = 6; return current; }
+fn main() {
+    print(false && effect());
+    print(true || effect());
+    print(current + advance());
+}
+RN
+lazy_output=$("$standalone" run lazy.rn | tr -d '\r')
+[[ $lazy_output == $'false\ntrue\n11' ]]
 
 "$standalone" build ../concurrency.rn -o "tasks$suffix" >/dev/null
 same_lines() {
@@ -81,6 +93,54 @@ same_lines() {
 }
 same_lines $'Main starts two workers:\nWorker A is running\n100\nWorker B is running\n200\nMain continues while workers run' \
     "$("./tasks$suffix" | tr -d '\r')"
+
+# Native run preserves the caller's cwd, exact argument bytes (including an
+# empty argument), and child failures; it does not publish a local executable.
+cat > args.rn <<'RN'
+import "process";
+import "fs";
+fn main() {
+    let data = alloc_array(32);
+    defer free(data);
+    let first = argument_into(0, data);
+    print(first);
+    print(data[0]);
+    print(argument_into(1, data));
+    print(argument_into(2, data));
+    let third = argument_into(3, data);
+    print(third);
+    print(argument_into(4, data));
+    write_bytes("run-marker", data, 1);
+}
+RN
+args_output=$("$standalone" run args.rn -- '/a path' '' --literal 'é' | tr -d '\r')
+[[ $args_output == $'7\n47\n0\n9\n2\n-1' ]]
+[[ -s run-marker && ! -e args && ! -e args.exe ]]
+cat > leak.rn <<'RN'
+fn main() { let leaked = alloc_array(1); }
+RN
+status=0
+RAN_CHECK_LEAKS=0 "$standalone" run leak.rn --check-leaks > run.out 2> run.err || status=$?
+[[ $status == 1 ]]
+grep -F 'Ran leak detector: 1' run.err
+
+mkdir -p -- 'arena example/include'
+cp -- "$root/examples/arena_project/main.rn" 'arena example/'
+cp -- "$sdk/share/singularity/include/arena.rh" 'arena example/include/'
+arena_output=$("$standalone" run --check-leaks 'arena example' | tr -d '\r')
+[[ $arena_output == $'cleanup\n42\ncleanup\n-1\nnot initialized\ntrue\ntrue\n79\nfalse\nfull\ntrue\ntrue\nfalse\n0' ]]
+
+# Different enum declarations are nominally distinct across a call boundary.
+cat > enum-mismatch.rn <<'RN'
+enum A { Ok(i64) }
+enum B { Ok(i64) }
+fn consume(value: A) {}
+fn main() { consume(B::Ok(1)); }
+RN
+status=0
+CC=false "$standalone" run enum-mismatch.rn > run.out 2> run.err || status=$?
+[[ $status == 1 && ! -s run.out ]]
+grep -F 'error: incompatible type (Ran 107)' run.err
 
 # Directory entry points, paths with spaces, default output naming, and a C
 # library linked from the caller's relative search directory.
@@ -97,6 +157,25 @@ if (( windows )); then cc=${CC:-gcc}; fi
     "$(host_path "$work/link libs/library.o")"
 "$standalone" build ../ffi_linked.rn --link-search '../link libs' --link-lib ran_stage_test -o "linked$suffix" >/dev/null
 [[ $("./linked$suffix" | tr -d '\r') == 42 ]]
+ffi_output=$("$standalone" run ../ffi_linked.rn --link-search '../link libs' --link-lib ran_stage_test | tr -d '\r')
+[[ $ffi_output == 42 ]]
+
+# Compile a C translation unit into the program, with an explicit header path.
+mkdir -p -- 'C headers'
+printf '#define OFFSET 2\n' > 'C headers/native.h'
+cat > 'direct native.c' <<'C'
+#include <stdint.h>
+#include "native.h"
+int64_t ran_test_add(int64_t number) { return number + OFFSET; }
+C
+native_output=$("$standalone" run ../ffi_linked.rn --c-source 'direct native.c' --c-include 'C headers' | tr -d '\r')
+[[ $native_output == 42 ]]
+printf 'old binary\n' > previous
+printf 'this is not C\n' > 'broken.c'
+status=0
+"$standalone" build ../ffi_linked.rn --c-source broken.c -o previous > driver.out 2> driver.err || status=$?
+[[ $status != 0 && $(<previous) == 'old binary' && ! -s driver.out ]]
+grep -F 'C compiler failed' driver.err
 
 # An invalid source cannot invoke CC or overwrite a prior artifact. A failed
 # linker also cannot overwrite it. Test both independently of the toolchain.
@@ -105,7 +184,7 @@ cat > "$work/failing cc" <<'SH'
 printf 'called\n' >> "$RAN_TEST_CC_LOG"
 exit 37
 SH
-chmod +x -- "$work/failing cc"
+chmod +x "$work/failing cc"
 export RAN_TEST_CC_LOG=$work/cc.log
 printf 'old artifact\n' > preserved
 printf 'let extra = missing;\n' > '../project sources/lib/extra.rh'
