@@ -65,10 +65,24 @@ tap_until() {
     wait_log "$3"
 }
 capture() {
-    if [[ -n ${2:-} ]]; then
-        mkdir -p -- "$2"
-        adb exec-out screencap -p > "$2/$1.png"
-    fi
+    local name=$1 dir=${2:-}
+    [[ -n $dir ]] || return 0
+    mkdir -p -- "$dir"
+    # The HUD and the GLES surface are composited independently. Wait for both
+    # layers; an all-flat background plus a few vector controls is much smaller
+    # than the actual backgrounds at the fixed landscape test dimensions.
+    for ((n=0; n<8; ++n)); do
+        adb exec-out screencap -p > "$dir/$name.png"
+        if (( $(wc -c < "$dir/$name.png") > 95000 )); then return 0; fi
+        sleep 1
+    done
+    local detail
+    detail=$(adb logcat -d -s 'CloudlineUI:I' 'raylib:I' | grep -Ei 'display:|screen size|render size|EGL|viewport|CLOUDLINE' | tail -20)
+    detail=${detail//%/%25}
+    detail=${detail//$'\r'/%0D}
+    detail=${detail//$'\n'/%0A}
+    printf '::error title=Android game surface did not render (%s)::%s\n' "$name" "$detail"
+    return 1
 }
 capture 01-worlds "${2:-}"
 tap_until "$sky_x" "$sky_y" 'CLOUDLINE: HUD scene=1 from=0'
