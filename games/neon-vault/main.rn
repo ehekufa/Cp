@@ -93,6 +93,7 @@ fn draw() {
 }
 
 fn main() {
+    reset();
     let opened = unsafe { nv_open() };
     if (opened == 0) { return; }
     defer { let ignored_10 = unsafe { nv_close() }; }

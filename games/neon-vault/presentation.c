@@ -17,15 +17,59 @@ static Vector3 player;
 
 static int held(int a, int b) { return IsKeyDown(a) || IsKeyDown(b); }
 
+#if defined(__ANDROID__)
+static unsigned char *track_data[2];
+static int touch_mask, last_touch_mask, first_frame;
+
+static Rectangle touch_button(int key) {
+    float h = (float)GetScreenHeight(), w = (float)GetScreenWidth();
+    float u = h / 10;
+    const Vector2 positions[] = {{.3f, 2.2f}, {2.4f, 2.2f}, {1.35f, 3.25f}, {1.35f, 1.15f}};
+    if (key == 4) return (Rectangle){w - 2.6f*u, h - 1.45f*u, 2.3f*u, u};
+    return (Rectangle){positions[key].x*u, h - positions[key].y*u, u, u};
+}
+
+static void sample_touch(void) {
+    last_touch_mask = touch_mask;
+    touch_mask = 0;
+    int count = GetTouchPointCount();
+    for (int i = 0; i < count; ++i) {
+        Vector2 point = GetTouchPosition(i);
+        for (int key = 0; key < 5; ++key)
+            if (CheckCollisionPointRec(point, touch_button(key))) touch_mask |= 1 << key;
+    }
+}
+
+static void draw_touch(void) {
+    const char *labels[] = { "<", ">", "^", "v", "RESTART" };
+    for (int key = 0; key < 5; ++key) {
+        Rectangle r = touch_button(key);
+        Color c = key == 4 ? amber : neon;
+        int font = (int)(r.height * (key == 4 ? .29f : .47f));
+        DrawRectangleRec(r, Fade(sky, .86f));
+        DrawRectangleLinesEx(r, 2, Fade(c, touch_mask & (1 << key) ? 1.f : .55f));
+        DrawText(labels[key], (int)(r.x + (r.width - MeasureText(labels[key], font))/2),
+                 (int)(r.y + (r.height - font)/2), font, c);
+    }
+}
+#endif
+
 int64_t nv_open(void) {
+    frame = score = remaining = phase = saw_win = audio = track = 0;
+    loaded[0] = loaded[1] = 0;
     const char *mode = getenv("NEON_VAULT_TEST");
     headless = mode && strcmp(mode, "headless") == 0;
     test = headless || (mode && strcmp(mode, "window") == 0);
     if (headless) return 1;
+#if defined(__ANDROID__)
+    touch_mask = last_touch_mask = first_frame = 0;
+    InitWindow(960, 540, "Neon Vault");
+#else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1024, 720, "Neon Vault | Singularity / Ran");
+    if (IsWindowReady()) SetWindowMinSize(680, 480);
+#endif
     if (!IsWindowReady()) return 0;
-    SetWindowMinSize(680, 480);
     SetTargetFPS(test ? 0 : 60);
     if (!test) {
         InitAudioDevice();
@@ -33,10 +77,18 @@ int64_t nv_open(void) {
         if (audio) {
             const char *tracks[] = { "vault.wav", "escape.wav" };
             for (int i = 0; i < 2; ++i) {
+#if defined(__ANDROID__)
+                // APK assets are read by Raylib's Android AssetManager.
+                int size = 0;
+                track_data[i] = LoadFileData(tracks[i], &size);
+                if (track_data[i]) soundtrack[i] = LoadMusicStreamFromMemory(".wav", track_data[i], size);
+                else continue;
+#else
                 char path[4096];
                 int n = snprintf(path, sizeof(path), "%s%s", GetApplicationDirectory(), tracks[i]);
                 if (n <= 0 || (size_t)n >= sizeof(path)) continue;
                 soundtrack[i] = LoadMusicStream(path);
+#endif
                 loaded[i] = IsMusicValid(soundtrack[i]);
                 if (loaded[i]) SetMusicVolume(soundtrack[i], 0.38f);
             }
@@ -49,7 +101,13 @@ int64_t nv_open(void) {
 int64_t nv_frame(void) {
     ++frame;
     if (test) return frame <= (headless ? 3999 : 281);
+#if defined(__ANDROID__)
+    if (WindowShouldClose() || IsKeyPressed(KEY_BACK)) return 0;
+    sample_touch();
+    return 1;
+#else
     return !WindowShouldClose();
+#endif
 }
 
 int64_t nv_key(int64_t key) {
@@ -61,6 +119,11 @@ int64_t nv_key(int64_t key) {
         if (frame <= 311) return key == 1;
         return 0;
     }
+#if defined(__ANDROID__)
+    if (key >= 0 && key <= 4 && (touch_mask & (1 << key))) {
+        if (key != 4 || !(last_touch_mask & (1 << key))) return 1;
+    }
+#endif
     switch (key) {
         case 0: return held(KEY_A, KEY_LEFT);
         case 1: return held(KEY_D, KEY_RIGHT);
@@ -86,6 +149,9 @@ int64_t nv_begin(int64_t x, int64_t z, int64_t cells, int64_t oxygen, int64_t st
     }
     if (headless) return 0;
     player = (Vector3){x/100.f, .32f, z/100.f};
+#if defined(__ANDROID__)
+    if (score != (int)cells) TraceLog(LOG_INFO, "NEON_VAULT: cells=%d", (int)cells);
+#endif
     score = (int)cells; remaining = (int)oxygen; phase = (int)status;
     if (audio) {
         int next = phase || score == 3;
@@ -148,21 +214,43 @@ int64_t nv_end(void) {
     DrawText(TextFormat("OXYGEN %02d s", (remaining+59)/60), right, 22, 20, RAYWHITE);
     DrawRectangle(right, 54, 155, 8, DARKBLUE);
     DrawRectangle(right, 54, remaining*155/3600, 8, remaining < 600 ? pink : neon);
+#if !defined(__ANDROID__)
     DrawText("WASD / arrows: move    R: restart    Esc: quit", 25, GetScreenHeight()-32, 18, LIGHTGRAY);
+#endif
     if (phase) {
         int w = GetScreenWidth(), h = GetScreenHeight();
         const char *title = phase == 1 ? "VAULT SECURED" : "OXYGEN DEPLETED";
         DrawRectangle(w/2-235, h/2-60, 470, 120, Fade(sky, .96f));
         DrawText(title, (w-MeasureText(title, 34))/2, h/2-34, 34, phase == 1 ? neon : pink);
-        DrawText("Press R to try again", w/2-99, h/2+20, 20, RAYWHITE);
+#if defined(__ANDROID__)
+        const char *retry = "Tap RESTART to try again";
+#else
+        const char *retry = "Press R to try again";
+#endif
+        DrawText(retry, (w-MeasureText(retry, 20))/2, h/2+20, 20, RAYWHITE);
     }
+#if defined(__ANDROID__)
+    draw_touch();
+#endif
     EndDrawing();
+#if defined(__ANDROID__)
+    if (!first_frame) {
+        first_frame = 1;
+        TraceLog(LOG_INFO, "NEON_VAULT: first frame; tracks=%d", loaded[0] + loaded[1]);
+    }
+#endif
     return 0;
 }
 
 int64_t nv_close(void) {
     if (audio) {
-        for (int i = 0; i < 2; ++i) if (loaded[i]) UnloadMusicStream(soundtrack[i]);
+        for (int i = 0; i < 2; ++i) {
+            if (loaded[i]) UnloadMusicStream(soundtrack[i]);
+#if defined(__ANDROID__)
+            if (track_data[i]) UnloadFileData(track_data[i]);
+            track_data[i] = NULL;
+#endif
+        }
         CloseAudioDevice();
     }
     if (!headless) CloseWindow();

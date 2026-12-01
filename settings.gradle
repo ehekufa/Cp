@@ -13,3 +13,7 @@ rootProject.name = "RnH26NY"
 if (providers.gradleProperty('ranAotLibs').isPresent()) {
     include(':android-aot')
 }
+if (providers.gradleProperty('neonLibs').isPresent()) {
+    include(':neon-vault-android')
+    project(':neon-vault-android').projectDir = file('games/neon-vault/android')
+}
