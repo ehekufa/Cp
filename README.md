@@ -13,6 +13,12 @@
 
 On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot and installs a relocatable SDK under `build/singularity-sdk`. Once installed, `check` and `emit-c` do not invoke `CC`; `build` and `run` use `CC` for generated C and any supplied `--c-source` translation units. [CLI and Android reference](docs/singularity.md) · [Compiler subset and reproducibility](docs/bootstrap.md).
 
+## «It’s Time!» — Amber Memory
+
+Precompute read-only `frozen [i64]` arrays with a restricted Ran builder: no
+VM, no runtime reconstruction. See the [Amber guide](docs/amber.md) or run
+`./singularity run examples/amber.rn`.
+
 ## Cloudline — 3D and 2D platformers
 
 Cloudline is the playable demo in the root [`main.rn`](main.rn): **Skybound** (3D floating gardens) and **Lantern Run** (2D twilight ridge). Switch using **Worlds** or **1 / 2**; on Android use a thumbstick and a separate jump button. Both games share the same Ran physics, checkpoints and progression. The C/Raylib adapter handles rendering and input.

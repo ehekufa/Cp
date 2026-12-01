@@ -289,6 +289,13 @@ int64_t rn_array_get(rn_i64_array *array, int64_t index) {
     return array->values[index];
 }
 
+int64_t rn_frozen_len(rn_frozen_i64 array) { return array.length; }
+
+int64_t rn_frozen_get(rn_frozen_i64 array, int64_t index) {
+    if (index < 0 || index >= array.length) rn_array_abort("индекс вне границ frozen массива");
+    return array.values[index];
+}
+
 void rn_array_set(rn_i64_array *array, int64_t index, int64_t value) {
     array = rn_array_checked(array);
     if (index < 0 || (uint64_t)index >= array->length) rn_array_abort("индекс вне границ массива");

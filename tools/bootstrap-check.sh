@@ -31,7 +31,7 @@ emit() {
             IFS= read -r line || line=
             IFS= read -r column || column=
         } <<< "$reply"
-        if [[ $code =~ ^(10[1-9]|11[0-4])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
+        if [[ $code =~ ^(10[1-9]|11[0-5])$ && $line =~ ^[0-9]+$ && $column =~ ^[0-9]+$ ]]; then
             origin=$(cat error.path)
             if [[ $origin == input.rn ]]; then origin=$source; fi
             printf '%s:%s:%s: bootstrap error %s\n' "$origin" "$line" "$column" "$code" >&2

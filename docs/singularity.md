@@ -70,3 +70,7 @@ stderr and exit status, and does not contain Ran source assets or Rust/JNI
 interpreter libraries. It is a console host for trusted programs, not a port of
 cgui or the retired playground and graphical hosts. The AOT
 packager does not bundle project assets or custom native libraries.
+
+[«It’s Time!» / Amber Memory](amber.md) precomputes immutable `frozen [i64]`
+arrays via a restricted native host builder. `check` validates without running
+it; `emit-c`, `build`, and `run` materialize the data.

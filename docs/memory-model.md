@@ -43,3 +43,9 @@ The current implementation still uses an `Arc` handle internally so aliases can 
 - Cyclic graphs, user-defined reference types, destructors/finalizers, weak references, and native-backend ARC parity remain out of scope.
 
 The model is deterministic for the current non-cyclic array subset and needs no tracing GC. The manual API remains intentionally narrow until ownership and aliasing can be represented statically or checked consistently in every backend.
+
+### Frozen arrays
+
+[`amber` / `frozen [i64]`](amber.md) data has static program lifetime and no
+heap ownership or reference count. A frozen view can be borrowed and indexed
+but never freed, written through, or converted to mutable `[i64]`.

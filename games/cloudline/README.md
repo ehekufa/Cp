@@ -31,3 +31,9 @@ adb install -r build/cloudline.apk
 ```
 
 Debug APKs signed with a different key do not install over the previous app; uninstall the old Neon Vault/Cloudline first if Android reports a signature mismatch. The package ID is retained for compatible upgrades. Desktop bundles (games + SDK, unpacked) and the signed Android game APK must fit in **2–8 MB**. The bundled Space Grotesk font is under the included SIL Open Font License.
+
+The two editable platform layouts in [`main.rn`](../../main.rn) are packed by
+[Amber](../../docs/amber.md) builders. Each generated platform row preserves
+the five editable geometry fields and adds four precomputed collision bounds.
+If you change the number of rows, update the corresponding `amber` output
+length to nine times the number of platforms.
