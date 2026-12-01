@@ -17,7 +17,7 @@ import android.view.WindowInsets;
 
 /** Material 3-inspired Android interface, drawn as pixel-density Canvas paths. */
 final class CloudlineHud extends View {
-    private static final int SURFACE = 0xff211f2b, HIGH = 0xff322d41;
+    private static final int SURFACE = 0xff211f2b;
     private static final int ON_SURFACE = 0xfff1ecfa, MUTED = 0xffd4cddd;
     private static final int PRIMARY = 0xffd0bcff, ON_PRIMARY = 0xff381e72;
     private static final int TONAL = 0xff4a4059, GOLD = 0xffffd490, MINT = 0xffa5ecd4;
@@ -29,7 +29,7 @@ final class CloudlineHud extends View {
     private final RectF title = new RectF(), count = new RectF(), dialog = new RectF(), next = new RectF();
     private final int[] location = new int[2];
     private Shader shade;
-    private int left, top, right, bottom, state;
+    private int left, top, right, bottom, state, drawnScene = -1;
     private int joystickId = -1, jumpId = -1, buttonId = -1, pressed;
     private float scale, joyX, joyY, joyRadius, jumpX, jumpY, jumpRadius, stickX, stickY;
     private boolean reported;
@@ -158,6 +158,10 @@ final class CloudlineHud extends View {
             }
             fill(c, worlds, 21, pressed == 3 ? 0xff62547a : TONAL);
             label(c, "Worlds", worlds.centerX(), worlds.centerY()+5*scale, 15, ON_SURFACE, true, true);
+        }
+        if (drawnScene != game) {
+            Log.i("CloudlineUI", "CLOUDLINE: HUD scene=" + game + " from=" + drawnScene);
+            drawnScene = game;
         }
         if (!reported && game == 0) {
             reported = true;

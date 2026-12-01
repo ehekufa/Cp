@@ -14,7 +14,8 @@ cleanup() {
 }
 trap cleanup EXIT
 adb install -r "$1"
-adb shell wm size 540x960
+# Check a tablet-shaped viewport, not just the original 16:9 buffer.
+adb shell wm size 600x1000
 adb shell input keyevent 82
 # A fresh emulator shows the system's first-use fullscreen tutorial on top
 # of the game. Acknowledge it before launch, then restore the setting on exit.
@@ -41,7 +42,7 @@ wait_log() {
     fi
     return 1
 }
-wait_log 'CLOUDLINE: ready tracks=2 art=3'
+wait_log 'CLOUDLINE: ready tracks=2 art=3 viewport=1000x600'
 wait_log 'CLOUDLINE: vector HUD'
 line=$(adb logcat -d -s 'CloudlineUI:I' | grep -F 'CLOUDLINE: vector HUD' | tail -1)
 pattern='sky=([0-9]+),([0-9]+) lantern=([0-9]+),([0-9]+) menu=([0-9]+),([0-9]+) move=([0-9]+),([0-9]+) jump=([0-9]+),([0-9]+)'
@@ -70,13 +71,13 @@ capture() {
     fi
 }
 capture 01-worlds "${2:-}"
-tap_until "$sky_x" "$sky_y" 'CLOUDLINE: scene=1'
+tap_until "$sky_x" "$sky_y" 'CLOUDLINE: HUD scene=1 from=0'
 capture 02-skybound "${2:-}"
 # Jump at the spawn before holding forward: on a fast emulator the held
 # movement can run off the starting platform while the log check sleeps.
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=1'
 press_until "$move_x" "$move_y" 'CLOUDLINE: moved scene=1'
-tap_until "$menu_x" "$menu_y" 'CLOUDLINE: scene=0'
-tap_until "$lantern_x" "$lantern_y" 'CLOUDLINE: scene=2'
+tap_until "$menu_x" "$menu_y" 'CLOUDLINE: HUD scene=0 from=1'
+tap_until "$lantern_x" "$lantern_y" 'CLOUDLINE: HUD scene=2 from=0'
 capture 03-lantern-run "${2:-}"
 press_until "$jump_x" "$jump_y" 'CLOUDLINE: jumped scene=2'

@@ -7,11 +7,11 @@ Two short platformers in one app. Pick a world on the title screen; in either ga
 
 **Desktop:** WASD or arrows to move, **Space** to jump, **Tab** for the world picker. **1** and **2** switch directly; **R** restarts. The left stick and bottom face button on a gamepad also work. 2D uses only left/right movement.
 
-**Android:** hold and drag the round thumbstick on the left. The distance from its center controls speed, and it can move diagonally in 3D. Use **JUMP** on the right at the same time; touch **WORLDS** to switch at any point. Android uses landscape mode. The first full-screen launch may show Android's own swipe tutorial; dismiss it to play.
+**Android:** hold and drag the round thumbstick on the left. The distance from its center controls speed, and it can move diagonally in 3D. Use **JUMP** on the right at the same time; touch **WORLDS** to switch at any point. Android uses landscape mode. The first full-screen launch may show Android's own swipe tutorial; dismiss it to play. The menu and controls are rendered in a native Java Material-style layer at display resolution; no browser or WebView is needed.
 
 ## Edit the games
 
-Both platform layouts, pickups, checkpoint, movement, jumping, collision and transitions are in the repository's [root `main.rn`](../../main.rn). Each platform is `[x, top y, z, width, depth]` in centimetres; each light/portal is `[x, y, z]`. The C file only handles the presentation and platform APIs. If you change the route, update the scripted test waypoints in `presentation.c` so they traverse the new gaps.
+Both platform layouts, pickups, checkpoint, movement, jumping, collision and transitions are in the repository's [root `main.rn`](../../main.rn). Each platform is `[x, top y, z, width, depth]` in centimetres; each light/portal is `[x, y, z]`. The C file handles the game world rendering and the platform APIs; the Android interface is under `android/src/main/java/`. If you change the route, update the scripted test waypoints in `presentation.c` so they traverse the new gaps.
 
 ## Build and run
 
