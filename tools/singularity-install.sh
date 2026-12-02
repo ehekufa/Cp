@@ -38,7 +38,8 @@ cp -- "$seed" "$lib/ran-bootstrap$suffix"
 chmod +x "$stage/bin/singularity" "$lib/ran-bootstrap$suffix"
 cp -- "$root/runtime/ran_runtime.c" "$root/runtime/ran_runtime.h" \
     "$root/runtime/unicode_class.inc" "$root/runtime/unicode-LICENSE.txt" "$lib/runtime/"
-cp -- "$root/examples/arena_project/include/arena.rh" "$share/include/"
+cp -- "$root/examples/arena_project/include/arena.rh" \
+    "$root/examples/rnc_project/include/vec2.rnc" "$share/include/"
 cp -- "$root/compiler/bootstrap.rn" "$root/LICENSE" "$share/"
 
 command_path=$stage/bin/singularity

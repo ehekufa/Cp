@@ -75,3 +75,7 @@ packager does not bundle project assets or custom native libraries.
 [«It’s Time!» / Amber Memory](amber.md) precomputes immutable `frozen [i64]`
 arrays via a restricted native host builder. `check` validates without running
 it; `emit-c`, `build`, and `run` materialize the data.
+
+[`.rnc` source extensions](rnc.md) provide opt-in class declarations and
+qualified methods. Import them from a Ran entry point; no C++ toolchain or
+separate extension build is needed.

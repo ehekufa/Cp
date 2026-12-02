@@ -1,6 +1,6 @@
 # Ran / Singularity
 
-[English](README.md)
+[English](README.md) · [Скачать (Releases)](https://github.com/ehekufa/ranlang/releases) · [Подготовка релиза и быстрый старт](docs/release.md)
 
 **Singularity — основной компилятор Ran.** Лексер, проверка типов и генерация C11 написаны на Ran. Для сборки из чистого checkout достаточны Bash и системный C11-компилятор; Cargo, Rust, C++ и VM не нужны.
 
@@ -38,6 +38,17 @@ fn main() {
 Если `increasing` вернёт `false`, сборка остановится и не заменит предыдущий
 результат. Код сборщика и проверки не попадает в итоговую программу.
 [Документация Amber](docs/amber.md) · `./singularity run examples/amber.rn`
+
+## Дополнения `.rnc`
+
+Подключайте небольшие [библиотеки `.rnc`](docs/rnc.md) через `import`. Они
+могут объявлять классы-значения и методы вроде `Vec2::new(3, 4)`. Singularity
+превращает их в структуры и функции C11, без C++-рантайма и скрытых аллокаций
+для классов.
+
+```sh
+./singularity run examples/rnc_project # 25
+```
 
 ## Cloudline — два платформера в одной игре
 

@@ -4,7 +4,8 @@
   "scopeName": "source.ran",
   "fileTypes": [
     "rn",
-    "rh"
+    "rh",
+    "rnc"
   ],
   "patterns": [
     { "include": "#comments" },
@@ -120,6 +121,22 @@
     },
     "declarations": {
       "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)(::)([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.type.function.ran" },
+            "2": { "name": "entity.name.type.class.ran" },
+            "3": { "name": "punctuation.accessor.ran" },
+            "4": { "name": "entity.name.function.ran" }
+          }
+        },
+        {
+          "match": "\\b(class)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.type.class.ran" },
+            "2": { "name": "entity.name.type.class.ran" }
+          }
+        },
         {
           "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {

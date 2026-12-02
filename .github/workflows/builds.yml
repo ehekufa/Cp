@@ -252,7 +252,7 @@ jobs:
               machines = {'arm64-v8a': 183, 'x86_64': 62}
               expected = {f'lib/{abi}/libran_program.so' for abi in machines}
               assert {n for n in names if n.endswith('.so')} == expected, names
-              assert not any(n.endswith(('.rn', '.rh')) for n in names), names
+              assert not any(n.endswith(('.rn', '.rh', '.rnc')) for n in names), names
               for abi, machine in machines.items():
                   data = apk.read(f'lib/{abi}/libran_program.so')
                   assert data[:6] == b'\x7fELF\x02\x01', abi
@@ -362,7 +362,7 @@ jobs:
           retention-days: 14
 
   vscode-extension:
-    name: VS Code extension (.rn / .rh)
+    name: VS Code extension (.rn / .rh / .rnc)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -376,5 +376,45 @@ jobs:
         with:
           name: ran-vscode-extension-vsix
           path: build/ran-lang-1.0.0.vsix
+          if-no-files-found: error
+          retention-days: 14
+
+  release-candidate:
+    name: Validate complete release candidate
+    needs: [native-libraries, desktop, cloudline, android-aot, vscode-extension, ios-cgui]
+    # A fresh run has one copy of each artifact. Job-only reruns can show a
+    # partial list or leave two artifacts with the same name across attempts.
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: ${{ runner.temp }}/ran-artifacts
+      - name: Check every platform and produce SHA-256 checksums
+        env:
+          TESTED_COMMIT: ${{ github.sha }}
+        run: |
+          python3 tools/stage-release.py "$RUNNER_TEMP/ran-artifacts" "$RUNNER_TEMP/ran-release" --commit "$TESTED_COMMIT"
+          cd "$RUNNER_TEMP/ran-release"
+          sha256sum -c SHA256SUMS
+      - name: Smoke-test the downloadable Linux SDK outside the checkout
+        shell: bash
+        run: |
+          smoke=$(mktemp -d)
+          cd "$smoke"
+          tar -xzf "$RUNNER_TEMP/ran-release/singularity-sdk-linux-x64.tar.gz"
+          mkdir include
+          cp singularity-sdk/share/singularity/include/vec2.rnc include/
+          cat > main.rn <<'RN'
+          import "include/vec2.rnc";
+          fn main() { print(Vec2::length_squared(Vec2::new(3, 4))); }
+          RN
+          test "$(./singularity-sdk/bin/singularity run .)" = 25
+      - name: Upload ready-to-publish release files (no publication)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ran-release-candidate
+          path: ${{ runner.temp }}/ran-release/*
           if-no-files-found: error
           retention-days: 14

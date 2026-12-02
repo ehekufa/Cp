@@ -150,7 +150,7 @@ if [[ -s $work/compiler.err ]]; then cat -- "$work/compiler.err" >&2; fi
 (( status == 0 )) || fail "Ran compiler exited with status $status"
 reply=${reply//$'\r'/}
 if [[ $reply != 1 || ! -s $work/output.c ]]; then
-    if [[ $reply =~ ^(10[1-9]|11[0-6])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
+    if [[ $reply =~ ^(10[1-9]|11[0-7])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
         code=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]} column=${BASH_REMATCH[3]}
         origin=$(<"$work/error.path")
         case $code in
@@ -170,6 +170,7 @@ if [[ $reply != 1 || ! -s $work/output.c ]]; then
             114) reason='unsupported spawn form' ;;
             115) reason='invalid Amber declaration or unsupported build-time operation' ;;
             116) reason='fuse requires an amber fn accepting frozen [i64] and returning bool' ;;
+            117) reason='invalid class extension: import .rnc files, use value fields, and declare qualified methods in .rnc' ;;
         esac
         printf '%s:%s:%s: error: %s (Ran %s)\n' "$origin" "$line" "$column" "$reason" "$code" >&2
         exit 1

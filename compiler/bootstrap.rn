@@ -36,6 +36,7 @@ let mut parameters = alloc_array(8192);
 let mut vars = 0;
 let mut fn_count = 0;
 let mut ffi_flags = alloc_array(2049);
+let mut fn_owners = alloc_array(2049);
 let mut amber_fns = alloc_array(2049);
 // Each entry: binding slot, builder name span, cell count, source file,
 // resolved builder, optional fuse name span, resolved fuse.
@@ -63,6 +64,7 @@ let mut has_math = false;
 let mut has_time = false;
 let mut has_process = false;
 let mut structs = alloc_array(3078);
+let mut classes = alloc_array(529);
 let mut fields = alloc_array(12288);
 let mut literal_marks = alloc_array(4096);
 let mut structs_count = 0;
@@ -465,15 +467,31 @@ fn variable_name(slot: i64) {
 
 // Function records (start/end, return type, parameter base, parameter count).
 // Negative IDs are builtins; 0 means an unresolved name.
-fn function_id(s: i64, e: i64) -> i64 {
+fn function_id(s: i64, e: i64) -> i64 { return scoped_function_id(0, s, e); }
+
+fn scoped_function_id(owner: i64, s: i64, e: i64) -> i64 {
     let mut id = fn_count;
     while (id > 0) {
         let row = id * 5;
         let match_name = same(s, e, signatures[row], signatures[row + 1]);
-        if (match_name) { return id; }
+        if (match_name && fn_owners[id] == owner) { return id; }
         id = id - 1;
     }
     return 0;
+}
+
+fn class_type(ty: i64) -> bool {
+    return ty >= 17 && ty <= 528 && classes[ty] != 0;
+}
+
+// Consume a qualified member after the leading class identifier. Enums keep
+// their existing path syntax because classes and enums have distinct types.
+fn class_callee(owner: i64) -> i64 {
+    need(266);
+    if (scan.kind != 256) { fail(2); return 0; }
+    let id = scoped_function_id(owner, scan.first, scan.pos);
+    callee(id);
+    return id;
 }
 
 fn builtin() -> i64 {
@@ -1022,7 +1040,7 @@ fn enum_decl(mode: DeclMode) {
     }
 }
 
-fn struct_decl(mode: DeclMode) {
+fn struct_decl(mode: DeclMode, value_class: bool) {
     next();
     if (mode == DeclMode::Initialize) { skip_type_body(); return; }
     if (scan.kind != 256) { fail(2); return; }
@@ -1049,6 +1067,7 @@ fn struct_decl(mode: DeclMode) {
         need(256); c_field(fields_count); need(58);
         let ty = parse_type();
         if (problem != 0) { break; }
+        if (value_class && ty != 1 && ty != 2 && ty != 6 && !class_type(ty)) { fail_at(17, field_at); break; }
         if (has_array[ty] != 0) { needs_refs = true; }
         if (ty > 16 && ty < 1024) {
             let child = (ty - 16) * 6;
@@ -1072,6 +1091,7 @@ fn struct_decl(mode: DeclMode) {
     if (scan.kind == 59) { next(); }
     if (problem == 0) {
         structs_count = structs_count + 1;
+        if (value_class) { classes[structs_count + 16] = 1; }
         let row = structs_count * 6;
         structs[row] = s; structs[row + 1] = e; structs[row + 2] = base;
         structs[row + 3] = fields_count - base; structs[row + 4] = leaves; structs[row + 5] = depth;
@@ -1501,13 +1521,20 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             if (id == 0) { id = function_id(offset, end); }
             let name_end = used;
             callee(id);
+            let mut aggregate = 0;
+            if (scan.kind == 266 || scan.kind == 123) { aggregate = struct_type(offset, end); }
+            let method = scan.kind == 266 && class_type(aggregate);
+            if (method) {
+                used = name_end;
+                id = class_callee(aggregate);
+            }
             let called = eat(40);
+            if (method && !called) { fail(2); return 0; }
             if (called) {
                 ty = call(id, depth + 1, offset, name_end);
                 if (ty == 0) { fail_at(7, offset); }
             } else {
                 used = name_end;
-                let aggregate = struct_type(offset, end);
                 if (amber_body != 0 && (scan.kind == 266 || (aggregate != 0 && scan.kind == 123))) { fail_at(15, offset); return 0; }
                 if (scan.kind == 266) {
                     next(); ty = enum_value(offset, end, depth + 1);
@@ -1638,7 +1665,15 @@ fn statement_name() {
     let temp_base = array_temp_count;
     allow_array_literal = true;
     callee(id);
+    let mut aggregate = 0;
+    if (scan.kind == 266) { aggregate = struct_type(offset, end); }
+    let method = scan.kind == 266 && class_type(aggregate);
+    if (method) {
+        used = start;
+        id = class_callee(aggregate);
+    }
     let called = eat(40);
+    if (method && !called) { fail(2); return; }
     if (called) {
         let result = call(id, 1, offset, start);
         if (result == 5) { fail_at(8, offset); }
@@ -1961,6 +1996,7 @@ fn block(depth: i64) {
         if (!has_return) { fail(9); }
         emit("rn_missing_return(\"bootstrap function\");\nreturn ");
         if (payload_type(return_type)) { enum_zero(return_type); }
+        else if (class_type(return_type)) { emit("("); struct_c_type(return_type); emit("){0}"); }
         else { emit("0"); }
         emit(";\n");
     } else { emit_defers(cleanup_base); }
@@ -2012,14 +2048,28 @@ fn parse_type() -> i64 {
 
 fn function(prototype: bool, staged: bool) {
     next();
-    let main = word("main");
-    let printing = word("print");
-    let reserved = builtin();
+    if (scan.kind != 256) { fail(2); return; }
     let offset = scan.first;
+    let mut owner = 0;
+    let restore = scan.first;
+    let leading_end = scan.pos;
+    next();
+    if (scan.kind == 266) {
+        let type_at_start = struct_type(restore, leading_end);
+        if (!extension_file(current_file) || !class_type(type_at_start) || staged) { fail_at(17, offset); return; }
+        owner = type_at_start;
+        next();
+    } else { scan.pos = restore; next(); }
+    if (scan.kind != 256) { fail(2); return; }
+    let main = owner == 0 && word("main");
+    let printing = owner == 0 && word("print");
+    let mut reserved = 0;
+    if (owner == 0) { reserved = builtin(); }
+    let name = scan.first;
     let end = scan.pos;
-    let older = function_id(offset, end);
+    let older = scoped_function_id(owner, name, end);
     if (problem != 0) { return; }
-    let marking = word("unsafe");
+    let marking = owner == 0 && word("unsafe");
     if (printing || marking || reserved != 0 || (prototype && older != 0)) { fail(6); return; }
     if (staged && main) { fail(15); return; }
     if (staged) { emit("#ifdef RN_AMBER_STAGE\n"); }
@@ -2035,7 +2085,8 @@ fn function(prototype: bool, staged: bool) {
             if (amber_helpers > 32) { fail(3); return; }
             amber_fns[id] = 1;
         }
-        signatures[id * 5] = offset;
+        fn_owners[id] = owner;
+        signatures[id * 5] = name;
         signatures[id * 5 + 1] = end;
         signatures[id * 5 + 3] = param_count;
     }
@@ -2062,7 +2113,7 @@ fn function(prototype: bool, staged: bool) {
             let ty = parse_type();
             if (problem != 0) { break; }
             if (staged && ty != 1 && ty != 2 && ty != 4 && ty != 7) { fail_at(15, name_start); break; }
-            if ((ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
+            if ((ty > 16 && ty < 1024 && !class_type(ty)) || (ty > 1024 && has_array[ty] != 0)) {
                 fail_at(7, name_start); break;
             }
             if (prototype) {
@@ -2088,7 +2139,7 @@ fn function(prototype: bool, staged: bool) {
         if (main) { fail(2); }
         ty = parse_type();
         if (staged && ty != 1 && ty != 2) { fail_at(15, offset); }
-        if (ty == 4 || ty == 7 || (ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
+        if (ty == 4 || ty == 7 || (ty > 16 && ty < 1024 && !class_type(ty)) || (ty > 1024 && has_array[ty] != 0)) {
             fail_at(7, offset);
         }
     }
@@ -2323,7 +2374,11 @@ fn globals(mode: DeclMode) {
             if (process) { has_process = true; }
             need(258); need(59);
         } else if (foreign) { ffi_declaration(mode); }
-        else if (aggregate) { struct_decl(mode); }
+        else if (aggregate) { struct_decl(mode, false); }
+        else if (word("class")) {
+            if (!extension_file(current_file)) { fail(17); }
+            else { struct_decl(mode, true); }
+        }
         else if (unit_enum) { enum_decl(mode); }
         else if (declaration) { binding(mode); }
         else if (word("amber")) {
@@ -2367,9 +2422,21 @@ fn include_path(start: i64, end: i64) -> bool {
     return true;
 }
 
+fn rnc_suffix(buffer: [i64], start: i64, end: i64) -> bool {
+    return end - start >= 5 && buffer[end - 4] == 46 && buffer[end - 3] == 114
+        && buffer[end - 2] == 110 && buffer[end - 1] == 99;
+}
+
+fn extension_file(file: i64) -> bool {
+    let base = file * 240;
+    return rnc_suffix(paths, base, base + files[file * 6 + 4]);
+}
+
 fn relative_path(file: i64, start: i64, end: i64) -> i64 {
-    if (end - start < 4 || src[end - 3] != 46 || src[end - 2] != 114) { return 0; }
-    if (src[end - 1] != 104 && src[end - 1] != 110) { return 0; }
+    if (!rnc_suffix(src, start, end)) {
+        if (end - start < 4 || src[end - 3] != 46 || src[end - 2] != 114) { return 0; }
+        if (src[end - 1] != 104 && src[end - 1] != 110) { return 0; }
+    }
     let path_base = file * 240;
     let mut prefix_len = 0;
     let root_include = include_path(start, end);
@@ -2431,6 +2498,7 @@ fn load_file(length: i64, site: i64, depth: i64) {
         paths[file * 240 + i] = file_arg[i]; i = i + 1;
     }
     seek_file(file, start);
+    if (file == 0 && extension_file(file)) { fail(17); return; }
     while (problem == 0) {
         let importing = word("import");
         let short_import = word("imp");
@@ -2630,8 +2698,8 @@ fn main() {
     defer {
         free(src); free(dst); free(key);
         free(files); free(file_order); free(paths); free(file_arg); free(entry_bytes);
-        free(variables); free(signatures); free(parameters); free(ffi_flags); free(amber_fns); free(amber_entries);
-        free(structs); free(fields); free(literal_marks);
+        free(variables); free(signatures); free(parameters); free(ffi_flags); free(fn_owners); free(amber_fns); free(amber_entries);
+        free(structs); free(classes); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
         free(match_patterns); free(bound_fields); free(match_types);
         free(match_results); free(has_array); free(eval_types);

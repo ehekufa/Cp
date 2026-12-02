@@ -1,6 +1,6 @@
 # Ran / Singularity
 
-[Русский](README.ru.md)
+[Русский](README.ru.md) · [Downloads (Releases)](https://github.com/ehekufa/ranlang/releases) · [Release checklist and quick start](docs/release.md)
 
 **Singularity is Ran's primary compiler.** The lexer, checker and C11 generator are written in Ran. Bootstrapping from source needs Bash and a system C11 compiler, not Cargo, Rust, C++ or a VM.
 
@@ -38,6 +38,16 @@ fn main() {
 If `increasing` returns `false`, the build fails without replacing any previous
 output. The builder and predicate are absent from the final program.
 [Amber guide](docs/amber.md) · `./singularity run examples/amber.rn`
+
+## Optional `.rnc` libraries
+
+Import lightweight [`.rnc` extensions](docs/rnc.md) for value classes and
+statically resolved methods like `Vec2::new(3, 4)`. Classes compile to C
+structs, with no C++ runtime or hidden class allocation.
+
+```sh
+./singularity run examples/rnc_project # 25
+```
 
 ## Cloudline — 3D and 2D platformers
 
