@@ -14,7 +14,7 @@ HOST_CC=false CC=false "$sdk" check "$root/examples/amber.rn" >/dev/null
 cmp table.c again.c
 grep -F 'static const int64_t rn_amber_cells_0[]' table.c
 grep -F 'INT64_MIN,' table.c
-if grep -E 'RN_AMBER_STAGE|rn_amber_step|rn_array_alloc\(4\)|rn_array_literal\(' table.c; then
+if grep -E 'RN_AMBER_STAGE|rn_amber_step|rn_array_alloc\(4\)|rn_array_literal\(|rn_array_frozen_view|Amber fuse blown' table.c; then
     printf 'Build-time builder or runtime allocation survived Amber lowering\n' >&2; exit 1
 fi
 output=$("$sdk" run --check-leaks "$root/examples/amber.rn" | tr -d '\r')
@@ -24,8 +24,9 @@ output=$("$sdk" run --check-leaks "$root/examples/amber.rn" | tr -d '\r')
 # must neither link the target C file nor execute ordinary Ran code.
 mkdir -p include
 cat > include/frozen.rh <<'RN'
-amber a: frozen [i64] = make(1);
+amber a: frozen [i64] = make(1) fuse is_forty;
 amber fn make(out: [i64]) { out[0] = 40; }
+amber fn is_forty(out: frozen [i64]) -> bool { return out[0] == 40; }
 RN
 cat > mixed.rn <<'RN'
 import "include/frozen.rh";
@@ -70,6 +71,14 @@ reject 115 "$valid_decl" "$valid_builder" 'fn main() { let t_copy = [0]; make(t_
 reject 115 'amber t: frozen [i64] = make(16385);' "$valid_builder" 'fn main() {}'
 reject 115 "$valid_decl" 'amber fn make(n: i64) {} fn main() {}'
 
+fused_decl='amber t: frozen [i64] = make(1) fuse validate;'
+reject 116 "$fused_decl" "$valid_builder" 'fn main() {}'
+reject 116 "$fused_decl" "$valid_builder" 'fn validate(a: frozen [i64]) -> bool { return true; } fn main() {}'
+reject 116 "$fused_decl" "$valid_builder" 'amber fn validate(a: [i64]) -> bool { return true; } fn main() {}'
+reject 116 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> i64 { return 1; } fn main() {}'
+reject 108 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> bool { a[0] = 0; return true; } fn main() {}'
+reject 115 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> bool { print(1); return true; } fn main() {}'
+
 printf 'existing artifact\n' > preserved.c
 if HOST_CC=false "$sdk" emit-c "$root/examples/amber.rn" -o preserved.c > diagnostic 2>&1; then exit 1; fi
 grep -F 'Amber host compilation failed' diagnostic
@@ -89,4 +98,33 @@ grep -F 'i64 overflow' diagnostic
 printf '%s\n' "$valid_decl" "$valid_builder" 'fn main() { print(t[1]); }' > bounds.rn
 if "$sdk" run bounds.rn > diagnostic 2>&1; then exit 1; fi
 grep -F 'frozen' diagnostic
-printf 'OK: Amber is reproducible, bounded, read-only, and separate from target code.\n'
+# A rejected second table must not publish the first table's staged output.
+cat > blown.rn <<'RN'
+amber first: frozen [i64] = make(1);
+amber second: frozen [i64] = make(1) fuse requires_positive;
+amber fn make(out: [i64]) { out[0] = -1; }
+amber fn requires_positive(out: frozen [i64]) -> bool { return out[0] > 0; }
+fn main() {}
+RN
+HOST_CC=false "$sdk" check blown.rn >/dev/null
+if "$sdk" emit-c blown.rn -o preserved.c > diagnostic 2>&1; then exit 1; fi
+grep -F 'Amber fuse blown: second (fuse requires_positive)' diagnostic
+[[ $(<preserved.c) == 'existing artifact' ]]
+
+# An incorrect declared Cloudline length leaves a zero row. The real layout
+# predicate must catch it before the target is compiled or an output replaced.
+"$sdk" emit-c "$root/main.rn" -o cloudline.c >/dev/null
+cp cloudline.c accepted.c
+awk '
+    /^amber sky:/ && match($0, /build_sky\([0-9]+\) fuse/) {
+        first = RSTART + length("build_sky(")
+        count = substr($0, first, RLENGTH - length("build_sky() fuse"))
+        $0 = substr($0, 1, first - 1) (count + 9) substr($0, first + length(count))
+    }
+    { print }
+' "$root/main.rn" > broken-cloudline.rn
+if "$sdk" emit-c broken-cloudline.rn -o cloudline.c > diagnostic 2>&1; then exit 1; fi
+grep -F 'Amber fuse blown: sky (fuse valid_platforms)' diagnostic
+cmp accepted.c cloudline.c
+
+printf 'OK: Amber is reproducible, bounded, read-only, and separate from target code; a blown fuse preserves the artifact.\n'

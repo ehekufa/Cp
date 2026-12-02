@@ -37,3 +37,5 @@ The two editable platform layouts in [`main.rn`](../../main.rn) are packed by
 the five editable geometry fields and adds four precomputed collision bounds.
 If you change the number of rows, update the corresponding `amber` output
 length to nine times the number of platforms.
+Both tables use `fuse valid_platforms`: invalid rows are rejected during
+the build, before the target executable or APK can contain them.

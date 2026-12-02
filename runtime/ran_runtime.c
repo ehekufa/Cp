@@ -289,6 +289,13 @@ int64_t rn_array_get(rn_i64_array *array, int64_t index) {
     return array->values[index];
 }
 
+#ifdef RN_AMBER_STAGE
+rn_frozen_i64 rn_array_frozen_view(rn_i64_array *array) {
+    array = rn_array_checked(array);
+    return (rn_frozen_i64){ array->values, (int64_t)array->length };
+}
+#endif
+
 int64_t rn_frozen_len(rn_frozen_i64 array) { return array.length; }
 
 int64_t rn_frozen_get(rn_frozen_i64 array, int64_t index) {

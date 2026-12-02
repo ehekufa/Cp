@@ -34,8 +34,8 @@ let mut c = false;
 let mut won = false;
 
 // A row has x, top y, z, width, depth, and four build-time collision limits.
-amber sky: frozen [i64] = build_sky(63);
-amber lantern: frozen [i64] = build_lantern(63);
+amber sky: frozen [i64] = build_sky(63) fuse valid_platforms;
+amber lantern: frozen [i64] = build_lantern(63) fuse valid_platforms;
 
 // Edit the two raw layouts here. Platform #3 remains the checkpoint.
 amber fn pack_platforms(out: [i64], raw: [i64]) {
@@ -62,6 +62,22 @@ amber fn build_lantern(out: [i64]) {
     let layout = [0,0,0,420,200, 420,30,0,215,200, 745,95,0,225,200,
         1080,35,0,260,200, 1450,100,0,220,200, 1770,155,0,220,200, 2150,60,0,360,200];
     pack_platforms(out, layout);
+}
+
+// Guard the final static image, rather than trusting the packer to fill it.
+amber fn valid_platforms(layout: frozen [i64]) -> bool {
+    let n = array_len(layout);
+    if (n < 36 || n / 9 * 9 != n) { return false; }
+    for (let mut i = 0; i < n; i = i + 9) {
+        if (layout[i + 3] <= 0 || layout[i + 4] <= 0) { return false; }
+        let rx = layout[i + 3] / 2 + 13;
+        let rz = layout[i + 4] / 2 + 13;
+        if (layout[i + 5] != layout[i] - rx || layout[i + 6] != layout[i] + rx
+            || layout[i + 7] != layout[i + 2] - rz || layout[i + 8] != layout[i + 2] + rz) {
+            return false;
+        }
+    }
+    return true;
 }
 
 fn abs(v: i64) -> i64 { if (v < 0) { return 0 - v; } return v; }

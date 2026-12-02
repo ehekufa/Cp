@@ -37,8 +37,9 @@ let mut vars = 0;
 let mut fn_count = 0;
 let mut ffi_flags = alloc_array(2049);
 let mut amber_fns = alloc_array(2049);
-// Each entry: binding slot, builder name span, cell count, source file, resolved function.
-let mut amber_entries = alloc_array(192);
+// Each entry: binding slot, builder name span, cell count, source file,
+// resolved builder, optional fuse name span, resolved fuse.
+let mut amber_entries = alloc_array(288);
 let mut amber_count = 0;
 let mut amber_cells = 0;
 let mut amber_helpers = 0;
@@ -2060,7 +2061,7 @@ fn function(prototype: bool, staged: bool) {
             need(256); need(58);
             let ty = parse_type();
             if (problem != 0) { break; }
-            if (staged && ty != 1 && ty != 2 && ty != 4) { fail_at(15, name_start); break; }
+            if (staged && ty != 1 && ty != 2 && ty != 4 && ty != 7) { fail_at(15, name_start); break; }
             if ((ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
                 fail_at(7, name_start); break;
             }
@@ -2274,16 +2275,25 @@ fn amber_decl(mode: DeclMode) {
     if (scan.kind != 257) { fail(15); return; }
     let mut pos = scan.first;
     while (pos < scan.pos && count <= 16384) { count = count * 10 + byte(pos) - 48; pos = pos + 1; }
-    next(); need(41); need(59);
+    next(); need(41);
+    let mut fuse_at = -1;
+    let mut fuse_end = 0;
+    if (word("fuse")) {
+        next(); fuse_at = scan.first; fuse_end = scan.pos;
+        need(256);
+    }
+    need(59);
     if (problem != 0 || mode == DeclMode::Initialize) { return; }
     if (amber_count >= 32 || count < 1 || count > 16384 - amber_cells) { fail_at(15, declaration); return; }
     let slot = add_variable(name, end, 7, false, false);
-    let entry = amber_count * 6;
+    let entry = amber_count * 9;
     amber_entries[entry] = slot;
     amber_entries[entry + 1] = builder;
     amber_entries[entry + 2] = builder_end;
     amber_entries[entry + 3] = count;
     amber_entries[entry + 4] = current_file;
+    amber_entries[entry + 6] = fuse_at;
+    amber_entries[entry + 7] = fuse_end;
     amber_count = amber_count + 1;
     amber_cells = amber_cells + count;
     // Tentative declaration in the final translation unit; the materialized
@@ -2503,13 +2513,21 @@ fn amber_prologue() {
     if (amber_count == 0 || problem != 0) { return; }
     let mut i = 0;
     while (i < amber_count) {
-        let row = i * 6;
+        let row = i * 9;
         let at = amber_entries[row + 1];
         let id = function_id(at, amber_entries[row + 2]);
         current_file = amber_entries[row + 4];
         if (id <= 0 || amber_fns[id] == 0 || argument_count(id) != 1 || result_type(id) != 0) { fail_at(15, at); return; }
         if (argument_type(id, 0) != 4) { fail_at(15, at); return; }
         amber_entries[row + 5] = id;
+        let fuse_at = amber_entries[row + 6];
+        if (fuse_at >= 0) {
+            let fuse_id = function_id(fuse_at, amber_entries[row + 7]);
+            if (fuse_id <= 0 || amber_fns[fuse_id] == 0 || argument_count(fuse_id) != 1
+                || result_type(fuse_id) != 2) { fail_at(16, fuse_at); return; }
+            if (argument_type(fuse_id, 0) != 7) { fail_at(16, fuse_at); return; }
+            amber_entries[row + 8] = fuse_id;
+        }
         i = i + 1;
     }
     emit("#ifdef RN_AMBER_STAGE\n#include <inttypes.h>\n#include <stdio.h>\n");
@@ -2522,11 +2540,18 @@ fn amber_entrypoint() {
     emit("#else /* RN_AMBER_STAGE */\nint main(void) {\n");
     let mut i = 0;
     while (i < amber_count) {
-        let row = i * 6;
+        let row = i * 9;
         let count = amber_entries[row + 3];
         let slot = amber_entries[row];
         emit("{ rn_i64_array *v = rn_array_alloc("); decimal(count); emit("); rn_fn_");
         decimal(amber_entries[row + 5]); emit("(v);\n");
+        let fuse_id = amber_entries[row + 8];
+        if (fuse_id != 0) {
+            emit("if (!rn_fn_"); decimal(fuse_id); emit("(rn_array_frozen_view(v))) {\n");
+            emit("fputs(\"Amber fuse blown: "); copy_span(variables[slot * 5], variables[slot * 5 + 1]);
+            emit(" (fuse "); copy_span(amber_entries[row + 6], amber_entries[row + 7]);
+            emit(")\\n\", stderr);\nrn_array_free_owned(v); return 1;\n}\n");
+        }
         emit("puts(\"static const int64_t rn_amber_cells_"); decimal(slot); emit("[] = {\");\n");
         emit("for (int64_t i = 0; i < rn_array_len(v); ++i) {\nint64_t x = rn_array_get(v, i);\nif (x == INT64_MIN) puts(\"INT64_MIN,\");\nelse if (x < 0) printf(\"-INT64_C(%\" PRId64 \"),\\n\", -x);\nelse printf(\"INT64_C(%\" PRId64 \"),\\n\", x);\n}\nputs(\"};\");\n");
         emit("puts(\"static const rn_frozen_i64 "); binding_name(slot); emit(" = { rn_amber_cells_"); decimal(slot); emit(", "); decimal(count); emit(" };\");\n");

@@ -31,6 +31,31 @@ return it. No new ownership rules for ordinary `[i64]` returns are needed.
 Unwritten cells stay zero. Imported Ran sources may declare Amber values and
 builders.
 
+## «Пломба» (`fuse`): a contract on the generated data
+
+Attach a named predicate to the declaration if the output must satisfy a
+structural invariant before it can be embedded:
+
+```ran
+amber squares: frozen [i64] = build_squares(8) fuse strictly_increasing;
+
+amber fn strictly_increasing(table: frozen [i64]) -> bool {
+    for (let mut i = 1; i < array_len(table); i = i + 1) {
+        if (table[i - 1] >= table[i]) { return false; }
+    }
+    return true;
+}
+```
+
+The predicate is an `amber fn` with exactly one `frozen [i64]` parameter
+and a `bool` result. It runs on the actual finished cells after the builder
+returns, before emitting that table. It cannot modify the table or use
+runtime effects, and shares the existing Amber step budget. Return `false`
+to stop the build: the diagnostic identifies the table and predicate, and
+Singularity leaves any prior artifact untouched. `check` validates the
+signature without running the predicate. Neither the predicate nor a
+runtime check is included in the materialized C11.
+
 ## Reading and copying
 
 Use `table[i]` (bounds checked) and `array_len(table)`. A function expecting
@@ -45,7 +70,7 @@ implicit conversion or `thaw` in this version.
 
 - Builders and helpers are marked `amber fn`. They use checked integer
   arithmetic, booleans, local bindings, arrays from literals or parameters,
-  and normal branching/loops. Calls may target `array_len` or earlier
+  and normal branching/loops. Parameters may also be read-only frozen views. Calls may target `array_len` or earlier
   `amber fn` definitions in project declaration order. No recursion or calls
   into ordinary Ran functions. Runtime Ran functions cannot call builders.
 - Builders cannot access ordinary globals or other Amber values. No clock,
@@ -83,7 +108,8 @@ need no C compiler. Strings and object graphs are future work.
 ## Cloudline
 
 The editable layouts in root `main.rn` now generate four collision limits
-per platform at build time. The physics loop reads those limits directly;
+per platform at build time. A shared `fuse valid_platforms` rejects missing
+rows, nonpositive dimensions, and inconsistent bounds. The physics loop reads those limits directly;
 no platform table is allocated, unpacked or rebuilt at runtime. Lighting,
 rendering, audio, and window initialization are separate. The two tables each
 hold 63 cells (1,008 bytes total, including 448 bytes of derived collision
