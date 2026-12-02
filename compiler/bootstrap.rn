@@ -36,6 +36,15 @@ let mut parameters = alloc_array(8192);
 let mut vars = 0;
 let mut fn_count = 0;
 let mut ffi_flags = alloc_array(2049);
+let mut amber_fns = alloc_array(2049);
+// Each entry: binding slot, builder name span, cell count, source file,
+// resolved builder, optional fuse name span, resolved fuse.
+let mut amber_entries = alloc_array(288);
+let mut amber_count = 0;
+let mut amber_cells = 0;
+let mut amber_helpers = 0;
+let mut amber_body = 0;
+let mut amber_literal = 0;
 let mut ffi_depth = 0;
 let mut ffi_calls = 0;
 let mut in_body = false;
@@ -388,7 +397,7 @@ fn callee(id: i64) {
 
 fn c_field(id: i64) { emit("r_field_"); decimal(id); }
 
-// Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array, 6 f64.
+// Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array, 6 f64, 7 frozen array.
 // Variables occupy five slots (source start/end, type, mutability, ownership). A block
 // restores the count on exit. Binding slot numbers also name the C variables.
 fn same(s: i64, e: i64, other: i64, end: i64) -> bool {
@@ -601,6 +610,11 @@ fn eval_locals(at: i64, base: i64) {
 
 fn call(id: i64, depth: i64, offset: i64, at: i64) -> i64 {
     if (id == 0) { fail_at(6, offset); return 0; }
+    if (amber_body != 0) {
+        if (amber_literal != 0) { fail_at(15, offset); return 0; }
+        if (id != -7 && (id <= 0 || id >= amber_body)) { fail_at(15, offset); return 0; }
+        if (id > 0 && amber_fns[id] == 0) { fail_at(15, offset); return 0; }
+    } else if (id > 0 && amber_fns[id] != 0) { fail_at(15, offset); return 0; }
     if (in_worker) {
         let thread_safe = worker_builtin(id);
         if (!thread_safe) { fail_at(14, offset); return 0; }
@@ -639,7 +653,7 @@ fn call(id: i64, depth: i64, offset: i64, at: i64) -> i64 {
                 emit("("); eval_name(base + index); emit(" = ");
             }
             let actual = expression(1, depth);
-            require(expected, actual, arg_at);
+            if (id != -7 || actual != 7) { require(expected, actual, arg_at); }
             if (sequenced) { emit("), "); }
             index = index + 1;
             let more = eat(44);
@@ -1077,6 +1091,7 @@ fn typing(at: i64, ty: i64) {
         move_tail(at, tail);
     } else if (ty > 16 && ty < 1024) { struct_prefix(at, ty); }
     else if (ty == 4) { prefix(at, "rn_i64_array *"); }
+    else if (ty == 7) { prefix(at, "rn_frozen_i64 "); }
     else if (ty == 3) { prefix(at, "const char *"); }
     else if (ty == 6) { prefix(at, "double "); }
     else if (ty == 0) { prefix(at, "void "); }
@@ -1381,7 +1396,9 @@ fn array_literal(depth: i64) -> i64 {
         if (count >= 4096) { fail(3); break; }
         if (count != 0) { emit(", "); }
         let item_at = scan.first;
+        if (amber_body != 0) { amber_literal = amber_literal + 1; }
         let item = expression(1, depth + 1);
+        if (amber_body != 0) { amber_literal = amber_literal - 1; }
         require(1, item, item_at);
         count = count + 1;
         let comma = eat(44);
@@ -1434,6 +1451,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
     let offset = scan.first;
     let calls_at_start = ffi_calls;
     let mut ty = 0;
+    if (amber_body != 0 && (scan.kind == 258 || scan.kind == 269)) { fail_at(15, offset); return 0; }
     let paren = eat(40);
     if (paren) {
         emit("("); ty = expression(1, depth + 1); need(41); emit(")");
@@ -1460,10 +1478,12 @@ fn expression(minimum: i64, depth: i64) -> i64 {
         let yes = word("true");
         let no = word("false");
         if (select) {
+            if (amber_body != 0) { fail_at(15, offset); return 0; }
             if (in_worker) { fail_at(14, offset); return 0; }
             ty = match_node(true, depth + 1);
         }
         else if (foreign) {
+            if (amber_body != 0) { fail_at(15, offset); return 0; }
             next(); need(123); emit("(");
             ffi_depth = ffi_depth + 1;
             ty = expression(1, depth + 1);
@@ -1488,6 +1508,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
             } else {
                 used = name_end;
                 let aggregate = struct_type(offset, end);
+                if (amber_body != 0 && (scan.kind == 266 || (aggregate != 0 && scan.kind == 123))) { fail_at(15, offset); return 0; }
                 if (scan.kind == 266) {
                     next(); ty = enum_value(offset, end, depth + 1);
                 } else if (allow_struct_literal && aggregate != 0 && scan.kind == 123) {
@@ -1498,12 +1519,14 @@ fn expression(minimum: i64, depth: i64) -> i64 {
                     if (in_worker) { fail_at(14, offset); return 0; }
                     let slot = variable(offset, end);
                     if (slot < 0) { fail_at(6, offset); return 0; }
+                    if (amber_body != 0 && slot < global_vars) { fail_at(15, offset); return 0; }
                     variable_name(slot);
                     ty = field_chain(variables[slot * 5 + 2]);
                     let index = eat(91);
                     if (index) {
-                        require(4, ty, offset);
-                        prefix(start, "rn_array_get("); emit(", ");
+                        if (ty == 7) { prefix(start, "rn_frozen_get("); }
+                        else { require(4, ty, offset); prefix(start, "rn_array_get("); }
+                        emit(", ");
                         let index_at = scan.first;
                         let index_type = expression(1, depth + 1);
                         require(1, index_type, index_at);
@@ -1623,6 +1646,7 @@ fn statement_name() {
         used = start;
         let slot = variable(offset, end);
         if (slot < 0) { fail_at(6, offset); return; }
+        if (amber_body != 0 && slot < global_vars) { fail_at(15, offset); return; }
         if (variables[slot * 5 + 3] == 0) { fail_at(8, offset); return; }
         variable_name(slot);
         let is_field = scan.kind == 46;
@@ -1804,7 +1828,9 @@ fn loop_body(depth: i64) {
     if (loop_depth >= 64) { fail(3); return; }
     loop_defers[loop_depth] = defers_count;
     loop_depth = loop_depth + 1;
+    if (amber_body != 0) { emit("{ rn_amber_step();\n"); }
     block(depth);
+    if (amber_body != 0) { emit("}\n"); }
     loop_depth = loop_depth - 1;
 }
 
@@ -1865,12 +1891,14 @@ fn spawn_tail(depth: i64, offset: i64) {
 fn emit_tasks(at: i64) {
     if (task_count == 0 || problem != 0) { return; }
     let tail = used;
+    if (amber_count != 0) { emit("#ifndef RN_AMBER_STAGE\n"); }
     emit("static rn_task rn_tasks["); decimal(task_count); emit("];\nstatic int rn_task_failed;\n");
     if (used + task_used > 1000000) { fail(3); return; }
     let mut i = 0;
     while (i < task_used && problem == 0) {
         dst[used] = task_bytes[i]; used = used + 1; i = i + 1;
     }
+    if (amber_count != 0) { emit("#endif /* RN_AMBER_STAGE */\n"); }
     move_tail(at, tail);
 }
 
@@ -1887,6 +1915,8 @@ fn statement(depth: i64) {
     let select = word("match");
     let delayed = word("defer");
     let spawning = word("spawn");
+    if (amber_body != 0 && (printing || select || delayed || spawning)) { fail_at(15, offset); return; }
+    if (amber_body != 0) { emit("rn_amber_step();\n"); }
     if (declaration) { binding(DeclMode::Local); }
     else if (branch) { if_tail(depth); }
     else if (counted) { for_tail(depth); }
@@ -1961,6 +1991,8 @@ fn parse_type() -> i64 {
     let float_type = word("f64");
     let bool_type = word("bool");
     let string_type = word("str");
+    let frozen = word("frozen");
+    if (frozen) { next(); need(91); if (!word("i64")) { fail(2); } next(); need(93); return 7; }
     if (number_type || int_alias) { next(); return 1; }
     if (bool_type) { next(); return 2; }
     if (string_type) { next(); return 3; }
@@ -1978,7 +2010,7 @@ fn parse_type() -> i64 {
     return 4;
 }
 
-fn function(prototype: bool) {
+fn function(prototype: bool, staged: bool) {
     next();
     let main = word("main");
     let printing = word("print");
@@ -1989,12 +2021,20 @@ fn function(prototype: bool) {
     if (problem != 0) { return; }
     let marking = word("unsafe");
     if (printing || marking || reserved != 0 || (prototype && older != 0)) { fail(6); return; }
+    if (staged && main) { fail(15); return; }
+    if (staged) { emit("#ifdef RN_AMBER_STAGE\n"); }
+    else if (amber_count != 0) { emit("#ifndef RN_AMBER_STAGE\n"); }
     let mut id = 0;
     id = older;
     if (prototype) {
         if (fn_count >= 2048) { fail(3); return; }
         fn_count = fn_count + 1;
         id = fn_count;
+        if (staged) {
+            amber_helpers = amber_helpers + 1;
+            if (amber_helpers > 32) { fail(3); return; }
+            amber_fns[id] = 1;
+        }
         signatures[id * 5] = offset;
         signatures[id * 5 + 1] = end;
         signatures[id * 5 + 3] = param_count;
@@ -2021,6 +2061,7 @@ fn function(prototype: bool) {
             need(256); need(58);
             let ty = parse_type();
             if (problem != 0) { break; }
+            if (staged && ty != 1 && ty != 2 && ty != 4 && ty != 7) { fail_at(15, name_start); break; }
             if ((ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
                 fail_at(7, name_start); break;
             }
@@ -2046,7 +2087,8 @@ fn function(prototype: bool) {
     if (result) {
         if (main) { fail(2); }
         ty = parse_type();
-        if (ty == 4 || (ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
+        if (staged && ty != 1 && ty != 2) { fail_at(15, offset); }
+        if (ty == 4 || ty == 7 || (ty > 16 && ty < 1024) || (ty > 1024 && has_array[ty] != 0)) {
             fail_at(7, offset);
         }
     }
@@ -2074,11 +2116,14 @@ fn function(prototype: bool) {
         eval_slots = 0;
         array_temp_count = 0;
         in_body = true;
+        if (staged) { amber_body = id; }
         emit(" "); block(1);
+        amber_body = 0;
         in_body = false;
         vars = saved;
     }
     scope_base = 0;
+    if (staged || amber_count != 0) { emit("#endif /* RN_AMBER_STAGE */\n"); }
 }
 
 fn ffi_type(ty: i64) {
@@ -2212,6 +2257,50 @@ fn ffi_declaration(mode: DeclMode) {
     need(125);
 }
 
+fn amber_decl(mode: DeclMode) {
+    let declaration = scan.first;
+    next();
+    let name = scan.first;
+    let end = scan.pos;
+    let boolean = word("true") || word("false");
+    if (boolean) { fail(6); return; }
+    need(256); need(58);
+    let ty = parse_type();
+    if (ty != 7) { fail_at(15, declaration); return; }
+    need(61);
+    let builder = scan.first;
+    let builder_end = scan.pos;
+    need(256); need(40);
+    let mut count = 0;
+    if (scan.kind != 257) { fail(15); return; }
+    let mut pos = scan.first;
+    while (pos < scan.pos && count <= 16384) { count = count * 10 + byte(pos) - 48; pos = pos + 1; }
+    next(); need(41);
+    let mut fuse_at = -1;
+    let mut fuse_end = 0;
+    if (word("fuse")) {
+        next(); fuse_at = scan.first; fuse_end = scan.pos;
+        need(256);
+    }
+    need(59);
+    if (problem != 0 || mode == DeclMode::Initialize) { return; }
+    if (amber_count >= 32 || count < 1 || count > 16384 - amber_cells) { fail_at(15, declaration); return; }
+    let slot = add_variable(name, end, 7, false, false);
+    let entry = amber_count * 9;
+    amber_entries[entry] = slot;
+    amber_entries[entry + 1] = builder;
+    amber_entries[entry + 2] = builder_end;
+    amber_entries[entry + 3] = count;
+    amber_entries[entry + 4] = current_file;
+    amber_entries[entry + 6] = fuse_at;
+    amber_entries[entry + 7] = fuse_end;
+    amber_count = amber_count + 1;
+    amber_cells = amber_cells + count;
+    // Tentative declaration in the final translation unit; the materialized
+    // static initializer follows after the checked declarations.
+    emit("#ifndef RN_AMBER_STAGE\nstatic const rn_frozen_i64 "); binding_name(slot); emit(";\n#endif /* RN_AMBER_STAGE */\n");
+}
+
 fn globals(mode: DeclMode) {
     while (problem == 0) {
         let importing = word("import");
@@ -2237,15 +2326,24 @@ fn globals(mode: DeclMode) {
         else if (aggregate) { struct_decl(mode); }
         else if (unit_enum) { enum_decl(mode); }
         else if (declaration) { binding(mode); }
-        else { break; }
+        else if (word("amber")) {
+            let restore = scan.first;
+            next();
+            let is_builder = word("fn");
+            scan.pos = restore; next();
+            if (is_builder) { break; }
+            amber_decl(mode);
+        } else { break; }
     }
 }
 
 fn functions(prototype: bool) {
     while (problem == 0 && scan.kind != 0) {
+        let staged = word("amber");
+        if (staged) { next(); }
         let declared = word("fn");
         if (!declared) { fail(2); }
-        else { function(prototype); }
+        else { function(prototype, staged); }
     }
 }
 
@@ -2411,6 +2509,58 @@ fn write_error_path(file: i64) {
     let written = write_bytes("error.path", dst, entry_dir_length + length);
 }
 
+fn amber_prologue() {
+    if (amber_count == 0 || problem != 0) { return; }
+    let mut i = 0;
+    while (i < amber_count) {
+        let row = i * 9;
+        let at = amber_entries[row + 1];
+        let id = function_id(at, amber_entries[row + 2]);
+        current_file = amber_entries[row + 4];
+        if (id <= 0 || amber_fns[id] == 0 || argument_count(id) != 1 || result_type(id) != 0) { fail_at(15, at); return; }
+        if (argument_type(id, 0) != 4) { fail_at(15, at); return; }
+        amber_entries[row + 5] = id;
+        let fuse_at = amber_entries[row + 6];
+        if (fuse_at >= 0) {
+            let fuse_id = function_id(fuse_at, amber_entries[row + 7]);
+            if (fuse_id <= 0 || amber_fns[fuse_id] == 0 || argument_count(fuse_id) != 1
+                || result_type(fuse_id) != 2) { fail_at(16, fuse_at); return; }
+            if (argument_type(fuse_id, 0) != 7) { fail_at(16, fuse_at); return; }
+            amber_entries[row + 8] = fuse_id;
+        }
+        i = i + 1;
+    }
+    emit("#ifdef RN_AMBER_STAGE\n#include <inttypes.h>\n#include <stdio.h>\n");
+    emit("static int rn_amber_fuel = 200000;\nstatic void rn_amber_step(void) {\nif (--rn_amber_fuel < 0) { fputs(\"Amber: builder step budget exhausted\\n\", stderr); exit(1); }\n}\n");
+    emit("#else /* RN_AMBER_STAGE */\n/* RN_AMBER_DATA */\n#endif /* RN_AMBER_STAGE */\n");
+}
+
+fn amber_entrypoint() {
+    if (amber_count == 0 || problem != 0) { return; }
+    emit("#else /* RN_AMBER_STAGE */\nint main(void) {\n");
+    let mut i = 0;
+    while (i < amber_count) {
+        let row = i * 9;
+        let count = amber_entries[row + 3];
+        let slot = amber_entries[row];
+        emit("{ rn_i64_array *v = rn_array_alloc("); decimal(count); emit("); rn_fn_");
+        decimal(amber_entries[row + 5]); emit("(v);\n");
+        let fuse_id = amber_entries[row + 8];
+        if (fuse_id != 0) {
+            emit("if (!rn_fn_"); decimal(fuse_id); emit("(rn_array_frozen_view(v))) {\n");
+            emit("fputs(\"Amber fuse blown: "); copy_span(variables[slot * 5], variables[slot * 5 + 1]);
+            emit(" (fuse "); copy_span(amber_entries[row + 6], amber_entries[row + 7]);
+            emit(")\\n\", stderr);\nrn_array_free_owned(v); return 1;\n}\n");
+        }
+        emit("puts(\"static const int64_t rn_amber_cells_"); decimal(slot); emit("[] = {\");\n");
+        emit("for (int64_t i = 0; i < rn_array_len(v); ++i) {\nint64_t x = rn_array_get(v, i);\nif (x == INT64_MIN) puts(\"INT64_MIN,\");\nelse if (x < 0) printf(\"-INT64_C(%\" PRId64 \"),\\n\", -x);\nelse printf(\"INT64_C(%\" PRId64 \"),\\n\", x);\n}\nputs(\"};\");\n");
+        emit("puts(\"static const rn_frozen_i64 "); binding_name(slot); emit(" = { rn_amber_cells_"); decimal(slot); emit(", "); decimal(count); emit(" };\");\n");
+        emit("rn_array_free_owned(v); }\n");
+        i = i + 1;
+    }
+    emit("return ferror(stdout) || fflush(stdout) != 0;\n}\n#endif /* RN_AMBER_STAGE */\n");
+}
+
 fn compile() {
     emit("#include \"ran_runtime.h\"\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n");
     emit("#define r_sin(x) sin(x)\n#define r_cos(x) cos(x)\n#define r_sqrt(x) sqrt(x)\n#define r_abs_f64(x) fabs(x)\n#define r_atan2(y,x) atan2(y,x)\n#define r_rand() rn_random_f64()\n");
@@ -2418,7 +2568,7 @@ fn compile() {
     emit("if (right != 0.0) return left / right;\nif (isnan(left) || left == 0.0) return NAN;\n");
     emit("if ((signbit(left) != 0) != (signbit(right) != 0)) return -INFINITY;\nreturn INFINITY;\n}\n");
     emit("static void rn_bootstrap_release_slot(rn_i64_array **slot) { rn_array_free_owned(*slot); *slot = NULL; }\n");
-    emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) rn_array_len(a)\n");
+    emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) _Generic((a), rn_frozen_i64: rn_frozen_len, default: rn_array_len)(a)\n");
     emit("#define r_unicode_class(c) rn_unicode_class(c)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");
@@ -2434,9 +2584,11 @@ fn compile() {
     global_vars = vars;
     project_functions(true);
     if (problem == 0 && main_id == 0) { fail(4); }
+    amber_prologue();
     let task_prelude = used;
     project_functions(false);
     emit_tasks(task_prelude);
+    if (amber_count != 0) { emit("#ifndef RN_AMBER_STAGE\n"); }
     emit("int main(int argc, char **argv) {\nrn_set_arguments(argc, argv);\n");
     let locals = used;
     match_slots = 0;
@@ -2459,6 +2611,7 @@ fn compile() {
     }
     if (task_count == 0) { emit("return 0;\n}\n"); }
     else { emit("return rn_task_failed;\n}\n"); }
+    amber_entrypoint();
 }
 
 fn entry_name() -> i64 {
@@ -2477,7 +2630,7 @@ fn main() {
     defer {
         free(src); free(dst); free(key);
         free(files); free(file_order); free(paths); free(file_arg); free(entry_bytes);
-        free(variables); free(signatures); free(parameters); free(ffi_flags);
+        free(variables); free(signatures); free(parameters); free(ffi_flags); free(amber_fns); free(amber_entries);
         free(structs); free(fields); free(literal_marks);
         free(enums); free(variants); free(variant_types);
         free(match_patterns); free(bound_fields); free(match_types);

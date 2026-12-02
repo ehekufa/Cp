@@ -11,7 +11,33 @@
 ./singularity build examples/ffi_linked.rn --c-source tests/ffi_test_library.c -o ffi-demo
 ```
 
-На Windows используйте Git Bash и MinGW GCC. Первый запуск собирает проверяемый C11-снимок компилятора и устанавливает переносимый SDK в `build/singularity-sdk`. После установки `check` и `emit-c` работают без C-компилятора. `build` и `run` вызывают `CC`: он компилирует и сгенерированный код, и `.c`, указанные через `--c-source`. C-библиотеки можно подключать без переписывания. [Команды и ограничения](docs/singularity.md) · [Самосборка](docs/bootstrap.md).
+На Windows используйте Git Bash и MinGW GCC. Первый запуск собирает проверяемый C11-снимок компилятора и устанавливает переносимый SDK в `build/singularity-sdk`. После установки `check` не требует C-компилятора, а `emit-c` вызывает его только для проектов с Amber. `build` и `run` вызывают `CC`: он компилирует и сгенерированный код, и `.c`, указанные через `--c-source`. C-библиотеки можно подключать без переписывания. [Команды и ограничения](docs/singularity.md) · [Самосборка](docs/bootstrap.md).
+
+## «It’s Time!» — Amber и «Пломба»
+
+Amber создаёт неизменяемый массив при сборке. **Пломба** (`fuse`) проверяет
+готовые значения, прежде чем они попадут в целевую программу:
+
+```ran
+amber table: frozen [i64] = build(2) fuse increasing;
+
+amber fn build(out: [i64]) {
+    out[0] = 21;
+    out[1] = 42;
+}
+
+amber fn increasing(values: frozen [i64]) -> bool {
+    return values[0] < values[1];
+}
+
+fn main() {
+    print(table[1]); // 42
+}
+```
+
+Если `increasing` вернёт `false`, сборка остановится и не заменит предыдущий
+результат. Код сборщика и проверки не попадает в итоговую программу.
+[Документация Amber](docs/amber.md) · `./singularity run examples/amber.rn`
 
 ## Cloudline — два платформера в одной игре
 

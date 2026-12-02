@@ -17,7 +17,8 @@ Usage:
                     [--target android-arm64|android-x86_64]
   singularity --version
 A project directory uses main.rn. Build and run require a system C compiler
-(CC); check and emit-c use only the bundled Ran compiler. Run uses no VM.
+(CC); check never runs a builder. For amber, emit-c also needs a host C
+compiler (HOST_CC). Run uses no VM.
 USAGE
 }
 
@@ -149,7 +150,7 @@ if [[ -s $work/compiler.err ]]; then cat -- "$work/compiler.err" >&2; fi
 (( status == 0 )) || fail "Ran compiler exited with status $status"
 reply=${reply//$'\r'/}
 if [[ $reply != 1 || ! -s $work/output.c ]]; then
-    if [[ $reply =~ ^(10[1-9]|11[0-4])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
+    if [[ $reply =~ ^(10[1-9]|11[0-6])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
         code=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]} column=${BASH_REMATCH[3]}
         origin=$(<"$work/error.path")
         case $code in
@@ -167,6 +168,8 @@ if [[ $reply != 1 || ! -s $work/output.c ]]; then
             112) reason='invalid compiler arguments' ;;
             113) reason='unsupported or unsafe C ABI call' ;;
             114) reason='unsupported spawn form' ;;
+            115) reason='invalid Amber declaration or unsupported build-time operation' ;;
+            116) reason='fuse requires an amber fn accepting frozen [i64] and returning bool' ;;
         esac
         printf '%s:%s:%s: error: %s (Ran %s)\n' "$origin" "$line" "$column" "$reason" "$code" >&2
         exit 1
@@ -177,6 +180,44 @@ fi
 if [[ $command_name == check ]]; then
     printf '%s: OK\n' "$source_path"
     exit 0
+fi
+
+if grep -Fxq '/* RN_AMBER_DATA */' "$work/output.c"; then
+    runtime=$sdk/runtime
+    host_libs=()
+    if (( windows )); then host_default=gcc
+    else
+        host_default=cc
+        host_libs=(-pthread -lm)
+        if [[ $os == Linux ]]; then host_libs+=(-ldl); fi
+    fi
+    if [[ -n $target ]]; then host_cc=${HOST_CC:-$host_default}
+    else host_cc=${HOST_CC:-${CC:-$host_default}}; fi
+    stage=$work/amber-stage$suffix
+    # Never link project-provided C sources, libraries or target linker flags
+    # into the host executable. Only checked amber functions are compiled in.
+    "$host_cc" -std=c11 -O2 -ffp-contract=off -DRN_AMBER_STAGE -I "$(host_path "$runtime")" \
+        "$(host_path "$work/output.c")" "$(host_path "$runtime/ran_runtime.c")" \
+        ${host_libs[@]+"${host_libs[@]}"} -o "$(host_path "$stage")" || fail 'Amber host compilation failed'
+    (cd -- "$work" && RAN_CHECK_LEAKS=1 "$stage") > "$work/amber-data.c" || fail 'Amber builder failed'
+    [[ -s $work/amber-data.c ]] || fail 'Amber builder returned no data'
+    # Normalize native Windows text-mode stdout without changing any values.
+    (cd -- "$work" && LC_ALL=C awk -v data=amber-data.c '
+        $0 == "#ifdef RN_AMBER_STAGE" { if (section) exit 1; section = 1; hidden = 1; next }
+        $0 == "#ifndef RN_AMBER_STAGE" { if (section) exit 1; section = 1; hidden = 0; next }
+        $0 == "#else /* RN_AMBER_STAGE */" { if (!section) exit 1; hidden = !hidden; next }
+        $0 == "#endif /* RN_AMBER_STAGE */" { if (!section) exit 1; section = hidden = 0; next }
+        hidden { next }
+        $0 == "/* RN_AMBER_DATA */" {
+            while ((result = getline line < data) > 0) { sub(/\r$/, "", line); print line }
+            if (result < 0) exit 1
+            close(data)
+            next
+        }
+        { print }
+        END { if (section) exit 1 }
+    ' output.c) > "$work/materialized.c" || fail 'could not materialize Amber data'
+    mv -f -- "$work/materialized.c" "$work/output.c"
 fi
 
 if [[ -n $target ]]; then suffix=; fi

@@ -228,6 +228,8 @@ bash "$root/tools/singularity-install.sh" "$work/divergent seed$suffix" "$work/r
 [[ $status == 1 && ! -e "$work/rejected SDK" ]]
 grep -F 'seed and successor did not produce identical C11' driver.err
 
+bash "$root/tools/amber-check.sh" "$standalone"
+
 [[ ! -e $RAN_FORBIDDEN_LOG ]]
 if [[ -n $publish ]]; then
     if [[ -e $publish || -L $publish ]]; then

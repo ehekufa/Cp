@@ -33,6 +33,53 @@ let mut b = false;
 let mut c = false;
 let mut won = false;
 
+// A row has x, top y, z, width, depth, and four build-time collision limits.
+amber sky: frozen [i64] = build_sky(63) fuse valid_platforms;
+amber lantern: frozen [i64] = build_lantern(63) fuse valid_platforms;
+
+// Edit the two raw layouts here. Platform #3 remains the checkpoint.
+amber fn pack_platforms(out: [i64], raw: [i64]) {
+    for (let mut p = 0; p < array_len(raw) / 5; p = p + 1) {
+        let i = p * 5;
+        let j = p * 9;
+        for (let mut k = 0; k < 5; k = k + 1) { out[j + k] = raw[i + k]; }
+        let rx = raw[i + 3] / 2 + 13;
+        let rz = raw[i + 4] / 2 + 13;
+        out[j + 5] = raw[i] - rx;
+        out[j + 6] = raw[i] + rx;
+        out[j + 7] = raw[i + 2] - rz;
+        out[j + 8] = raw[i + 2] + rz;
+    }
+}
+
+amber fn build_sky(out: [i64]) {
+    let layout = [0,0,0,360,300, 0,30,-350,310,200, 130,75,-655,300,215,
+        110,35,-985,385,240, -110,100,-1310,310,180, -185,160,-1605,320,210, 70,110,-1950,500,275];
+    pack_platforms(out, layout);
+}
+
+amber fn build_lantern(out: [i64]) {
+    let layout = [0,0,0,420,200, 420,30,0,215,200, 745,95,0,225,200,
+        1080,35,0,260,200, 1450,100,0,220,200, 1770,155,0,220,200, 2150,60,0,360,200];
+    pack_platforms(out, layout);
+}
+
+// Guard the final static image, rather than trusting the packer to fill it.
+amber fn valid_platforms(layout: frozen [i64]) -> bool {
+    let n = array_len(layout);
+    if (n < 36 || n / 9 * 9 != n) { return false; }
+    for (let mut i = 0; i < n; i = i + 9) {
+        if (layout[i + 3] <= 0 || layout[i + 4] <= 0) { return false; }
+        let rx = layout[i + 3] / 2 + 13;
+        let rz = layout[i + 4] / 2 + 13;
+        if (layout[i + 5] != layout[i] - rx || layout[i + 6] != layout[i] + rx
+            || layout[i + 7] != layout[i + 2] - rz || layout[i + 8] != layout[i + 2] + rz) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn abs(v: i64) -> i64 { if (v < 0) { return 0 - v; } return v; }
 
 fn approach(v: i64, target: i64, rate: i64) -> i64 {
@@ -49,15 +96,15 @@ fn count() -> i64 {
     return n;
 }
 
-fn respawn(platforms: [i64]) {
-    let p = checkpoint * 5;
+fn respawn(platforms: frozen [i64]) {
+    let p = checkpoint * 9;
     px = platforms[p]; py = platforms[p + 1]; pz = platforms[p + 2];
     vx = 0; vy = 0; vz = 0; coyote = 6; buffer = 0; landed = checkpoint;
     facing_x = 1; facing_z = 0;
     if (mode == 1) { facing_x = 0; facing_z = 0 - 1; }
 }
 
-fn start(to: i64, platforms: [i64]) {
+fn start(to: i64, platforms: frozen [i64]) {
     mode = to; checkpoint = 0;
     a = false; b = false; c = false; won = false;
     respawn(platforms);
@@ -70,7 +117,7 @@ fn close_to(markers: [i64], i: i64, radius: i64) -> bool {
     return dx * dx + dz * dz < radius * radius && abs(py - markers[i + 1]) < 95;
 }
 
-fn tick(platforms: [i64], markers: [i64], axis_x: i64, axis_z: i64) {
+fn tick(platforms: frozen [i64], markers: [i64], axis_x: i64, axis_z: i64) {
     if (won) { return; }
     let speed = 9;
     vx = approach(vx, axis_x * speed / 100, 3);
@@ -87,11 +134,11 @@ fn tick(platforms: [i64], markers: [i64], axis_x: i64, axis_z: i64) {
     vy = vy - 1;
     landed = 0 - 1;
     if (vy <= 0) {
-        for (let mut i = 0; i < array_len(platforms); i = i + 5) {
+        for (let mut i = 0; i < array_len(platforms); i = i + 9) {
             let height = platforms[i + 1];
-            if (old_y >= height && py <= height && abs(px - platforms[i]) < platforms[i + 3] / 2 + 13
-                && abs(pz - platforms[i + 2]) < platforms[i + 4] / 2 + 13) {
-                py = height; vy = 0; coyote = 6; landed = i / 5;
+            if (old_y >= height && py <= height && px > platforms[i + 5] && px < platforms[i + 6]
+                && pz > platforms[i + 7] && pz < platforms[i + 8]) {
+                py = height; vy = 0; coyote = 6; landed = i / 9;
                 if (landed == 3) { checkpoint = 3; }
             }
         }
@@ -103,13 +150,13 @@ fn tick(platforms: [i64], markers: [i64], axis_x: i64, axis_z: i64) {
     if (a && b && c && close_to(markers, 9, 75)) { won = true; }
 }
 
-fn draw(platforms: [i64], markers: [i64]) {
+fn draw(platforms: frozen [i64], markers: [i64]) {
     let mut goal = 0;
     if (won) { goal = 1; }
     let pose = unsafe { cl_pose(px, py, pz, facing_x, facing_z) };
     let begin = unsafe { cl_begin(mode, count(), goal, landed) };
-    for (let mut i = 0; i < array_len(platforms); i = i + 5) {
-        let island = unsafe { cl_platform(i / 5, platforms[i], platforms[i + 1], platforms[i + 2], platforms[i + 3], platforms[i + 4]) };
+    for (let mut i = 0; i < array_len(platforms); i = i + 9) {
+        let island = unsafe { cl_platform(i / 9, platforms[i], platforms[i + 1], platforms[i + 2], platforms[i + 3], platforms[i + 4]) };
     }
     if (!a) { let light_a = unsafe { cl_marker(1, markers[0], markers[1], markers[2]) }; }
     if (!b) { let light_b = unsafe { cl_marker(1, markers[3], markers[4], markers[5]) }; }
@@ -121,12 +168,7 @@ fn draw(platforms: [i64], markers: [i64]) {
 }
 
 fn main() {
-    // x, top y, z, width, depth. Platform #3 is the checkpoint in both games.
-    let sky = [0,0,0,360,300, 0,30,-350,310,200, 130,75,-655,300,215,
-        110,35,-985,385,240, -110,100,-1310,310,180, -185,160,-1605,320,210, 70,110,-1950,500,275];
     let sky_lights = [0,30,-350, 110,35,-985, -185,160,-1605, 70,110,-1980];
-    let lantern = [0,0,0,420,200, 420,30,0,215,200, 745,95,0,225,200,
-        1080,35,0,260,200, 1450,100,0,220,200, 1770,155,0,220,200, 2150,60,0,360,200];
     let lantern_lights = [420,30,0, 1080,35,0, 1770,155,0, 2210,60,0];
 
     mode = 0;

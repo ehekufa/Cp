@@ -22,6 +22,14 @@ typedef struct {
 } rn_task;
 
 typedef struct rn_i64_array rn_i64_array;
+/* Borrowed static view; no heap handle, ownership or reference count. */
+typedef struct { const int64_t *values; int64_t length; } rn_frozen_i64;
+int64_t rn_frozen_len(rn_frozen_i64 array);
+int64_t rn_frozen_get(rn_frozen_i64 array, int64_t index);
+#ifdef RN_AMBER_STAGE
+/* Host staging only: the view must not outlive its backing array. */
+rn_frozen_i64 rn_array_frozen_view(rn_i64_array *array);
+#endif
 
 void rn_print_i64(int64_t value);
 void rn_i64_overflow(void);

@@ -20,7 +20,8 @@ archive for Linux, Windows and macOS. `CC` defaults to `cc` (MinGW `gcc` on Wind
 
 `run` invokes the temporary executable directly in the caller's working
 directory, forwards arguments after `--` and returns its exit status. `check`
-and `emit-c` use only the installed compiler. There is no VM or alternate
+uses only the installed compiler. `emit-c` also uses a host C compiler when
+the project has [Amber values](amber.md). There is no VM or alternate
 assembly backend. Unsupported syntax is reported rather than silently rerouted.
 See [the supported Ran subset](bootstrap.md).
 
@@ -70,3 +71,7 @@ stderr and exit status, and does not contain Ran source assets or Rust/JNI
 interpreter libraries. It is a console host for trusted programs, not a port of
 cgui or the retired playground and graphical hosts. The AOT
 packager does not bundle project assets or custom native libraries.
+
+[«It’s Time!» / Amber Memory](amber.md) precomputes immutable `frozen [i64]`
+arrays via a restricted native host builder. `check` validates without running
+it; `emit-c`, `build`, and `run` materialize the data.
