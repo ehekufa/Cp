@@ -65,19 +65,20 @@ amber fn build_lantern(out: [i64]) {
 }
 
 // Guard the final static image, rather than trusting the packer to fill it.
-amber fn valid_platforms(layout: frozen [i64]) -> bool {
+amber fn valid_platforms(layout: frozen [i64]) -> i64 {
     let n = array_len(layout);
-    if (n < 36 || n / 9 * 9 != n) { return false; }
+    if (n < 36 || n / 9 * 9 != n) { return -2; }
     for (let mut i = 0; i < n; i = i + 9) {
-        if (layout[i + 3] <= 0 || layout[i + 4] <= 0) { return false; }
+        if (layout[i + 3] <= 0) { return i + 3; }
+        if (layout[i + 4] <= 0) { return i + 4; }
         let rx = layout[i + 3] / 2 + 13;
         let rz = layout[i + 4] / 2 + 13;
-        if (layout[i + 5] != layout[i] - rx || layout[i + 6] != layout[i] + rx
-            || layout[i + 7] != layout[i + 2] - rz || layout[i + 8] != layout[i + 2] + rz) {
-            return false;
-        }
+        if (layout[i + 5] != layout[i] - rx) { return i + 5; }
+        if (layout[i + 6] != layout[i] + rx) { return i + 6; }
+        if (layout[i + 7] != layout[i + 2] - rz) { return i + 7; }
+        if (layout[i + 8] != layout[i + 2] + rz) { return i + 8; }
     }
-    return true;
+    return -1;
 }
 
 fn abs(v: i64) -> i64 { if (v < 0) { return 0 - v; } return v; }

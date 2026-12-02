@@ -75,7 +75,7 @@ fused_decl='amber t: frozen [i64] = make(1) fuse validate;'
 reject 116 "$fused_decl" "$valid_builder" 'fn main() {}'
 reject 116 "$fused_decl" "$valid_builder" 'fn validate(a: frozen [i64]) -> bool { return true; } fn main() {}'
 reject 116 "$fused_decl" "$valid_builder" 'amber fn validate(a: [i64]) -> bool { return true; } fn main() {}'
-reject 116 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> i64 { return 1; } fn main() {}'
+reject 116 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) { } fn main() {}'
 reject 108 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> bool { a[0] = 0; return true; } fn main() {}'
 reject 115 "$fused_decl" "$valid_builder" 'amber fn validate(a: frozen [i64]) -> bool { print(1); return true; } fn main() {}'
 
@@ -115,16 +115,35 @@ grep -F 'Amber fuse blown: second (fuse requires_positive)' diagnostic
 # predicate must catch it before the target is compiled or an output replaced.
 "$sdk" emit-c "$root/main.rn" -o cloudline.c >/dev/null
 cp cloudline.c accepted.c
-awk '
+awk -v expected=expected-cell '
     /^amber sky:/ && match($0, /build_sky\([0-9]+\) fuse/) {
         first = RSTART + length("build_sky(")
         count = substr($0, first, RLENGTH - length("build_sky() fuse"))
+        print count + 3 > expected
         $0 = substr($0, 1, first - 1) (count + 9) substr($0, first + length(count))
     }
     { print }
 ' "$root/main.rn" > broken-cloudline.rn
 if "$sdk" emit-c broken-cloudline.rn -o cloudline.c > diagnostic 2>&1; then exit 1; fi
-grep -F 'Amber fuse blown: sky (fuse valid_platforms)' diagnostic
+grep -F "Amber fuse blown: sky (fuse valid_platforms): cell[$(<expected-cell)] = 0" diagnostic
 cmp accepted.c cloudline.c
+
+# Zero is a valid failing index, not success. Bad predicate return values
+# must be diagnosed without indexing outside the table or publishing data.
+for result in -1 -2 0 1 -3; do
+    printf '%s\n' "$fused_decl" "$valid_builder" \
+        "amber fn validate(a: frozen [i64]) -> i64 { return $result; } fn main() { print(t[0]); }" > indexed.rn
+    if [[ $result == -1 ]]; then
+        [[ $("$sdk" run indexed.rn | tr -d '\r') == 42 ]]
+        continue
+    fi
+    if "$sdk" emit-c indexed.rn -o preserved.c > diagnostic 2>&1; then exit 1; fi
+    case $result in
+        -2) tr -d '\r' < diagnostic | grep -Fx 'Amber fuse blown: t (fuse validate)' ;;
+        0) grep -F 'Amber fuse blown: t (fuse validate): cell[0] = 42' diagnostic ;;
+        *) grep -F "Amber fuse blown: t (fuse validate): invalid fuse result $result" diagnostic ;;
+    esac
+    [[ $(<preserved.c) == 'existing artifact' ]]
+done
 
 printf 'OK: Amber is reproducible, bounded, read-only, and separate from target code; a blown fuse preserves the artifact.\n'

@@ -31,6 +31,23 @@ Store uploads. There is no claim of macOS Cloudline support or release-signed
 Android packages in this candidate. The existing Linux/Windows size gate
 applies to the unpacked game and SDK, not the compressed download.
 
+### Compatibility gate (required checks)
+
+| Target | What CI verifies on this commit |
+| --- | --- |
+| Linux x86-64 | Packages SDK and Cloudline on Ubuntu 22.04; exercises both worlds under OpenGL. On a current Ubuntu runner, the extracted SDK runs mixed Ran/C and `.rnc` examples using GCC and Clang, and both compilers produce matching Amber output. |
+| Windows x86-64 | Current Windows runner with MinGW GCC and Git Bash; portable SDK, mixed Ran/C, and Cloudline smoke tests. |
+| macOS | SDK self-build and regression tests on the `macos-latest` runner; no Cloudline package. |
+| Android | APKs declare API 23+ and include `arm64-v8a` and `x86_64`. CI drives Cloudline and the console demo on API 35 x86-64 and starts the console demo on API 28 x86-64. Static APK inspection does not substitute for a physical ARM64 run. |
+
+This is a matrix of checks, not a promise about every OS release or every C11
+compiler. The C interop contract is the [supported C ABI subset](ffi-design.md),
+not the entire C type system. Previously supported native Ran source should
+continue to build; keep regression fixtures for existing syntax, generated
+behavior, and CLI failures. Removed VM APIs are not restored, and compiled
+artifacts must still match the target OS and architecture. There is no stable
+binary ABI promised for generated Ran objects or internal runtime functions.
+
 ## 2. Start from a download, not a checkout
 
 - **Cloudline desktop:** extract the archive. Enter `cloudline-release/game`
@@ -65,7 +82,6 @@ fn main() {
   notes, and verify each asset opens from the Releases page. Publish only
   after this review; Actions artifacts are temporary, not release links.
 
-A small follow-up before the freeze, if time permits: report the offending
-cell index when a `fuse` knows it. Do not claim “instant builds”; publish
-measurements with machine, workload, and whether the measurement includes
-native C compilation.
+An indexed `fuse` reports the rejected cell and value without changing
+existing Boolean predicates. Do not claim “instant builds”; publish measurements
+with machine, workload, and whether they include native C compilation.

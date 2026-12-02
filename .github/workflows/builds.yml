@@ -28,8 +28,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: Linux x86-64
+          - os: ubuntu-22.04
+            label: Linux x86-64 (Ubuntu 22.04)
+            sdk_artifact: ubuntu-latest
           - os: macos-latest
             label: macOS
           - os: windows-latest
@@ -144,7 +145,7 @@ jobs:
       - name: Upload standalone Singularity SDK
         uses: actions/upload-artifact@v6
         with:
-          name: singularity-standalone-${{ matrix.os }}
+          name: singularity-standalone-${{ matrix.sdk_artifact || matrix.os }}
           path: ${{ runner.temp }}/singularity-sdk.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -179,7 +180,7 @@ jobs:
 
   cloudline:
     name: Cloudline 2D and 3D platformers and 2–8 MB SDK bundle
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
       - name: Install OpenGL, X11 and virtual display dependencies
@@ -321,6 +322,15 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
           script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/cloudline-android-smoke.sh "$RUNNER_TEMP/cloudline.apk" "$RUNNER_TEMP/cloudline-android-gallery"
+      - name: Verify the native console APK on Android 9 (API 28)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk"
       - name: Upload screenshots of the native Android UI
         uses: actions/upload-artifact@v6
         with:
@@ -410,7 +420,12 @@ jobs:
           import "include/vec2.rnc";
           fn main() { print(Vec2::length_squared(Vec2::new(3, 4))); }
           RN
-          test "$(./singularity-sdk/bin/singularity run .)" = 25
+          for compiler in gcc clang; do
+            test "$(CC=$compiler ./singularity-sdk/bin/singularity run .)" = 25
+            test "$(CC=$compiler ./singularity-sdk/bin/singularity run "$GITHUB_WORKSPACE/examples/ffi_linked.rn" --c-source "$GITHUB_WORKSPACE/tests/ffi_test_library.c")" = 42
+            HOST_CC="$compiler" ./singularity-sdk/bin/singularity emit-c "$GITHUB_WORKSPACE/examples/amber.rn" -o "$compiler-amber.c"
+          done
+          cmp gcc-amber.c clang-amber.c
       - name: Upload ready-to-publish release files (no publication)
         uses: actions/upload-artifact@v6
         with:

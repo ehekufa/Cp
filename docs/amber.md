@@ -47,14 +47,22 @@ amber fn strictly_increasing(table: frozen [i64]) -> bool {
 }
 ```
 
-The predicate is an `amber fn` with exactly one `frozen [i64]` parameter
-and a `bool` result. It runs on the actual finished cells after the builder
-returns, before emitting that table. It cannot modify the table or use
-runtime effects, and shares the existing Amber step budget. Return `false`
-to stop the build: the diagnostic identifies the table and predicate, and
-Singularity leaves any prior artifact untouched. `check` validates the
-signature without running the predicate. Neither the predicate nor a
-runtime check is included in the materialized C11.
+The predicate is an `amber fn` with exactly one `frozen [i64]` parameter.
+It runs on the finished cells after the builder, before emitting the table,
+and shares the existing Amber step budget. Supported result types:
+
+- `bool`: `true` accepts the table; `false` rejects it. Existing predicates
+  do not need to change.
+- `i64`: `-1` accepts; `-2` rejects the whole table without a cell location;
+  an in-range zero-based index rejects the table and prints that cell's
+  index and value. Any other result is a predicate error, not an access to
+  an out-of-bounds cell.
+
+For example, an extra unfilled row in Cloudline’s Skybound table is reported
+by its width cell: `Amber fuse blown: sky (fuse valid_platforms): cell[66] = 0`.
+On rejection, Singularity leaves any previous artifact untouched. `check`
+validates the signature without running the predicate. Neither the predicate
+nor a runtime check is included in the materialized C11.
 
 ## Reading and copying
 

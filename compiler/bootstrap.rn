@@ -2591,9 +2591,9 @@ fn amber_prologue() {
         let fuse_at = amber_entries[row + 6];
         if (fuse_at >= 0) {
             let fuse_id = function_id(fuse_at, amber_entries[row + 7]);
-            if (fuse_id <= 0 || amber_fns[fuse_id] == 0 || argument_count(fuse_id) != 1
-                || result_type(fuse_id) != 2) { fail_at(16, fuse_at); return; }
-            if (argument_type(fuse_id, 0) != 7) { fail_at(16, fuse_at); return; }
+            if (fuse_id <= 0 || amber_fns[fuse_id] == 0 || argument_count(fuse_id) != 1) { fail_at(16, fuse_at); return; }
+            let result = result_type(fuse_id);
+            if ((result != 1 && result != 2) || argument_type(fuse_id, 0) != 7) { fail_at(16, fuse_at); return; }
             amber_entries[row + 8] = fuse_id;
         }
         i = i + 1;
@@ -2615,10 +2615,22 @@ fn amber_entrypoint() {
         decimal(amber_entries[row + 5]); emit("(v);\n");
         let fuse_id = amber_entries[row + 8];
         if (fuse_id != 0) {
-            emit("if (!rn_fn_"); decimal(fuse_id); emit("(rn_array_frozen_view(v))) {\n");
-            emit("fputs(\"Amber fuse blown: "); copy_span(variables[slot * 5], variables[slot * 5 + 1]);
-            emit(" (fuse "); copy_span(amber_entries[row + 6], amber_entries[row + 7]);
-            emit(")\\n\", stderr);\nrn_array_free_owned(v); return 1;\n}\n");
+            let indexed = result_type(fuse_id) == 1;
+            if (indexed) { emit("int64_t cell = rn_fn_"); }
+            else { emit("if (!rn_fn_"); }
+            decimal(fuse_id); emit("(rn_array_frozen_view(v))");
+            if (indexed) { emit(";\nif (cell != -1) {\n"); }
+            else { emit(") {\n"); }
+            emit("fputs(\"Amber fuse blown: ");
+            c_string_span(variables[slot * 5], variables[slot * 5 + 1]);
+            emit(" (fuse "); c_string_span(amber_entries[row + 6], amber_entries[row + 7]);
+            emit(")\", stderr);\n");
+            if (indexed) {
+                emit("if (cell >= 0 && cell < rn_array_len(v))\n");
+                emit("fprintf(stderr, \": cell[%\" PRId64 \"] = %\" PRId64, cell, rn_array_get(v, cell));\n");
+                emit("else if (cell != -2) fprintf(stderr, \": invalid fuse result %\" PRId64, cell);\n");
+            }
+            emit("fputc('\\n', stderr);\nrn_array_free_owned(v); return 1;\n}\n");
         }
         emit("puts(\"static const int64_t rn_amber_cells_"); decimal(slot); emit("[] = {\");\n");
         emit("for (int64_t i = 0; i < rn_array_len(v); ++i) {\nint64_t x = rn_array_get(v, i);\nif (x == INT64_MIN) puts(\"INT64_MIN,\");\nelse if (x < 0) printf(\"-INT64_C(%\" PRId64 \"),\\n\", -x);\nelse printf(\"INT64_C(%\" PRId64 \"),\\n\", x);\n}\nputs(\"};\");\n");

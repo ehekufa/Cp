@@ -32,7 +32,7 @@ fn main() {
 }
 ```
 
-The current implementation still uses an `Arc` handle internally so aliases can be invalidated safely. “Manual” describes when the payload is released, not a promise of zero reference-count bookkeeping. `free` invalidates every alias to that allocation; it does not create a unique mutable borrow.
+The C runtime keeps a reference-counted array descriptor so aliases can be invalidated safely. “Manual” describes when the payload is released, not a promise of zero reference-count bookkeeping. `free` invalidates every alias to that allocation; it does not create a unique mutable borrow.
 
 ## Scope, current limits, and next steps
 

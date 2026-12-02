@@ -169,7 +169,7 @@ if [[ $reply != 1 || ! -s $work/output.c ]]; then
             113) reason='unsupported or unsafe C ABI call' ;;
             114) reason='unsupported spawn form' ;;
             115) reason='invalid Amber declaration or unsupported build-time operation' ;;
-            116) reason='fuse requires an amber fn accepting frozen [i64] and returning bool' ;;
+            116) reason='fuse requires an amber fn accepting frozen [i64] and returning bool or i64' ;;
             117) reason='invalid class extension: import .rnc files, use value fields, and declare qualified methods in .rnc' ;;
         esac
         printf '%s:%s:%s: error: %s (Ran %s)\n' "$origin" "$line" "$column" "$reason" "$code" >&2
