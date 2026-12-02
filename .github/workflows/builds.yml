@@ -433,3 +433,47 @@ jobs:
           path: ${{ runner.temp }}/ran-release/*
           if-no-files-found: error
           retention-days: 14
+
+  verify-desktop-download:
+    name: Verify downloaded Cloudline · ${{ matrix.platform }} x86-64
+    needs: release-candidate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            executable: cloudline
+          - os: windows-latest
+            platform: windows
+            executable: cloudline.exe
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ran-release-candidate
+          path: ${{ runner.temp }}/candidate-download
+      - name: Install Linux desktop runtime libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6
+      - name: Verify checksums and run both worlds from the extracted package
+        shell: bash
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          GAME_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          set -euo pipefail
+          # No checkout: only the downloaded candidate can provide the game,
+          # SDK, and assets. A directory with spaces exercises relocatability.
+          cd "$RUNNER_TEMP/candidate-download"
+          sha256sum -c SHA256SUMS
+          mkdir 'fresh install'
+          tar -xzf "cloudline-$TARGET_PLATFORM-x64.tar.gz" -C 'fresh install'
+          cd 'fresh install/cloudline-release'
+          printf 'fn main() { print(42); }\n' > smoke.rn
+          CC=false ./sdk/bin/singularity check smoke.rn
+          cd game
+          CLOUDLINE_TEST=headless "./$GAME_EXECUTABLE" | tee ../game-smoke.log
+          grep -F 'Cloudline: both worlds completed' ../game-smoke.log

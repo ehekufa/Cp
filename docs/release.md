@@ -9,8 +9,8 @@ release branch; those are separate changes with compatibility costs.
 
 Use a **fresh full** cross-platform workflow run for the intended `main`
 commit (not a job-only rerun). Wait for all jobs, including **Validate
-complete release candidate**, then download `ran-release-candidate`. Its
-contents are ready to attach individually to a GitHub release; do not upload
+complete release candidate** and both **Verify downloaded Cloudline** jobs,
+then download `ran-release-candidate`. Its contents are ready to attach individually to a GitHub release; do not upload
 the enclosing Actions ZIP. `COMMIT.txt` identifies the tested commit. Run
 `sha256sum -c SHA256SUMS` from the extracted candidate on Linux, or
 `shasum -a 256 -c SHA256SUMS` on macOS. The staging job does not publish a tag
@@ -39,6 +39,12 @@ applies to the unpacked game and SDK, not the compressed download.
 | Windows x86-64 | Current Windows runner with MinGW GCC and Git Bash; portable SDK, mixed Ran/C, and Cloudline smoke tests. |
 | macOS | SDK self-build and regression tests on the `macos-latest` runner; no Cloudline package. |
 | Android | APKs declare API 23+ and include `arm64-v8a` and `x86_64`. CI drives Cloudline and the console demo on API 35 x86-64 and starts the console demo on API 28 x86-64. Static APK inspection does not substitute for a physical ARM64 run. |
+
+The Windows and Linux download jobs independently verify the candidate's
+checksums, extract the game bundle into a directory with spaces, check Ran
+source with the bundled SDK, and complete both worlds without a repository
+checkout. These are headless package checks, separate from the Linux OpenGL
+and Android touch tests.
 
 This is a matrix of checks, not a promise about every OS release or every C11
 compiler. The C interop contract is the [supported C ABI subset](ffi-design.md),
