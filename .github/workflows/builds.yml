@@ -414,10 +414,8 @@ jobs:
           smoke=$(mktemp -d)
           cd "$smoke"
           tar -xzf "$RUNNER_TEMP/ran-release/singularity-sdk-linux-x64.tar.gz"
-          mkdir include
-          cp singularity-sdk/share/singularity/include/vec2.rnc include/
           cat > main.rn <<'RN'
-          import "include/vec2.rnc";
+          import "std:vec2";
           fn main() { print(Vec2::length_squared(Vec2::new(3, 4))); }
           RN
           for compiler in gcc clang; do

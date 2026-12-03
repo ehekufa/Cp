@@ -1,6 +1,8 @@
 # Text and byte buffers for compiler bootstrapping
 
-These operations are available in compiled programs through the C11 runtime. Singularity links the C runtime when it builds a program. They do not require `unsafe` or consume the C FFI surface.
+For higher-level operations on text in buffers, see [`std:text`](stdlib.md#text-in-caller-owned-buffers).
+
+These low-level operations are available in compiled programs through the C11 runtime. Singularity links the C runtime when it builds a program. They do not require `unsafe` or consume the C FFI surface.
 
 | Import | Function | Contract |
 | --- | --- | --- |
@@ -15,6 +17,13 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 
 [`examples/bootstrap_text.rn`](../examples/bootstrap_text.rn) demonstrates emitting a small valid C translation unit. Run it from a scratch directory: it writes `bootstrap-demo.c` to the current working directory. CI compares the generated file against its expected bytes. The example proves the output path, not that the compiler can generate C from arbitrary Ran source or rebuild itself.
 
+For recoverable read failures, use [`std:file`](stdlib.md#recoverable-file-reads)
+instead of the fail-fast `read_bytes_into`. The low-level
+`try_read_bytes_into(path, buffer)` intrinsic in `fs` returns a byte count or
+`-1` (missing), `-2` (buffer too small), `-3` (empty path), `-4` (I/O error),
+or `-5` (out of memory). Prefer `read_file_into` for named result variants.
+For recoverable writes use `std:file`'s `write_file_from` instead of `write_bytes`.
+
 `read_file`, `write_file`, `file_exists` and JSON were [retired with the VM](stdlib-json-fs.md).
 
 ### Project source I/O
@@ -26,3 +35,5 @@ To lex input, read it once with `read_bytes_into` and index `buffer[i]`; decode 
 `import "text";` also makes `unicode_class(scalar: i64) -> i64` available: 1 for alphabetic characters, 2 for other numeric characters, 3 for whitespace, 0 otherwise. The standalone C runtime uses the checked-in Unicode 16 table.
 
 `import "process";` exposes `argument_into(index: i64, buffer: [i64]) -> i64`. Index zero is the first argument after the executable name. It copies argument bytes and returns their length, `-1` for missing arguments, or `-2` if the argument does not fit. Use `singularity run program.rn -- arguments...` to pass arguments to the temporary native executable.
+
+For long options and positional arguments, use [`std:cli`](stdlib.md#command-line-arguments).

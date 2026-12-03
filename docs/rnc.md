@@ -48,5 +48,5 @@ fn main() {
   does not define a binary ABI for value classes or a package manager.
 
 Run the [complete example](../examples/rnc_project) with
-`./singularity run examples/rnc_project`. The SDK ships a copy of `vec2.rnc`
-in `share/singularity/include/`; copy it to your own `include/` to reuse it.
+`./singularity run examples/rnc_project`. You can also use the SDK copy
+without moving files: `import "std:vec2";`. See the [SDK library](stdlib.md).

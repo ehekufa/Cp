@@ -20,6 +20,56 @@ fi
 output=$("$sdk" run --check-leaks "$root/examples/amber.rn" | tr -d '\r')
 [[ $output == $'46\n-4\n-9223372036854775808' ]]
 
+# Plain frozen literals need neither a host compiler nor Amber staging C.
+HOST_CC=false CC=false "$sdk" emit-c "$root/examples/amber_quick.rn" -o quick.c >/dev/null
+grep -F 'static const int64_t rn_amber_cells_0[]' quick.c
+if grep -E 'RN_AMBER_STAGE|rn_array_literal\(' quick.c; then exit 1; fi
+[[ $(HOST_CC=false "$sdk" run "$root/examples/amber_quick.rn" | tr -d '\r') == $'21\n42' ]]
+
+# An all-literal stage must still run the fuse, without fabricating an array
+# allocation. The same array loop works inside an Amber predicate.
+cat > literal-fuse.rn <<'RN'
+amber table = [-2, 0, 42,] fuse increasing;
+amber fn increasing(values: frozen [i64]) -> bool {
+    let mut first = true;
+    let mut last = 0;
+    for value in values {
+        if (!first && value <= last) { return false; }
+        first = false;
+        last = value;
+    }
+    return true;
+}
+fn main() { print(table[2]); }
+RN
+output=$("$sdk" run literal-fuse.rn | tr -d '\r')
+[[ $output == 42 ]]
+sed 's/\[-2, 0, 42,/[-2, 0, -1,/' literal-fuse.rn > rejected-literal.rn
+printf 'previous\n' > literal.c
+if "$sdk" emit-c rejected-literal.rn -o literal.c > diagnostic 2>&1; then exit 1; fi
+grep -F 'Amber fuse blown: table (fuse increasing)' diagnostic
+[[ $(<literal.c) == previous ]]
+
+cat > each.rn <<'RN'
+amber limits = [2, 5] fuse sorted;
+amber fn sorted(values: frozen [i64]) -> bool { return values[0] < values[1]; }
+fn main() {
+    let input = [1, 2, 3, 4];
+    for limit in limits {
+        for value in input {
+            if (value == 1) { continue; }
+            if (value >= limit) { break; }
+            print(value);
+        }
+    }
+    let empty = [];
+    for value in empty { print(0); }
+    let value = 9;
+    print(value);
+}
+RN
+[[ $("$sdk" run each.rn --check-leaks | tr -d '\r') == $'2\n3\n4\n9' ]]
+
 # Two imported images and a normal target-only C symbol. The host stage
 # must neither link the target C file nor execute ordinary Ran code.
 mkdir -p include
@@ -30,13 +80,14 @@ amber fn is_forty(out: frozen [i64]) -> bool { return out[0] == 40; }
 RN
 cat > mixed.rn <<'RN'
 import "include/frozen.rh";
-amber b: frozen [i64] = make_two(1);
+amber b = make_two(1);
+amber bonus = [-1, 1];
 unsafe extern "C" { fn target_only() -> i64; }
 amber fn make_two(out: [i64]) { out[0] = 2; }
 fn main() {
     let a_view = a;
     let ffi = unsafe { target_only() };
-    print(a_view[0] + b[0] + ffi);
+    print(a_view[0] + b[0] + bonus[0] + bonus[1] + ffi);
 }
 RN
 cat > target.c <<'C'
@@ -56,6 +107,11 @@ reject() {
 }
 valid_decl='amber t: frozen [i64] = make(1);'
 valid_builder='amber fn make(out: [i64]) { out[0] = 42; }'
+reject 108 'amber t = [42]; fn main() { t[0] = 0; }'
+reject 108 'amber t = [42]; fn main() { for value in t { value = 0; } }'
+reject 107 'fn main() { let n = 1; for value in n { print(value); } }'
+reject 115 'amber t = []; fn main() {}'
+reject 115 'amber t = [false]; fn main() {}'
 reject 108 "$valid_decl" "$valid_builder" 'fn main() { t[0] = 0; }'
 reject 107 "$valid_decl" "$valid_builder" 'fn main() { let mut alias = t; alias[0] = 0; }'
 reject 107 "$valid_decl" "$valid_builder" 'fn mutator(a: [i64]) { a[0] = 1; } fn main() { mutator(t); }'

@@ -29,7 +29,9 @@ def check_tar(path, kind):
     game = kind.endswith('-game')
     sdk = 'cloudline-release/sdk' if game else 'singularity-sdk'
     seed = f'{sdk}/lib/singularity/ran-bootstrap' + ('.exe' if windows else '')
-    required = [f'{sdk}/bin/singularity', seed, f'{sdk}/share/singularity/include/vec2.rnc']
+    modules = ('arena', 'canvas', 'cli', 'color', 'file', 'map', 'pcall', 'text', 'text_map', 'vec2')
+    required = [f'{sdk}/bin/singularity', seed]
+    required += [f'{sdk}/share/singularity/std/{module}.rnc' for module in modules]
     if game:
         base = 'cloudline-release/game'
         binary = f'{base}/cloudline' + ('.exe' if windows else '')

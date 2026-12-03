@@ -32,7 +32,7 @@ trap 'exit 143' TERM
 
 lib=$stage/lib/singularity
 share=$stage/share/singularity
-mkdir -p -- "$stage/bin" "$lib/runtime" "$share/include"
+mkdir -p -- "$stage/bin" "$lib/runtime" "$share/include/graphics" "$share/std"
 cp -- "$root/tools/singularity.sh" "$stage/bin/singularity"
 cp -- "$seed" "$lib/ran-bootstrap$suffix"
 chmod +x "$stage/bin/singularity" "$lib/ran-bootstrap$suffix"
@@ -40,6 +40,11 @@ cp -- "$root/runtime/ran_runtime.c" "$root/runtime/ran_runtime.h" \
     "$root/runtime/unicode_class.inc" "$root/runtime/unicode-LICENSE.txt" "$lib/runtime/"
 cp -- "$root/examples/arena_project/include/arena.rh" \
     "$root/examples/rnc_project/include/vec2.rnc" "$share/include/"
+cp -- "$root/include/graphics/"{canvas,color}.rnc "$share/include/graphics/"
+cp -- "$root/include/graphics/"{canvas,color}.rnc "$share/std/"
+cp -- "$root/examples/rnc_project/include/vec2.rnc" "$share/std/"
+cp -- "$root/examples/arena_project/include/arena.rh" "$share/std/arena.rnc"
+cp -- "$root/include/"{cli,file,map,pcall,text,text_map}.rnc "$share/std/"
 cp -- "$root/compiler/bootstrap.rn" "$root/LICENSE" "$share/"
 
 command_path=$stage/bin/singularity

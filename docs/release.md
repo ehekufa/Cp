@@ -5,6 +5,12 @@ native downloads to new language features. Treat `.rnc` and Amber as explicit
 opt-ins. Do not change ordinary array ownership or add hot reload on the
 release branch; those are separate changes with compatibility costs.
 
+**1.0 feature freeze:** the bundled `std:` modules, explicit protected calls,
+Amber and `.rnc` value classes are in scope. Vulkan and Metal adapters remain
+experimental examples, not release SDK dependencies. After the freeze, take
+only release blockers and documentation/packaging fixes. See the
+[release notes draft](release-notes-1.0.md).
+
 ## 1. Build a complete candidate
 
 Use a **fresh full** cross-platform workflow run for the intended `main`

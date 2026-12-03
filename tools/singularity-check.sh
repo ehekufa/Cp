@@ -230,6 +230,7 @@ grep -F 'seed and successor did not produce identical C11' driver.err
 
 bash "$root/tools/amber-check.sh" "$standalone"
 bash "$root/tools/rnc-check.sh" "$standalone"
+bash "$root/tools/stdlib-check.sh" "$standalone"
 
 [[ ! -e $RAN_FORBIDDEN_LOG ]]
 if [[ -n $publish ]]; then

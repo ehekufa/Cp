@@ -214,7 +214,7 @@
       "patterns": [
         {
           "name": "keyword.control.ran",
-          "match": "\\b(?:if|else|while|for|break|continue|return|match|defer|spawn)\\b"
+          "match": "\\b(?:if|else|while|for|break|continue|return|match|defer|spawn|throws|raise|try|pcall|in)\\b"
         },
         {
           "name": "keyword.control.import.ran",
@@ -222,7 +222,7 @@
         },
         {
           "name": "storage.modifier.ran",
-          "match": "\\b(?:mut|const|unsafe|extern)\\b"
+          "match": "\\b(?:mut|const|unsafe|extern|amber|frozen|fuse)\\b"
         },
         {
           "name": "storage.type.ran",

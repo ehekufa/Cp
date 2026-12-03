@@ -17,8 +17,9 @@ Usage:
                     [--target android-arm64|android-x86_64]
   singularity --version
 A project directory uses main.rn. Build and run require a system C compiler
-(CC); check never runs a builder. For amber, emit-c also needs a host C
-compiler (HOST_CC). Run uses no VM.
+(CC); check never runs a builder. To execute Amber builders or fuses, emit-c
+also needs a host C compiler (HOST_CC). Run uses no VM.
+Bundled libraries: std:cli, std:file, std:map, std:text, std:text_map, std:pcall, std:vec2, std:arena, std:color, and std:canvas.
 USAGE
 }
 
@@ -144,13 +145,17 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 compiler_source=$(host_path "$source_path")
+# Metadata in the private invocation directory; the raw compiler's argv
+# protocol stays unchanged and older seeds can ignore it.
+sdk_share=$(cd -- "$sdk/../../share/singularity" && pwd -P) || fail 'installation is missing share/singularity'
+printf '%s' "$(host_path "$sdk_share/bootstrap.rn")" > "$work/sdk.path"
 status=0
 reply=$(cd -- "$work" && "$compiler" "$compiler_source" 2> compiler.err) || status=$?
 if [[ -s $work/compiler.err ]]; then cat -- "$work/compiler.err" >&2; fi
 (( status == 0 )) || fail "Ran compiler exited with status $status"
 reply=${reply//$'\r'/}
 if [[ $reply != 1 || ! -s $work/output.c ]]; then
-    if [[ $reply =~ ^(10[1-9]|11[0-7])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
+    if [[ $reply =~ ^(10[1-9]|11[0-9])$'\n'([1-9][0-9]*)$'\n'([1-9][0-9]*)$ && -s $work/error.path ]]; then
         code=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]} column=${BASH_REMATCH[3]}
         origin=$(<"$work/error.path")
         case $code in
@@ -171,6 +176,8 @@ if [[ $reply != 1 || ! -s $work/output.c ]]; then
             115) reason='invalid Amber declaration or unsupported build-time operation' ;;
             116) reason='fuse requires an amber fn accepting frozen [i64] and returning bool or i64' ;;
             117) reason='invalid class extension: import .rnc files, use value fields, and declare qualified methods in .rnc' ;;
+            118) reason='invalid protected call: import "std:pcall"; use pcall or try on a throws function, and raise or try only inside throws outside defer' ;;
+            119) reason='this try call does not return a value; use try as a statement' ;;
         esac
         printf '%s:%s:%s: error: %s (Ran %s)\n' "$origin" "$line" "$column" "$reason" "$code" >&2
         exit 1
