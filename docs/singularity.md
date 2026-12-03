@@ -21,9 +21,16 @@ archive for Linux, Windows and macOS. `CC` defaults to `cc` (MinGW `gcc` on Wind
 `run` invokes the temporary executable directly in the caller's working
 directory, forwards arguments after `--` and returns its exit status. `check`
 uses only the installed compiler. `emit-c` also uses a host C compiler when
-the project has [Amber values](amber.md). There is no VM or alternate
+the project runs an [Amber builder or fuse](amber.md). There is no VM or alternate
 assembly backend. Unsupported syntax is reported rather than silently rerouted.
 See [the supported Ran subset](bootstrap.md).
+
+## Bundled Ran libraries
+
+Use `import "std:file";`, `import "std:vec2";`, `import "std:arena";`, `import "std:color";`, or
+`import "std:canvas";` from any project with the installed SDK. See the
+[modules and current limits](stdlib.md). These imports do not fetch anything
+or require a copy of the original checkout.
 
 ## Mixed C and Ran
 
@@ -75,3 +82,7 @@ packager does not bundle project assets or custom native libraries.
 [«It’s Time!» / Amber Memory](amber.md) precomputes immutable `frozen [i64]`
 arrays via a restricted native host builder. `check` validates without running
 it; `emit-c`, `build`, and `run` materialize the data.
+
+[`.rnc` source extensions](rnc.md) provide opt-in class declarations and
+qualified methods. Import them from a Ran entry point; no C++ toolchain or
+separate extension build is needed.

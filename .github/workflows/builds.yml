@@ -28,8 +28,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: Linux x86-64
+          - os: ubuntu-22.04
+            label: Linux x86-64 (Ubuntu 22.04)
+            sdk_artifact: ubuntu-latest
           - os: macos-latest
             label: macOS
           - os: windows-latest
@@ -144,7 +145,7 @@ jobs:
       - name: Upload standalone Singularity SDK
         uses: actions/upload-artifact@v6
         with:
-          name: singularity-standalone-${{ matrix.os }}
+          name: singularity-standalone-${{ matrix.sdk_artifact || matrix.os }}
           path: ${{ runner.temp }}/singularity-sdk.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -179,7 +180,7 @@ jobs:
 
   cloudline:
     name: Cloudline 2D and 3D platformers and 2–8 MB SDK bundle
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
       - name: Install OpenGL, X11 and virtual display dependencies
@@ -252,7 +253,7 @@ jobs:
               machines = {'arm64-v8a': 183, 'x86_64': 62}
               expected = {f'lib/{abi}/libran_program.so' for abi in machines}
               assert {n for n in names if n.endswith('.so')} == expected, names
-              assert not any(n.endswith(('.rn', '.rh')) for n in names), names
+              assert not any(n.endswith(('.rn', '.rh', '.rnc')) for n in names), names
               for abi, machine in machines.items():
                   data = apk.read(f'lib/{abi}/libran_program.so')
                   assert data[:6] == b'\x7fELF\x02\x01', abi
@@ -321,6 +322,15 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
           script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk" && bash tools/cloudline-android-smoke.sh "$RUNNER_TEMP/cloudline.apk" "$RUNNER_TEMP/cloudline-android-gallery"
+      - name: Verify the native console APK on Android 9 (API 28)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          script: bash tools/singularity-android-smoke.sh "$RUNNER_TEMP/singularity-aot.apk"
       - name: Upload screenshots of the native Android UI
         uses: actions/upload-artifact@v6
         with:
@@ -362,7 +372,7 @@ jobs:
           retention-days: 14
 
   vscode-extension:
-    name: VS Code extension (.rn / .rh)
+    name: VS Code extension (.rn / .rh / .rnc)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -378,3 +388,90 @@ jobs:
           path: build/ran-lang-1.0.0.vsix
           if-no-files-found: error
           retention-days: 14
+
+  release-candidate:
+    name: Validate complete release candidate
+    needs: [native-libraries, desktop, cloudline, android-aot, vscode-extension, ios-cgui]
+    # A fresh run has one copy of each artifact. Job-only reruns can show a
+    # partial list or leave two artifacts with the same name across attempts.
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: ${{ runner.temp }}/ran-artifacts
+      - name: Check every platform and produce SHA-256 checksums
+        env:
+          TESTED_COMMIT: ${{ github.sha }}
+        run: |
+          python3 tools/stage-release.py "$RUNNER_TEMP/ran-artifacts" "$RUNNER_TEMP/ran-release" --commit "$TESTED_COMMIT"
+          cd "$RUNNER_TEMP/ran-release"
+          sha256sum -c SHA256SUMS
+      - name: Smoke-test the downloadable Linux SDK outside the checkout
+        shell: bash
+        run: |
+          smoke=$(mktemp -d)
+          cd "$smoke"
+          tar -xzf "$RUNNER_TEMP/ran-release/singularity-sdk-linux-x64.tar.gz"
+          cat > main.rn <<'RN'
+          import "std:vec2";
+          fn main() { print(Vec2::length_squared(Vec2::new(3, 4))); }
+          RN
+          for compiler in gcc clang; do
+            test "$(CC=$compiler ./singularity-sdk/bin/singularity run .)" = 25
+            test "$(CC=$compiler ./singularity-sdk/bin/singularity run "$GITHUB_WORKSPACE/examples/ffi_linked.rn" --c-source "$GITHUB_WORKSPACE/tests/ffi_test_library.c")" = 42
+            HOST_CC="$compiler" ./singularity-sdk/bin/singularity emit-c "$GITHUB_WORKSPACE/examples/amber.rn" -o "$compiler-amber.c"
+          done
+          cmp gcc-amber.c clang-amber.c
+      - name: Upload ready-to-publish release files (no publication)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ran-release-candidate
+          path: ${{ runner.temp }}/ran-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-desktop-download:
+    name: Verify downloaded Cloudline · ${{ matrix.platform }} x86-64
+    needs: release-candidate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            executable: cloudline
+          - os: windows-latest
+            platform: windows
+            executable: cloudline.exe
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ran-release-candidate
+          path: ${{ runner.temp }}/candidate-download
+      - name: Install Linux desktop runtime libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6
+      - name: Verify checksums and run both worlds from the extracted package
+        shell: bash
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          GAME_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          set -euo pipefail
+          # No checkout: only the downloaded candidate can provide the game,
+          # SDK, and assets. A directory with spaces exercises relocatability.
+          cd "$RUNNER_TEMP/candidate-download"
+          sha256sum -c SHA256SUMS
+          mkdir 'fresh install'
+          tar -xzf "cloudline-$TARGET_PLATFORM-x64.tar.gz" -C 'fresh install'
+          cd 'fresh install/cloudline-release'
+          printf 'fn main() { print(42); }\n' > smoke.rn
+          CC=false ./sdk/bin/singularity check smoke.rn
+          cd game
+          CLOUDLINE_TEST=headless "./$GAME_EXECUTABLE" | tee ../game-smoke.log
+          grep -F 'Cloudline: both worlds completed' ../game-smoke.log

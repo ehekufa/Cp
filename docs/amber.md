@@ -1,11 +1,29 @@
 # «It’s Time!» — Amber Memory
 
-`amber` runs a restricted Ran builder on the **build machine** and turns its
-output into immutable, statically initialized target data. The first version
-supports only `frozen [i64]`:
+`amber` declares a static read-only table. The simplest form is a literal:
 
 ```ran
-amber squares: frozen [i64] = build_squares(8);
+amber table = [21, 42];
+
+fn main() {
+    for value in table {
+        print(value);
+    }
+}
+```
+
+Ran infers `frozen [i64]`. The literal must contain at least one signed decimal
+integer literal; negative values and a trailing comma are allowed. It is
+embedded directly in C11; no host builder, runtime allocation, or C compiler
+for `emit-c` is needed. `for value in table` visits each element in order.
+
+## Compute a table when it is not already known
+
+If the values have to be computed, use an Amber builder. The type annotation
+is optional here too:
+
+```ran
+amber squares = build_squares(8);
 
 amber fn build_squares(out: [i64]) {
     for (let mut i = 0; i < array_len(out); i = i + 1) {
@@ -23,7 +41,7 @@ fn main() {
 ```
 
 An Amber declaration goes with the project's global declarations, before the
-function bodies in its file. The initializer spells `builder(N)`, where `N`
+function bodies in its file. The computed initializer spells `builder(N)`, where `N`
 is a positive integer literal, **not** an ordinary function call. The builder
 has exactly one `[i64]` parameter and no return value. Singularity owns its
 zero-initialized output buffer; the builder may fill it but cannot free or
@@ -37,7 +55,7 @@ Attach a named predicate to the declaration if the output must satisfy a
 structural invariant before it can be embedded:
 
 ```ran
-amber squares: frozen [i64] = build_squares(8) fuse strictly_increasing;
+amber squares = [0, 1, 4, 9] fuse strictly_increasing;
 
 amber fn strictly_increasing(table: frozen [i64]) -> bool {
     for (let mut i = 1; i < array_len(table); i = i + 1) {
@@ -47,18 +65,28 @@ amber fn strictly_increasing(table: frozen [i64]) -> bool {
 }
 ```
 
-The predicate is an `amber fn` with exactly one `frozen [i64]` parameter
-and a `bool` result. It runs on the actual finished cells after the builder
-returns, before emitting that table. It cannot modify the table or use
-runtime effects, and shares the existing Amber step budget. Return `false`
-to stop the build: the diagnostic identifies the table and predicate, and
-Singularity leaves any prior artifact untouched. `check` validates the
-signature without running the predicate. Neither the predicate nor a
-runtime check is included in the materialized C11.
+The predicate is an `amber fn` with exactly one `frozen [i64]` parameter.
+It runs on the finished cells (from a literal or builder) before target
+compilation and shares the existing Amber step budget. A literal with a fuse
+requires a host compiler to execute the predicate. Supported result types:
+
+- `bool`: `true` accepts the table; `false` rejects it. Existing predicates
+  do not need to change.
+- `i64`: `-1` accepts; `-2` rejects the whole table without a cell location;
+  an in-range zero-based index rejects the table and prints that cell's
+  index and value. Any other result is a predicate error, not an access to
+  an out-of-bounds cell.
+
+For example, an extra unfilled row in Cloudline’s Skybound table is reported
+by its width cell: `Amber fuse blown: sky (fuse valid_platforms): cell[66] = 0`.
+On rejection, Singularity leaves any previous artifact untouched. `check`
+validates the signature without running the predicate. Neither the predicate
+nor a runtime check is included in the materialized C11.
 
 ## Reading and copying
 
-Use `table[i]` (bounds checked) and `array_len(table)`. A function expecting
+Use `for value in table` for sequential reads, `table[i]` (bounds checked)
+for a specific cell, and `array_len(table)` for the length. A function expecting
 `frozen [i64]` receives a read-only view; copying the view does not copy the
 payload. An Amber binding cannot be reassigned. A frozen value cannot be
 changed through a local alias, passed as a mutable `[i64]`, or passed to
@@ -84,11 +112,11 @@ implicit conversion or `thaw` in this version.
   publishing partial data. This is a language restriction, not an OS sandbox
   for running arbitrary untrusted build toolchains.
 
-## Two phases, no VM
+## Two phases for builders and fuses, no VM
 
 1. Singularity checks the project and emits a private C11 staging template.
    `check` stops here and requires no C compiler. The driver compiles and
-   runs only the restricted builders as a temporary native **host** executable.
+   runs only the restricted builders and fuses as a temporary native **host** executable.
    It does not link project C files or run ordinary globals, `main`, or any
    target code. The stage emits signed integer values, including `INT64_MIN`,
    not host pointers, padding, or raw bytes.
@@ -102,8 +130,8 @@ Set `HOST_CC` to a GCC/Clang-compatible host compiler when needed. For native
 builds it defaults to `CC`, or `cc` (`gcc` on Windows) if `CC` is unset. For
 `build --target android-*` it defaults to the host compiler regardless of
 `CC`. If cross-compiling materialized C yourself with `emit-c`, set `HOST_CC`
-explicitly when `CC` is a cross-compiler. Non-Amber `check` and `emit-c` still
-need no C compiler. Strings and object graphs are future work.
+explicitly when `CC` is a cross-compiler. `check` never invokes a C compiler;
+`emit-c` only does so when a project has a builder or fuse. Strings and object graphs are future work.
 
 ## Cloudline
 
@@ -115,5 +143,5 @@ rendering, audio, and window initialization are separate. The two tables each
 hold 63 cells (1,008 bytes total, including 448 bytes of derived collision
 limits); this is payload size, not an APK-size or startup-time estimate.
 
-Try `./singularity run examples/amber.rn`. The first three lines are `46`,
-`-4`, and `-9223372036854775808`.
+Try the short example with `./singularity run examples/amber_quick.rn`, or
+`./singularity run examples/amber.rn` for a computed table with a fuse.

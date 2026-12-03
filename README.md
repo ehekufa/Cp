@@ -1,6 +1,6 @@
 # Ran / Singularity
 
-[Русский](README.ru.md)
+[Русский](README.ru.md) · [Downloads (Releases)](https://github.com/ehekufa/ranlang/releases) · [Release checklist and quick start](docs/release.md)
 
 **Singularity is Ran's primary compiler.** The lexer, checker and C11 generator are written in Ran. Bootstrapping from source needs Bash and a system C11 compiler, not Cargo, Rust, C++ or a VM.
 
@@ -11,33 +11,39 @@
 ./singularity build examples/ffi_linked.rn --c-source tests/ffi_test_library.c -o ffi-demo
 ```
 
-On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot and installs a relocatable SDK under `build/singularity-sdk`. Once installed, `check` needs no C compiler; `emit-c` needs one only for Amber projects; `build` and `run` use `CC` for generated C and any supplied `--c-source` translation units. [CLI and Android reference](docs/singularity.md) · [Compiler subset and reproducibility](docs/bootstrap.md).
+On Windows use Git Bash and MinGW GCC. Bootstrap builds a verified C11 snapshot and installs a relocatable SDK under `build/singularity-sdk`. Once installed, `check` needs no C compiler; `emit-c` needs one only to execute Amber builders or fuses; `build` and `run` use `CC` for generated C and any supplied `--c-source` translation units. [CLI and Android reference](docs/singularity.md) · [Compiler subset and reproducibility](docs/bootstrap.md).
+
+The [bundled library](docs/stdlib.md) is available without copying files or
+installing packages: `import "std:vec2";` (try `./singularity run examples/sdk_std.rn`).
 
 ## «It’s Time!» — Amber Memory
 
-Amber builds a read-only array ahead of time. A **fuse** («Пломба») checks
-its finished values before they can be embedded in the target program:
+For a fixed table, supply the values directly. Ran infers the read-only type,
+and `for value in table` reads the values without an index counter.
 
 ```ran
-amber table: frozen [i64] = build(2) fuse increasing;
-
-amber fn build(out: [i64]) {
-    out[0] = 21;
-    out[1] = 42;
-}
-
-amber fn increasing(values: frozen [i64]) -> bool {
-    return values[0] < values[1];
-}
+amber table = [21, 42];
 
 fn main() {
-    print(table[1]); // 42
+    for value in table {
+        print(value);
+    }
 }
 ```
 
-If `increasing` returns `false`, the build fails without replacing any previous
-output. The builder and predicate are absent from the final program.
-[Amber guide](docs/amber.md) · `./singularity run examples/amber.rn`
+This prints `21` and `42`. Try `./singularity run examples/amber_quick.rn`.
+Builders and **fuse** («Пломба») are optional; see the [Amber guide](docs/amber.md)
+for computed and validated tables.
+
+## Optional `.rnc` libraries
+
+Import lightweight [`.rnc` extensions](docs/rnc.md) for value classes and
+statically resolved methods like `Vec2::new(3, 4)`. Classes compile to C
+structs, with no C++ runtime or hidden class allocation.
+
+```sh
+./singularity run examples/rnc_project # 25
+```
 
 ## Cloudline — 3D and 2D platformers
 

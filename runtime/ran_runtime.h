@@ -63,6 +63,20 @@ int64_t rn_unicode_class(int64_t scalar);
 int64_t rn_text_byte_len(const char *text);
 int64_t rn_text_copy_bytes(rn_i64_array *buffer, int64_t offset, const char *text, int release_buffer);
 int64_t rn_read_bytes_into(const char *path, rn_i64_array *buffer, int release_buffer);
+/* Nonnegative byte count; -1 missing, -2 capacity, -3 empty path, -4 I/O, -5 memory. */
+int64_t rn_try_read_bytes_into(const char *path, rn_i64_array *buffer);
+/* Streaming byte lines: positive open token or -1 missing, -2 limit, -3
+ * empty path, -4 I/O, -5 memory. Read: byte count or -1 EOF, -2 oversized,
+ * -3 invalid token, -4 I/O. Close consumes the token even on error. */
+int64_t rn_open_line_input(const char *path);
+int64_t rn_open_line_input_bytes(rn_i64_array *buffer, int64_t length);
+int64_t rn_read_line_input(int64_t token, rn_i64_array *buffer);
+int rn_close_line_input(int64_t token);
+/* Directory iteration uses the line input status codes; open also returns
+ * -6 for a non-directory. An oversized entry is skipped, not truncated. */
+int64_t rn_open_directory_input(const char *path);
+int64_t rn_read_directory_input(int64_t token, rn_i64_array *buffer);
+int rn_close_directory_input(int64_t token);
 /* Project-relative ASCII path from a byte buffer; returns size, -1 on invalid/unreadable paths or -2 on overflow. */
 int64_t rn_read_source_into(rn_i64_array *path_bytes, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
 void rn_set_arguments(int argc, char **argv);
@@ -71,6 +85,9 @@ int64_t rn_source_parent_length(rn_i64_array *entry, int64_t length, int release
 /* A zero relative length reads entry itself; otherwise resolve under its directory. */
 int64_t rn_read_project_into(rn_i64_array *entry, int64_t entry_length, rn_i64_array *path, int64_t length, rn_i64_array *buffer, int64_t offset, int release_mask);
 int rn_write_bytes(const char *path, rn_i64_array *buffer, int64_t length, int release_buffer);
+/* 0 success; -1 path, -2 length, -3 byte, -4 memory, -5 I/O, -6 no disk space. */
+int64_t rn_try_write_bytes(const char *path, rn_i64_array *buffer, int64_t length);
+int64_t rn_try_replace_bytes(const char *path, rn_i64_array *buffer, int64_t length);
 int rn_spawn(rn_task *task, rn_task_fn function);
 int rn_await(rn_task *task);
 void *rn_ffi_resolve(const char *library, const char *symbol);

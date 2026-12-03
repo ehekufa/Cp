@@ -1,6 +1,6 @@
 # Ran / Singularity
 
-[English](README.md)
+[English](README.md) · [Скачать (Releases)](https://github.com/ehekufa/ranlang/releases) · [Подготовка релиза и быстрый старт](docs/release.md)
 
 **Singularity — основной компилятор Ran.** Лексер, проверка типов и генерация C11 написаны на Ran. Для сборки из чистого checkout достаточны Bash и системный C11-компилятор; Cargo, Rust, C++ и VM не нужны.
 
@@ -11,33 +11,40 @@
 ./singularity build examples/ffi_linked.rn --c-source tests/ffi_test_library.c -o ffi-demo
 ```
 
-На Windows используйте Git Bash и MinGW GCC. Первый запуск собирает проверяемый C11-снимок компилятора и устанавливает переносимый SDK в `build/singularity-sdk`. После установки `check` не требует C-компилятора, а `emit-c` вызывает его только для проектов с Amber. `build` и `run` вызывают `CC`: он компилирует и сгенерированный код, и `.c`, указанные через `--c-source`. C-библиотеки можно подключать без переписывания. [Команды и ограничения](docs/singularity.md) · [Самосборка](docs/bootstrap.md).
+На Windows используйте Git Bash и MinGW GCC. Первый запуск собирает проверяемый C11-снимок компилятора и устанавливает переносимый SDK в `build/singularity-sdk`. После установки `check` не требует C-компилятора, а `emit-c` вызывает его только для выполнения сборщика Amber или проверки `fuse`. `build` и `run` вызывают `CC`: он компилирует и сгенерированный код, и `.c`, указанные через `--c-source`. C-библиотеки можно подключать без переписывания. [Команды и ограничения](docs/singularity.md) · [Самосборка](docs/bootstrap.md).
+
+[Библиотеки SDK](docs/stdlib.md) подключаются без копирования файлов и установки
+пакетов: `import "std:vec2";`. Попробуйте `./singularity run examples/sdk_std.rn`.
 
 ## «It’s Time!» — Amber и «Пломба»
 
-Amber создаёт неизменяемый массив при сборке. **Пломба** (`fuse`) проверяет
-готовые значения, прежде чем они попадут в целевую программу:
+Если значения уже известны, запиши их прямо в таблицу. Ran сам выведет тип,
+а `for value in table` переберёт значения без счётчика и индексов.
 
 ```ran
-amber table: frozen [i64] = build(2) fuse increasing;
-
-amber fn build(out: [i64]) {
-    out[0] = 21;
-    out[1] = 42;
-}
-
-amber fn increasing(values: frozen [i64]) -> bool {
-    return values[0] < values[1];
-}
+amber table = [21, 42];
 
 fn main() {
-    print(table[1]); // 42
+    for value in table {
+        print(value);
+    }
 }
 ```
 
-Если `increasing` вернёт `false`, сборка остановится и не заменит предыдущий
-результат. Код сборщика и проверки не попадает в итоговую программу.
-[Документация Amber](docs/amber.md) · `./singularity run examples/amber.rn`
+Пример печатает `21` и `42`: `./singularity run examples/amber_quick.rn`.
+Сборщики и **«Пломба»** (`fuse`) нужны только там, где данные надо вычислить
+или проверить при сборке. [Документация Amber](docs/amber.md).
+
+## Дополнения `.rnc`
+
+Подключайте небольшие [библиотеки `.rnc`](docs/rnc.md) через `import`. Они
+могут объявлять классы-значения и методы вроде `Vec2::new(3, 4)`. Singularity
+превращает их в структуры и функции C11, без C++-рантайма и скрытых аллокаций
+для классов.
+
+```sh
+./singularity run examples/rnc_project # 25
+```
 
 ## Cloudline — два платформера в одной игре
 
