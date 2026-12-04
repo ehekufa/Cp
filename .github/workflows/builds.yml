@@ -5,12 +5,20 @@ on:
     branches: [main, "arena/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: 'Optional completed build run ID to attach to an existing draft prerelease'
+        type: string
+      prerelease_tag:
+        description: 'Existing draft prerelease tag (required when candidate_run is set)'
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   native-libraries:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: Desktop native cgui and physics libraries
     runs-on: ubuntu-latest
     steps:
@@ -22,6 +30,7 @@ jobs:
           cmake --build build/native-libraries --parallel
 
   desktop:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: Desktop · ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -179,6 +188,7 @@ jobs:
           retention-days: 14
 
   cloudline:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: Cloudline 2D and 3D platformers and 2–8 MB SDK bundle
     runs-on: ubuntu-22.04
     steps:
@@ -219,6 +229,7 @@ jobs:
           retention-days: 14
 
   android-aot:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: Singularity native Android APK
     runs-on: ubuntu-latest
     steps:
@@ -347,6 +358,7 @@ jobs:
           retention-days: 14
 
   ios-cgui:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: iOS cgui XCFramework
     runs-on: macos-latest
     steps:
@@ -372,6 +384,7 @@ jobs:
           retention-days: 14
 
   vscode-extension:
+    if: inputs.candidate_run == '' || inputs.candidate_run == null
     name: VS Code extension (.rn / .rh / .rnc)
     runs-on: ubuntu-latest
     steps:
@@ -475,3 +488,39 @@ jobs:
           cd game
           CLOUDLINE_TEST=headless "./$GAME_EXECUTABLE" | tee ../game-smoke.log
           grep -F 'Cloudline: both worlds completed' ../game-smoke.log
+
+  attach-prerelease:
+    name: Attach verified candidate to draft prerelease
+    if: github.event_name == 'workflow_dispatch' && inputs.candidate_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.candidate_run }}
+      TAG: ${{ inputs.prerelease_tag }}
+    steps:
+      - name: Verify draft and source workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUN =~ ^[0-9]+$ && $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)(\.[0-9]+)?$ ]]
+          target=$(gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish --jq 'select(.isDraft and .isPrerelease) | .targetCommitish')
+          [[ $target =~ ^[0-9a-f]{40}$ ]]
+          read -r sha workflow event < <(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '[.head_sha,.path,.event] | @tsv')
+          [[ $sha == "$target" && $workflow == .github/workflows/builds.yml && $event == push ]]
+          printf 'CANDIDATE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
+      - name: Verify archive integrity and attach assets (no publication)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run watch "$RUN" --interval 20 --exit-status
+          mkdir "$RUNNER_TEMP/payload"
+          gh run download "$RUN" -n ran-release-candidate -D "$RUNNER_TEMP/payload"
+          cd "$RUNNER_TEMP/payload"
+          [[ $(cat COMMIT.txt) == "$CANDIDATE_SHA" ]]
+          sha256sum -c SHA256SUMS
+          gh release upload "$TAG" COMMIT.txt SHA256SUMS ./*.tar.gz ./*.apk ./*.vsix
