@@ -6,6 +6,8 @@ usage() {
     cat <<'USAGE'
 Singularity standalone · Ran to C11
 Usage:
+  singularity init [project-directory]  # create ran.toml in an existing directory
+  singularity fetch [project-directory] # install exact dependencies from ran.toml
   singularity check <entry.rn|project-directory>
   singularity emit-c <entry.rn|project-directory> [-o file.c]
   singularity run <entry.rn|project-directory> [--check-leaks]
@@ -19,16 +21,29 @@ Usage:
 A project directory uses main.rn. Build and run require a system C compiler
 (CC); check never runs a builder. To execute Amber builders or fuses, emit-c
 also needs a host C compiler (HOST_CC). Run uses no VM.
-Bundled libraries: std:cli, std:file, std:map, std:text, std:text_map, std:pcall, std:vec2, std:arena, std:color, and std:canvas.
+Bundled libraries: std:base64, std:cli, std:csv, std:file, std:ini, std:map, std:path, std:text, std:text_map, std:pcall, std:vec2, std:arena, std:color, and std:canvas.
 USAGE
 }
 
 cli_error() { printf 'Singularity: %s\n' "$1" >&2; exit 2; }
 fail() { printf 'Singularity: %s\n' "$1" >&2; exit 1; }
 
+launcher_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+sdk_share=$launcher_dir/../share/singularity
+
+load_sdk_version() {
+    [[ -f $sdk_share/RAN_VERSION ]] || fail 'installation is missing RAN_VERSION'
+    ran_version=$(<"$sdk_share/RAN_VERSION")
+    # Keep consistent with the exact version check in singularity-manifest.py.
+    local number='(0|[1-9][0-9]*)'
+    local version_pattern="^${number}\.${number}\.${number}(-(alpha|beta|rc)(\.${number})?)?$"
+    [[ $ran_version =~ $version_pattern ]] || fail 'invalid installed RAN_VERSION'
+}
+
 case ${1:-} in
     -h|--help|help) usage; exit 0 ;;
-    -V|--version|version) printf 'Singularity standalone (Ran/C11)\n'; exit 0 ;;
+    -V|--version|version) load_sdk_version; printf 'Singularity standalone (Ran/C11) · Ran %s\n' "$ran_version"; exit 0 ;;
+    init|fetch) command_name=$1; shift ;;
     check|emit-c|build|run) command_name=$1; shift ;;
     '') usage >&2; exit 2 ;;
     *) cli_error "unknown command '$1' (see --help)" ;;
@@ -55,6 +70,22 @@ absolute_path() {
 host_path() {
     if (( windows )); then cygpath -am "$1"; else printf '%s\n' "$1"; fi
 }
+
+project_manifest() {
+    load_sdk_version
+    command -v python3 >/dev/null 2>&1 && python3 -c 'import tomllib' >/dev/null 2>&1 \
+        || fail 'ran.toml requires Python 3.11 or newer (python3)'
+    python3 -B "$(host_path "$sdk_share/singularity-manifest.py")" "$1" "$(host_path "$2")" "$ran_version"
+}
+
+if [[ $command_name == init || $command_name == fetch ]]; then
+    [[ $# -le 1 ]] || cli_error "usage: singularity $command_name [project-directory]"
+    directory=$(absolute_path "${1:-.}")
+    [[ -d $directory ]] || cli_error "project directory does not exist: $directory"
+    directory=$(cd -- "$directory" && pwd -P)
+    project_manifest "$command_name" "$directory/ran.toml"
+    exit 0
+fi
 
 source_path=
 output_path=
@@ -128,6 +159,12 @@ done
 source_path=$(absolute_path "$source_path")
 if [[ -d $source_path ]]; then source_path=${source_path%/}/main.rn; fi
 
+manifest=${source_path%/*}/ran.toml
+if [[ -e $manifest || -L $manifest ]]; then
+    [[ -f $manifest ]] || fail "expected a regular manifest file: $manifest"
+    project_manifest check "$manifest"
+fi
+
 sdk=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../lib/singularity" && pwd -P) || fail 'installation is missing lib/singularity'
 compiler=$sdk/ran-bootstrap$suffix
 [[ -x $compiler ]] || fail "installed Ran compiler is missing: $compiler"
@@ -147,7 +184,7 @@ trap 'exit 143' TERM
 compiler_source=$(host_path "$source_path")
 # Metadata in the private invocation directory; the raw compiler's argv
 # protocol stays unchanged and older seeds can ignore it.
-sdk_share=$(cd -- "$sdk/../../share/singularity" && pwd -P) || fail 'installation is missing share/singularity'
+sdk_share=$(cd -- "$sdk_share" && pwd -P) || fail 'installation is missing share/singularity'
 printf '%s' "$(host_path "$sdk_share/bootstrap.rn")" > "$work/sdk.path"
 status=0
 reply=$(cd -- "$work" && "$compiler" "$compiler_source" 2> compiler.err) || status=$?

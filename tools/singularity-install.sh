@@ -44,8 +44,9 @@ cp -- "$root/include/graphics/"{canvas,color}.rnc "$share/include/graphics/"
 cp -- "$root/include/graphics/"{canvas,color}.rnc "$share/std/"
 cp -- "$root/examples/rnc_project/include/vec2.rnc" "$share/std/"
 cp -- "$root/examples/arena_project/include/arena.rh" "$share/std/arena.rnc"
-cp -- "$root/include/"{cli,file,map,pcall,text,text_map}.rnc "$share/std/"
-cp -- "$root/compiler/bootstrap.rn" "$root/LICENSE" "$share/"
+cp -- "$root/include/"{base64,cli,csv,file,ini,map,path,pcall,text,text_map}.rnc "$share/std/"
+cp -- "$root/compiler/bootstrap.rn" "$root/LICENSE" "$root/RAN_VERSION" \
+    "$root/tools/singularity-manifest.py" "$root/tools/singularity_fetch.py" "$share/"
 
 command_path=$stage/bin/singularity
 "$command_path" emit-c "$share/bootstrap.rn" -o "$stage/seed.c" >/dev/null

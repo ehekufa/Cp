@@ -47,7 +47,7 @@ sdk="$work/relocated SDK"
 mv -- "$work/initial SDK" "$sdk"
 standalone=$sdk/bin/singularity
 source=$sdk/share/singularity/bootstrap.rn
-[[ $("$standalone" --version) == 'Singularity standalone (Ran/C11)' ]]
+[[ $("$standalone" --version) == "Singularity standalone (Ran/C11) · Ran $(cat "$root/RAN_VERSION")" ]]
 
 # check/emit-c must work even if CC is unavailable. Build the next generation
 # with the actual system CC, install it in the same relocatable layout, and

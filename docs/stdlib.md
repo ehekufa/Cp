@@ -20,6 +20,10 @@ The SDK includes these Ran modules:
 | `std:cli` | Classify command-line arguments and split long options into name and value. |
 | `std:map` | Fixed-capacity `i64` dictionary with explicit storage. |
 | `std:text_map` | Fixed-capacity dictionary from byte-string keys to `i64`. |
+| `std:base64` | Preview: padded Base64 encoding and decoding. |
+| `std:csv` | Preview: read CSV fields, including quoted fields. |
+| `std:ini` | Preview: split INI lines into sections and key/value pairs. |
+| `std:path` | Preview: join path fragments and find names or extensions. |
 | `std:text` | Text spans, delimiter splitting, buffer append, and checked decimal parsing. |
 | `std:file` | Recoverable reads and writes, streaming lines, and directory iteration. |
 | `std:pcall` | `PcallResult` and `PcallUnitResult` for protected calls. |
@@ -174,6 +178,88 @@ returned entries.
 [`examples/directory_logs.rn`](../examples/directory_logs.rn) counts names
 ending in `.log` in the current directory. It deliberately does not assume
 that an entry with that suffix is a regular file.
+
+## Working with paths (preview)
+
+`import "std:path";` works on `TextSpan` byte ranges. Set `windows` to
+`false` for POSIX separators (`/`), or `true` to accept both `/` and `\`.
+This flag is independent of the host OS. No filesystem calls are made.
+
+- `path_name(buffer, span, windows)` returns the final component, ignoring
+  trailing separators. In Windows mode a drive prefix such as `C:` is not part
+  of the name. A separator-only path has an empty name.
+- `path_extension(buffer, span, windows)` returns the suffix after the last
+  dot in the name. `.env` and `file.` have an empty extension. Both helpers
+  return `[-1, -1)` for an invalid input span.
+- `path_join_into(output, left, a, right, b, windows)` copies two fragments
+  into a **separate** caller-owned buffer. It inserts one separator if needed
+  and returns `PathJoin::Joined(size)` without a NUL terminator. A rooted or
+  drive-prefixed right fragment, an invalid span, or a NUL byte returns
+  `InvalidPath`. `NoSpace` and `InvalidPath` leave the output unchanged.
+
+These functions do not normalize `.`, `..`, repeated separators, or UNC
+roots, nor check whether a path stays inside a directory. See
+[`examples/path.rn`](../examples/path.rn).
+
+## INI configuration (preview)
+
+`import "std:ini";` provides `ini_parse_line(buffer, span) -> IniLine`.
+Pass it one line at a time, for example from `std:file`:
+
+- `Skip`: blank line or a whole-line comment starting with `;` or `#`.
+- `Section(start, end)`: the name in `[section]`.
+- `Entry(key_start, key_end, value_start, value_end)`: a nonempty key and a
+  possibly empty value. Only the first `=` separates them.
+- `Invalid`: malformed input, such as an empty key or section, an unterminated
+  section, or an invalid span.
+
+All offsets are half-open byte ranges in the original buffer. ASCII whitespace
+is trimmed, including CR from CRLF. The parser does not allocate memory or
+remember the current section; consume ranges before reusing the line buffer.
+Quotes and inline `;` or `#` are literal in values. There is no escaping,
+multiline syntax, or duplicate-key policy.
+
+[`examples/ini_settings.rn`](../examples/ini_settings.rn) reads `settings.ini`
+and prints integer `port` entries under `[server]`.
+
+## CSV fields (preview)
+
+`import "std:csv";` provides `csv_read_field(input, rest, output)`. Start with
+`rest` covering a single row. `CsvField::Field(size, next)` writes a decoded
+field into the first `size` slots of a separate caller-owned buffer. To read
+another field, keep the same `rest.end` and set `rest.start` to `next`. A
+`next` of `-1` marks the last field. Empty fields, including a field after a
+trailing comma, return size zero. An empty row contains one empty field.
+
+Quoted fields may contain commas and doubled quotes (`""` decodes to a
+single `"`). Spaces are literal; a closing quote must be followed by a comma
+or end of row. A trailing CR is ignored for CRLF input from `std:file`.
+The parser handles one physical line at a time; multiline fields are not
+supported. `Invalid` or `NoSpace` leaves the output unchanged.
+
+[`examples/csv_prices.rn`](../examples/csv_prices.rn) reads a headerless
+`prices.csv` with two columns (name and integer price) and prints the prices.
+For example:
+
+```text
+"tea, green",120
+"cup ""large""",250
+```
+
+## Base64 (preview)
+
+`import "std:base64";` provides `base64_encode_into(input, span, output)`
+and `base64_decode_into(input, span, output)`. The input span is a half-open
+byte range. A separate caller-owned output buffer receives `Written(size)`
+bytes, with no trailing NUL. `Invalid` and `NoSpace` leave it unchanged.
+The encoder needs `((size + 2) / 3) * 4` output slots; the decoder needs at
+most `(size / 4) * 3`.
+
+This implements the standard RFC 4648 alphabet with `=` padding. The
+strict decoder rejects whitespace, Base64URL characters, missing padding,
+and nonzero unused bits. Empty input succeeds with zero bytes. Base64 is
+encoding, not encryption. [`examples/base64.rn`](../examples/base64.rn)
+writes a Base64 representation of four binary bytes to `sample.b64`.
 
 ## Command-line arguments
 

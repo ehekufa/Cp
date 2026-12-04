@@ -86,3 +86,79 @@ it; `emit-c`, `build`, and `run` materialize the data.
 [`.rnc` source extensions](rnc.md) provide opt-in class declarations and
 qualified methods. Import them from a Ran entry point; no C++ toolchain or
 separate extension build is needed.
+
+## Pin the Ran SDK for a project
+
+In an existing project directory, run `singularity init .` to create
+`ran.toml` without overwriting an existing file. This does not create or
+modify `main.rn`. The generated manifest looks like this:
+
+```toml
+[package]
+name = "my-tool"
+version = "0.1.0"
+ran = "1.0.0"
+```
+
+`version` is the project's own version. `ran` is the exact version of its
+Ran SDK, as reported by `singularity --version`. The stable release is
+`1.0.0`; edition labels such as `RnH26X3/NY` are not part of the pin. Commit
+`ran.toml` with the project.
+
+Previews are opt-in by exact version. For example, use
+`ran = "1.0.1-alpha.1"` with an SDK labeled `1.0.1-alpha.1`. The suffixes
+`-alpha`, `-beta`, and `-rc` can optionally end with a build number (e.g.
+`-beta.2`). `1.0.1` requires a stable SDK; it does not match `1.0.1-alpha.1`
+even if only the alpha has shipped. `singularity init` records the full
+version of the SDK you invoke, including its preview suffix if any.
+
+`check`, `emit-c`, `build`, and `run` look for `ran.toml` next to the selected
+entry file (or `main.rn` for a project-directory argument). They do not search
+parent directories. If a declared version differs from the installed SDK,
+the launcher stops before invoking the compiler. Run the matching SDK's
+`bin/singularity` directly, or set `SINGULARITY_SDK` to that SDK's directory
+when using the checkout launcher. The launcher does not download or switch
+SDKs automatically. Dependency versions are configured separately, as shown below.
+
+`init` and projects with `ran.toml` need Python 3.11+ (`python3`) for TOML
+parsing. Projects without a manifest have no new dependency or version check.
+
+## Fetch project dependencies (preview)
+
+Add an exact dependency to `ran.toml`:
+
+```toml
+[dependencies]
+vector = { git = "https://github.com/example/ran-vector", version = "=0.2.0" }
+```
+
+Use your library's actual GitHub repository URL. The author puts the library
+entry in `src/lib.rnc`, keeps any imported sources under `src/`, and publishes
+Git tag `v0.2.0`. Preview dependencies work the same way: for example
+`version = "=0.2.1-beta.1"` resolves the tag `v0.2.1-beta.1`. From the project directory:
+
+```sh
+singularity fetch
+```
+
+Then add `import "vendor/vector/lib.rnc";` to the project's entry source.
+Commit `ran.toml` and `ran.lock`; `vendor/` can be generated again on a new
+machine. `fetch` uses Git and Python 3.11+. It accepts direct dependencies
+only and copies portable `.rn`, `.rh`, and `.rnc` source paths. It does not run
+installation scripts, recurse into submodules, or install native libraries.
+C libraries such as libcurl still need their normal system installation and
+explicit FFI/linker flags.
+
+`ran.lock` records the commit and a SHA-256 digest of the installed sources.
+Subsequent fetches reuse an unchanged installation, or restore missing
+sources using the locked commit, not the current position of the tag. If
+that commit is no longer available upstream, fetching fails rather than
+choosing another revision. Ordinary `check`, `emit-c`, `build`, and `run`
+use local files and do not contact GitHub or refresh dependencies. Review
+packages before compiling or running programs that use them.
+
+Updates are explicit in this preview: change the manifest, move or remove
+**only** the generated `vendor/<alias>` directories for the old lock, then
+remove `ran.lock` and fetch again. Review the new lock before committing it.
+There is no version-range resolution, registry, or automatic upgrade yet.
+Do not run concurrent fetches in the same project directory.

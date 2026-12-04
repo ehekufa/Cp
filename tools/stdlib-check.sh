@@ -80,6 +80,15 @@ printf '# generated settings\nport = 8080\n' | cmp - settings.generated.txt
 printf 'ran lua\r\nzig\t ran\nran' > words.txt
 [[ $("$launcher" run "$root/examples/word_count.rn" --check-leaks | tr -d '\r') == 3 ]]
 
+# Alpha modules must work from the installed SDK, not the checkout's include/.
+[[ $("$launcher" run "$root/examples/path.rn" --check-leaks | tr -d '\r') == $'15\n10\n3' ]]
+printf '[server]\r\nport = 8080' > settings.ini
+[[ $("$launcher" run "$root/examples/ini_settings.rn" --check-leaks | tr -d '\r') == 8080 ]]
+printf '"tea, green",120\r\n"cup ""large""",250' > prices.csv
+[[ $("$launcher" run "$root/examples/csv_prices.rn" --check-leaks | tr -d '\r') == $'120\n250' ]]
+[[ $("$launcher" run "$root/examples/base64.rn" --check-leaks | tr -d '\r') == 'Wrote sample.b64' ]]
+printf 'QQBC/w==' | cmp - sample.b64
+
 # Protected calls preserve payloads and clean up each recursive frame in order.
 [[ $("$launcher" run "$root/tests/pcall.rn" --check-leaks | tr -d '\r') == $'10\n11\n1\n2\n3\nleaf error\n11\n1\n2\n3\n42\n10\n11\n1\n2\n3\n20\n23' ]]
 [[ $("$launcher" run "$root/examples/pcall.rn" | tr -d '\r') == $'leaving calculate\ndivision by zero\nleaving calculate\n42' ]]
