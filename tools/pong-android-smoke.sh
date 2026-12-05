@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Drive the real icon, graphics options and paddle on an Android emulator.
+set -euo pipefail
+if [[ $# != 2 ]]; then printf 'Usage: %s <pong.apk> <screenshots-directory>\n' "$0" >&2; exit 2; fi
+app=dev.ran.pong
+mkdir -p -- "$2"
+trap 'adb shell am force-stop "$app" >/dev/null 2>&1 || true; adb shell wm size reset >/dev/null 2>&1 || true' EXIT
+adb install -r "$1"
+adb shell wm size 600x1000
+adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell input keyevent 82
+adb logcat -c
+adb shell am start -W -n "$app/.MainActivity"
+
+wait_frame() {
+    local expected=$1 log line
+    for ((i=0; i<35; ++i)); do
+        log=$(adb logcat -d -s 'RanPong:V' 'AndroidRuntime:E')
+        line=$(printf '%s\n' "$log" | grep -F 'frame scene=' | tail -1 || true)
+        if [[ $line =~ $expected && $line =~ viewport=([0-9]+),([0-9]+),([0-9]+),([0-9]+) ]]; then
+            read -r x y w h <<< "${BASH_REMATCH[*]:1}"
+            printf '%s\n' "$line"
+            return 0
+        fi
+        if [[ $log == *'FATAL EXCEPTION'* ]]; then break; fi
+        sleep 1
+    done
+    printf 'Expected frame %s\n%s\n' "$expected" "$log" >&2
+    return 1
+}
+tap() { adb shell input tap "$((x + $1 * w / 320))" "$((y + $2 * h / 180))"; }
+capture() {
+    local name=$1 px=$2 py=$3 rgb=$4
+    for ((i=0; i<5; ++i)); do
+        adb exec-out screencap -p > "$scratch" 2>/dev/null || true
+        if /usr/bin/python3 - "$scratch" "$((x + px*w/320))" "$((y + py*h/180))" "$rgb" <<'PY'
+from PIL import Image
+import sys
+path, x, y, rgb = sys.argv[1:]
+with Image.open(path) as image:
+    actual = image.convert('RGB').getpixel((int(x), int(y)))
+expected = bytes.fromhex(rgb)
+if max(abs(a - b) for a, b in zip(actual, expected)) > 3:
+    sys.exit(f'expected {tuple(expected)}, got {actual} at {(x, y)}')
+PY
+        then mv -- "$scratch" "$gallery/$name.png"; return; fi
+        sleep 1
+    done
+    return 1
+}
+gallery=$2
+scratch=$gallery/.pending.png
+wait_frame 'scene=0 renderer=(Vulkan|OpenGL)'
+capture 01-menu 279 13 22323d
+tap 293 25
+wait_frame 'scene=2 renderer=(Vulkan|OpenGL)'
+tap 234 104
+wait_frame 'scene=2 renderer=OpenGL fallback=false'
+capture 02-opengl-settings 252 111 245765
+tap 160 104
+wait_frame 'scene=2 renderer=(Vulkan fallback=false|OpenGL fallback=true)'
+# The settings option must work on Vulkan-capable emulators. On a driver that
+# cannot initialize, verify the visible fallback instead of pretending it ran.
+if adb logcat -d -s 'RanPong:I' | grep 'frame scene=2 renderer=' | tail -1 | grep -q 'renderer=Vulkan'; then
+    capture 03-vulkan-settings 181 111 245765
+else
+    capture 03-vulkan-fallback 181 111 245765
+    if [[ ${PONG_REQUIRE_VULKAN:-0} == 1 ]]; then
+        printf 'Vulkan was required but initialization failed\n' >&2
+        exit 1
+    fi
+fi
+tap 24 20
+wait_frame 'scene=0 renderer=(Vulkan|OpenGL)'
+tap 160 116
+wait_frame 'scene=1 renderer=(Vulkan|OpenGL)'
+adb shell input swipe "$((x + 40 * w / 320))" "$((y + 42 * h / 180))" \
+    "$((x + 40 * w / 320))" "$((y + 140 * h / 180))" 700
+adb logcat -d -s 'RanPong:I' | grep -F 'paddle moved'
+# Center line is drawn by the graphics backend and remains static during play.
+capture 04-game 160 22 314659
+printf 'Ran Pong Android: gear, renderer selection, gameplay and rendered pixels verified\n'
