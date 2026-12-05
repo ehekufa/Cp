@@ -4,14 +4,17 @@ fn leaf(data: [i64], should_fail: bool) -> i64 throws {
     let owned = alloc_array(1);
     defer { print(data[0]); free(owned); }
     if (should_fail) {
-        defer print(10);
+        let scratch = buffer(1);
+        defer print(scratch[0] + 10);
         raise "leaf error";
     }
     return 40;
 }
 
 fn recurse(depth: i64, should_fail: bool) -> i64 throws {
-    defer print(depth);
+    let mut cleanup = buffer(1);
+    cleanup[0] = depth;
+    defer print(cleanup[0]);
     if (depth == 1) {
         let value = try leaf([11], should_fail);
         return value;

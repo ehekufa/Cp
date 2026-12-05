@@ -1,6 +1,40 @@
 # Ran 1.0 memory model
 
-Ran 1.0 uses a small hybrid model for native `[i64]` arrays. It intentionally does not promise a general-purpose ownership system for arbitrary objects yet.
+Ran uses a small hybrid memory model for native buffers and `[i64]` arrays. It does not yet have a general-purpose ownership system for arbitrary objects.
+
+## Local owned buffers: automatic cleanup, no reference count
+
+```ran
+fn first(values: buffer) -> i64 {
+    return values[0];
+}
+
+fn main() {
+    let mut values = buffer(4);
+    values[0] = 42;
+    print(first(values));
+} // compiler-generated cleanup frees the buffer here
+```
+
+`buffer(n)` creates one zero-filled allocation with a fixed length of 0 to
+1,000,000 `i64` elements. Bind it to a local `let`; use `let mut` to change
+its elements. Indexing is bounds-checked, and `array_len` and
+`for value in values` also work.
+
+The local binding is the sole owner. The compiler inserts cleanup on normal
+scope exit, `return`, `break`, `continue`, and `raise` or failure propagated
+with `try`. Cleanup shares the `defer` stack, so a later `defer` can still
+use the buffer before it is released. Runtime aborts do not unwind scopes.
+A `buffer` parameter borrows the data read-only for the duration of the
+call; the function may forward that borrow to another such parameter.
+Neither owners nor borrowed parameters may be copied into another binding,
+put into aggregates, returned, passed to `free`, or passed as `[i64]`.
+There are no global owners, ownership transfers, or mutable borrows yet.
+
+The generated C uses a distinct buffer type with no retain/release counts.
+Optional `RAN_CHECK_LEAKS=1` tracks outstanding allocations for diagnostics,
+not to determine their lifetime. Existing `[i64]` and Amber retain their
+existing semantics. See [the runnable example](../examples/owned_buffer.rn).
 
 ## Automatic arrays: deterministic reference counting
 

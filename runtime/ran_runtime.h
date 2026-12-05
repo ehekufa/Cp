@@ -58,6 +58,13 @@ void rn_array_retain(rn_i64_array *array);
 void rn_array_release(rn_i64_array *array);
 void rn_array_free(rn_i64_array *array);
 void rn_array_free_owned(rn_i64_array *array);
+/* Sole-owner buffer; const pointers are temporary read-only borrows. */
+typedef struct rn_owned_buffer rn_owned_buffer;
+rn_owned_buffer *rn_buffer_create(int64_t length);
+void rn_buffer_dispose(rn_owned_buffer *buffer);
+int64_t rn_buffer_len(const rn_owned_buffer *buffer);
+int64_t rn_buffer_get(const rn_owned_buffer *buffer, int64_t index);
+void rn_buffer_set(rn_owned_buffer *buffer, int64_t index, int64_t value);
 /* Byte-buffer intrinsics called by generated C. The release flag is for owned temporaries. */
 int64_t rn_unicode_class(int64_t scalar);
 int64_t rn_text_byte_len(const char *text);

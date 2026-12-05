@@ -403,6 +403,7 @@ fn c_string_span(s: i64, e: i64) {
 
 fn callee(id: i64) {
     if (id > 0) { emit("rn_fn_"); decimal(id); }
+    else if (id == -32) { emit("rn_buffer_create"); }
     else if (id < 0) { emit("r_"); copy(); }
     next();
 }
@@ -410,6 +411,7 @@ fn callee(id: i64) {
 fn c_field(id: i64) { emit("r_field_"); decimal(id); }
 
 // Scalar codes: 0 void, 1 i64, 2 bool, 3 str, 4 array, 5 freshly allocated array, 6 f64, 7 frozen array.
+// 8 owned buffer (local only), 9 read-only buffer borrow (parameter only), 10 freshly allocated buffer.
 // Variables occupy five slots (source start/end, type, mutability, ownership). A block
 // restores the count on exit. Binding slot numbers also name the C variables.
 fn same(s: i64, e: i64, other: i64, end: i64) -> bool {
@@ -558,6 +560,7 @@ fn builtin() -> i64 {
     if (word("open_line_input_bytes")) { return -29; }
     if (word("try_write_bytes")) { return -30; }
     if (word("try_replace_bytes")) { return -31; }
+    if (word("buffer")) { return -32; }
     return 0;
 }
 
@@ -619,6 +622,7 @@ fn result_type(id: i64) -> i64 {
     if (id > 0) { return signatures[id * 5 + 2]; }
     match id {
         -1 => { return 5; }
+        -32 => { return 10; }
         -2 => { return 0; }
         -6 | -25 | -28 => { return 2; }
         -8 | -9 | -10 | -11 | -12 | -13 | -21 => { return 6; }
@@ -703,7 +707,9 @@ fn call(id: i64, depth: i64, offset: i64, at: i64, protected: bool) -> i64 {
                 emit("("); eval_name(base + index); emit(" = ");
             }
             let actual = expression(1, depth);
-            if (id != -7 || actual != 7) { require(expected, actual, arg_at); }
+            let len_of_view = id == -7 && (actual == 7 || actual == 8 || actual == 9);
+            let borrow = expected == 9 && actual == 8;
+            if (!len_of_view && !borrow) { require(expected, actual, arg_at); }
             if (sequenced) { emit("), "); }
             index = index + 1;
             let more = eat(44);
@@ -941,7 +947,7 @@ fn reserved_type() -> bool {
     let is_f64 = word("f64");
     let is_true = word("true");
     let is_false = word("false");
-    return is_i64 || is_int || is_bool || is_str || is_f64 || is_true || is_false;
+    return is_i64 || is_int || is_bool || is_str || is_f64 || is_true || is_false || word("buffer");
 }
 
 // Aggregate expressions borrow their array components. Storage slots retain
@@ -1007,7 +1013,8 @@ fn enum_ref_helpers(ty: i64) {
 }
 
 fn drop_binding(slot: i64, ty: i64) {
-    refs_name(ty); emit("(&"); binding_name(slot); emit(", 0);\n");
+    if (ty == 8) { emit("rn_buffer_dispose("); binding_name(slot); emit(");\n"); }
+    else { refs_name(ty); emit("(&"); binding_name(slot); emit(", 0);\n"); }
 }
 
 fn drop_at_scope_exit(slot: i64, ty: i64) {
@@ -1171,6 +1178,8 @@ fn typing(at: i64, ty: i64) {
     } else if (ty > 16 && ty < 1024) { struct_prefix(at, ty); }
     else if (ty == 4) { prefix(at, "rn_i64_array *"); }
     else if (ty == 7) { prefix(at, "rn_frozen_i64 "); }
+    else if (ty == 8) { prefix(at, "rn_owned_buffer *"); }
+    else if (ty == 9) { prefix(at, "const rn_owned_buffer *"); }
     else if (ty == 3) { prefix(at, "const char *"); }
     else if (ty == 6) { prefix(at, "double "); }
     else if (ty == 0) { prefix(at, "void "); }
@@ -1616,6 +1625,7 @@ fn expression(minimum: i64, depth: i64) -> i64 {
                     let index = eat(91);
                     if (index) {
                         if (ty == 7) { prefix(start, "rn_frozen_get("); }
+                        else if (ty == 8 || ty == 9) { prefix(start, "rn_buffer_get("); }
                         else { require(4, ty, offset); prefix(start, "rn_array_get("); }
                         emit(", ");
                         let index_at = scan.first;
@@ -1705,10 +1715,13 @@ fn binding(mode: DeclMode) {
     allow_array_literal = true;
     ty = expression(1, 1);
     allow_array_literal = false;
-    if (ty == 0) { fail_at(8, offset); }
+    if (ty == 0 || ty == 8 || ty == 9) { fail_at(8, offset); }
     if (problem != 0) { return; }
+    let fresh_buffer = ty == 10;
+    if (fresh_buffer && mode != DeclMode::Local) { fail_at(8, offset); return; }
     let owner = ty == 5;
     if (owner) { ty = 4; }
+    if (fresh_buffer) { ty = 8; }
     let declare = match mode {
         DeclMode::Local | DeclMode::Global => true,
         DeclMode::Initialize => false,
@@ -1725,7 +1738,7 @@ fn binding(mode: DeclMode) {
     }
     need(59); emit(";\n");
     finish_array_temps(start, temp_base);
-    if (mode == DeclMode::Local && has_array[ty] != 0) { drop_at_scope_exit(slot, ty); }
+    if (mode == DeclMode::Local && (has_array[ty] != 0 || ty == 8)) { drop_at_scope_exit(slot, ty); }
 }
 
 fn statement_name() {
@@ -1749,7 +1762,7 @@ fn statement_name() {
     if (method && !called) { fail(2); return; }
     if (called) {
         let result = call(id, 1, offset, start, false);
-        if (result == 5) { fail_at(8, offset); }
+        if (result == 5 || result == 10) { fail_at(8, offset); }
     } else {
         used = start;
         let slot = variable(offset, end);
@@ -1761,8 +1774,9 @@ fn statement_name() {
         let ty = field_chain(variables[slot * 5 + 2]);
         let indexed = eat(91);
         if (indexed) {
-            require(4, ty, offset);
-            prefix(start, "rn_array_set("); emit(", ");
+            if (ty == 8) { prefix(start, "rn_buffer_set("); }
+            else { require(4, ty, offset); prefix(start, "rn_array_set("); }
+            emit(", ");
             let index_at = scan.first;
             let index_type = expression(1, 1);
             require(1, index_type, index_at);
@@ -1772,7 +1786,7 @@ fn statement_name() {
             require(1, value_type, value_at);
             emit(")");
         } else {
-            if (ty == 4 && !is_field) { fail_at(8, offset); return; }
+            if ((ty == 4 && !is_field) || ty == 8 || ty == 9) { fail_at(8, offset); return; }
             need(61);
             if (has_array[ty] != 0) {
                 let tail = used;
@@ -1814,17 +1828,19 @@ fn each_tail(depth: i64) {
     if (array < 0) { fail(6); return; }
     if (amber_body != 0 && array < global_vars) { fail(15); return; }
     let ty = variables[array * 5 + 2];
-    if (ty != 4 && ty != 7) { fail(7); return; }
+    if (ty != 4 && ty != 7 && ty != 8 && ty != 9) { fail(7); return; }
     next();
     if (scan.kind != 123) { fail(2); return; }
     let base = vars;
     let slot = add_variable(offset, end, 1, false, false);
     emit("for (int64_t "); each_index(slot); emit(" = 0; "); each_index(slot);
     if (ty == 7) { emit(" < rn_frozen_len("); }
+    else if (ty == 8 || ty == 9) { emit(" < rn_buffer_len("); }
     else { emit(" < rn_array_len("); }
     variable_name(array); emit("); ++"); each_index(slot); emit(") {\nconst int64_t ");
     binding_name(slot);
     if (ty == 7) { emit(" = rn_frozen_get("); }
+    else if (ty == 8 || ty == 9) { emit(" = rn_buffer_get("); }
     else { emit(" = rn_array_get("); }
     variable_name(array); emit(", "); each_index(slot); emit(");\n");
     loop_body(depth + 1);
@@ -2286,7 +2302,9 @@ fn function(prototype: bool, staged: bool) {
             let no = word("false");
             if (yes || no) { fail(6); break; }
             need(256); need(58);
-            let ty = parse_type();
+            let mut ty = 0;
+            if (word("buffer")) { next(); ty = 9; }
+            else { ty = parse_type(); }
             if (problem != 0) { break; }
             if (staged && ty != 1 && ty != 2 && ty != 4 && ty != 7) { fail_at(15, name_start); break; }
             if ((ty > 16 && ty < 1024 && !class_type(ty)) || (ty > 1024 && has_array[ty] != 0)) {
@@ -2933,7 +2951,7 @@ fn compile() {
     emit("if (right != 0.0) return left / right;\nif (isnan(left) || left == 0.0) return NAN;\n");
     emit("if ((signbit(left) != 0) != (signbit(right) != 0)) return -INFINITY;\nreturn INFINITY;\n}\n");
     emit("static void rn_bootstrap_release_slot(rn_i64_array **slot) { rn_array_free_owned(*slot); *slot = NULL; }\n");
-    emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) _Generic((a), rn_frozen_i64: rn_frozen_len, default: rn_array_len)(a)\n");
+    emit("#define r_alloc_array(n) rn_array_alloc(n)\n#define r_free(a) rn_bootstrap_release_slot(&(a))\n#define r_array_len(a) _Generic((a), rn_frozen_i64: rn_frozen_len, rn_owned_buffer *: rn_buffer_len, const rn_owned_buffer *: rn_buffer_len, default: rn_array_len)(a)\n");
     emit("#define r_unicode_class(c) rn_unicode_class(c)\n");
     emit("#define r_text_byte_len(s) rn_text_byte_len(s)\n#define r_text_copy_bytes(a,i,s) rn_text_copy_bytes(a,i,s,0)\n");
     emit("#define r_read_bytes_into(p,a) rn_read_bytes_into(p,a,0)\n#define r_write_bytes(p,a,n) rn_write_bytes(p,a,n,0)\n");

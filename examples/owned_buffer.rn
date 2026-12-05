@@ -1,0 +1,41 @@
+fn sum(values: buffer) -> i64 {
+    let mut total = 0;
+    for value in values {
+        total = total + value;
+    }
+    return total;
+}
+
+fn read_pair(left: buffer, right: buffer) -> i64 {
+    return left[0] + sum(right) + array_len(right);
+}
+
+fn early(stop: bool) -> i64 {
+    let mut scratch = buffer(1);
+    scratch[0] = 42;
+    defer print(scratch[0] - 35);
+    if (stop) { return scratch[0]; }
+    return 0;
+}
+
+fn main() {
+    {
+        let mut values = buffer(3);
+        values[0] = 20;
+        values[1] = 22;
+        let empty = buffer(0);
+        print(array_len(empty));
+        print(array_len(values));
+        print(sum(values));
+        print(read_pair(values, values));
+    }
+    print(early(true));
+    let mut step = 0;
+    while (step < 3) {
+        let slot = buffer(1);
+        step = step + 1;
+        defer print(slot[0] + step);
+        if (step == 1) { continue; }
+        if (step == 2) { break; }
+    }
+}

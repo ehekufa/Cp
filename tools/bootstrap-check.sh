@@ -299,6 +299,24 @@ reject 2:13 102 $'fn main() {\n    let x = ;\n}'
 reject 1:8 105 $'import "module.rh";\nfn main() {}'
 reject 1:19 106 'fn main() { print(missing); }'
 reject 1:39 106 'fn main() { { let hidden = 7; } print(hidden); }'
+# Owned buffers and their argument borrows cannot escape, be freed manually,
+# alias a legacy [i64], or be used as mutable borrows.
+reject 1:36 108 'fn main() { let x = buffer(1); let y = x; }'
+reject 1:36 108 'fn main() { let mut x = buffer(1); x = buffer(2); }'
+reject 1:37 108 'fn main() { let x = buffer(1); free(x); }'
+reject 1:13 108 'fn main() { buffer(1); }'
+reject 1:5 108 'let x = buffer(1); fn main() {}'
+reject 1:32 108 'fn main() { let x = buffer(1); x[0] = 2; }'
+reject 1:32 108 'fn main() {} fn f(x: buffer) { x[0] = 2; }'
+reject 1:36 108 'fn main() {} fn f(x: buffer) { let alias = x; }'
+reject 1:15 107 'fn main() { f(buffer(1)); } fn f(x: buffer) {}'
+reject 1:15 107 'fn main() { f([1]); } fn f(x: buffer) {}'
+reject 1:24 106 'fn main() {} fn f() -> buffer { let x = buffer(1); return x; }'
+reject 1:21 106 'struct Box { value: buffer, } fn main() {}'
+reject 1:75 107 'struct Box { value: [i64], } fn main() { let x = buffer(1); let y = Box { value: x }; }'
+reject 1:37 107 'fn main() { let x = buffer(1); take(x); } fn take(x: [i64]) {}'
+reject 1:42 106 'fn main() { { let x = buffer(1); } print(x[0]); }'
+reject 1:28 107 'fn main() { let b = buffer(true); }'
 reject 1:17 107 'fn main() { if (4) {} }'
 reject 1:24 108 'fn main() { let x = 1; x = 2; }'
 reject 1:18 109 'fn main() { work(); } fn work(x: i64) {}'
@@ -429,6 +447,22 @@ status=0
 ./array-after-free > alias.out 2> alias.err || status=$?
 test "$status" = 1
 grep -Fx 'Ran array: обращение к освобождённому массиву' alias.err
+
+printf 'fn main() { let x = buffer(2); print(x[2]); }\n' > buffer-bounds.rn
+emit stage3 buffer-bounds.rn
+compile_c output.c buffer-bounds
+status=0
+./buffer-bounds > buffer.out 2> buffer.err || status=$?
+test "$status" = 1
+grep -Fx 'Ran buffer: index out of bounds' buffer.err
+
+printf 'fn main() { let x = buffer(-1); print(array_len(x)); }\n' > buffer-size.rn
+emit stage3 buffer-size.rn
+compile_c output.c buffer-size
+status=0
+./buffer-size > buffer.out 2> buffer.err || status=$?
+test "$status" = 1
+grep -Fx 'Ran buffer: length must be within 0..1000000' buffer.err
 
 printf 'OK: stage2 and stage3 rebuild themselves and emit identical C11.\nOK: core, defer, f64, array, Unicode, time, FFI, spawn and project fixtures pass; shared fixtures match their expected native outputs.\n'
 

@@ -229,6 +229,7 @@ double rn_random_f64(void) {
 }
 
 static atomic_size_t rn_live_manual_arrays = ATOMIC_VAR_INIT(0);
+static atomic_size_t rn_live_owned_buffers = ATOMIC_VAR_INIT(0);
 static atomic_int rn_leak_hook_installed = ATOMIC_VAR_INIT(0);
 
 static void rn_check_leaks_on_exit(void) {
@@ -237,8 +238,10 @@ static void rn_check_leaks_on_exit(void) {
     const size_t leaked = atomic_load(&rn_live_manual_arrays);
     if (leaked > 0) {
         fprintf(stderr, "Ran leak detector: %zu unfreed alloc_array allocation(s) — add free(...) or defer free(...)\n", leaked);
-        _Exit(1);
     }
+    const size_t buffers = atomic_load(&rn_live_owned_buffers);
+    if (buffers > 0) fprintf(stderr, "Ran leak detector: %zu live owned buffer(s)\n", buffers);
+    if (leaked > 0 || buffers > 0) _Exit(1);
 }
 
 static void rn_array_abort(const char *message) {
@@ -353,6 +356,54 @@ void rn_array_free(rn_i64_array *array) {
 void rn_array_free_owned(rn_i64_array *array) {
     rn_array_free(array);
     rn_array_release(array);
+}
+
+struct rn_owned_buffer {
+    size_t length;
+    int tracked;
+    int64_t values[];
+};
+
+static _Noreturn void rn_buffer_abort(const char *message) {
+    fprintf(stderr, "Ran buffer: %s\n", message);
+    exit(1);
+}
+
+rn_owned_buffer *rn_buffer_create(int64_t length) {
+    if (length < 0 || length > 1000000 ||
+        (uint64_t)length > (SIZE_MAX - sizeof(rn_owned_buffer)) / sizeof(int64_t)) {
+        rn_buffer_abort("length must be within 0..1000000");
+    }
+    rn_owned_buffer *buffer = calloc(1, sizeof(*buffer) + (size_t)length * sizeof(int64_t));
+    if (!buffer) rn_buffer_abort("allocation failed");
+    buffer->length = (size_t)length;
+    const char *flag = getenv("RAN_CHECK_LEAKS");
+    buffer->tracked = flag && strcmp(flag, "1") == 0;
+    if (buffer->tracked) {
+        if (atomic_exchange(&rn_leak_hook_installed, 1) == 0) atexit(rn_check_leaks_on_exit);
+        atomic_fetch_add(&rn_live_owned_buffers, 1);
+    }
+    return buffer;
+}
+
+void rn_buffer_dispose(rn_owned_buffer *buffer) {
+    if (buffer->tracked) atomic_fetch_sub(&rn_live_owned_buffers, 1);
+    free(buffer);
+}
+
+int64_t rn_buffer_len(const rn_owned_buffer *buffer) { return (int64_t)buffer->length; }
+
+static size_t rn_buffer_index(const rn_owned_buffer *buffer, int64_t index) {
+    if (index < 0 || (uint64_t)index >= buffer->length) rn_buffer_abort("index out of bounds");
+    return (size_t)index;
+}
+
+int64_t rn_buffer_get(const rn_owned_buffer *buffer, int64_t index) {
+    return buffer->values[rn_buffer_index(buffer, index)];
+}
+
+void rn_buffer_set(rn_owned_buffer *buffer, int64_t index, int64_t value) {
+    buffer->values[rn_buffer_index(buffer, index)] = value;
 }
 
 static _Noreturn void rn_byte_error(const char *operation, const char *reason) {

@@ -16,6 +16,19 @@
 [Библиотеки SDK](docs/stdlib.md) подключаются без копирования файлов и установки
 пакетов: `import "std:vec2";`. Попробуйте `./singularity run examples/sdk_std.rn`.
 
+## Буферы без `free`
+
+`let mut data = buffer(4);` создаёт локальный буфер из четырёх `i64`.
+Компилятор освобождает его при выходе из блока, без сборщика мусора и
+без подсчёта ссылок. Параметр `data: buffer` даёт функции доступ только
+на чтение. Обычные массивы `[i64]` не изменились.
+
+```sh
+./singularity run examples/owned_buffer.rn --check-leaks
+```
+
+[Модель памяти и ограничения](docs/memory-model.md#local-owned-buffers-automatic-cleanup-no-reference-count).
+
 ## «It’s Time!» — Amber и «Пломба»
 
 Если значения уже известны, запиши их прямо в таблицу. Ran сам выведет тип,
