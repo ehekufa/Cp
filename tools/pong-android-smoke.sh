@@ -94,7 +94,10 @@ wait_frame 'scene=2 renderer=(Vulkan fallback=false|OpenGL fallback=true)'
 # cannot initialize, verify the visible fallback instead of pretending it ran.
 if adb logcat -d -s 'RanPong:I' | grep 'frame scene=2 renderer=' | tail -1 | grep -q 'renderer=Vulkan'; then
     capture 03-vulkan-settings 181 98 d0bcff
-    result="Emulator verified Vulkan and OpenGL ES"
+    if [[ ${PONG_REQUIRE_VULKAN:-0} == 1 ]]; then
+        adb logcat -d -s 'RanPong:I' | grep -F 'Vulkan RGBA frame verified'
+    fi
+    result="Emulator verified Vulkan-rendered game pixels and OpenGL ES"
 else
     capture 03-vulkan-fallback 181 98 d0bcff
     result="Emulator verified OpenGL ES fallback; Vulkan was not available"

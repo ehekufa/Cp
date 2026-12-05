@@ -12,11 +12,15 @@ presentation fails, including drivers that report success but do not draw
 the startup test primitive. You can select either explicitly, and the settings show
 which one is active. Choices persist between launches. Vulkan requires
 Android 7+ and a compatible driver; the OpenGL ES path supports Android 6+.
-Both paths draw the same game, including the animated ball atlas. The
-Cloudline-style menu and score overlay are separate Android Canvas UI.
+Both paths draw the same game, including the animated ball atlas. On Android,
+Vulkan renders into a 320×180 image and returns RGBA pixels to the Android
+compositor; it does not need a Vulkan swapchain or a working PixelCopy path.
+The fixed-size readback is 225 KiB per frame; this favors compatibility over
+zero-copy presentation for this small game. The Cloudline-style menu and
+score overlay are separate Android Canvas UI.
 Fallback messages report what failed in Pong rather than whether the phone
 supports Vulkan in other apps. `adb logcat -d -s RanPong` shows the selected
-Vulkan GPU, swapchain dimensions and initialization or presentation errors. The APK contains the shared desktop rules compiled
+Vulkan GPU, driver version and initialization or rendering errors. The APK contains the shared desktop rules compiled
 from Ran and native libraries for `arm64-v8a` and `x86_64`.
 
 Download `ran-pong-android` from the **Ran Pong Android** workflow run and

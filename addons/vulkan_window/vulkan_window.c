@@ -1,5 +1,8 @@
 #include "surface.h"
 #include "sprite.h"
+#ifdef RN_VK_OFFSCREEN
+#include "offscreen.h"
+#endif
 #ifdef RN_VK_TEST_SPRITES
 #include "sprite_probe.h"
 #endif
@@ -52,6 +55,12 @@ static struct {
     uint32_t logical_width, logical_height, background, count;
     draw draws[max_draws];
     vk_sprites sprites;
+#ifdef RN_VK_OFFSCREEN
+    VkImage color_image;
+    VkDeviceMemory color_memory, read_memory;
+    VkBuffer read_buffer;
+    const uint8_t *read_mapped;
+#endif
 #ifdef RN_VK_TEST_SPRITES
     vk_sprite_probe probe;
     VkFormat probe_format;
@@ -92,6 +101,13 @@ int64_t rn_vk_window_close(void) {
         vkDeviceWaitIdle(g.device);
         destroy_swapchain();
         vk_sprites_destroy(&g.sprites);
+#ifdef RN_VK_OFFSCREEN
+        if (g.read_mapped) vkUnmapMemory(g.device, g.read_memory);
+        if (g.read_buffer) vkDestroyBuffer(g.device, g.read_buffer, NULL);
+        if (g.read_memory) vkFreeMemory(g.device, g.read_memory, NULL);
+        if (g.color_image) vkDestroyImage(g.device, g.color_image, NULL);
+        if (g.color_memory) vkFreeMemory(g.device, g.color_memory, NULL);
+#endif
 #ifdef RN_VK_TEST_SPRITES
         vk_sprite_probe_destroy(&g.probe, g.device);
 #endif
@@ -129,7 +145,12 @@ static bool select_device(void) {
     if (!devices) return false;
     if (vkEnumeratePhysicalDevices(g.instance, &count, devices) == VK_SUCCESS) {
         for (uint32_t i = 0; i < count && !g.physical; ++i) {
-            if (!has_swapchain(devices[i])) continue;
+            if (g.surface && !has_swapchain(devices[i])) continue;
+            if (!g.surface) {
+                VkFormatProperties rgba;
+                vkGetPhysicalDeviceFormatProperties(devices[i], VK_FORMAT_R8G8B8A8_UNORM, &rgba);
+                if (!(rgba.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) continue;
+            }
             uint32_t families = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &families, NULL);
             if (!families) continue;
@@ -139,7 +160,7 @@ static bool select_device(void) {
             for (uint32_t j = 0; j < families; ++j) {
                 VkBool32 can_present = VK_FALSE;
                 if (props[j].queueCount && (props[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-                    vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], j, g.surface, &can_present) == VK_SUCCESS && can_present) {
+                    (!g.surface || (vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], j, g.surface, &can_present) == VK_SUCCESS && can_present))) {
                     g.physical = devices[i];
                     g.family = j;
                     break;
@@ -161,7 +182,7 @@ static bool create_device(void) {
     const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     const VkDeviceCreateInfo device = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
-        .enabledExtensionCount = 1, .ppEnabledExtensionNames = extensions,
+        .enabledExtensionCount = g.surface ? 1 : 0, .ppEnabledExtensionNames = g.surface ? extensions : NULL,
     };
     if (!checked(vkCreateDevice(g.physical, &device, NULL, &g.device), "create device")) return false;
     vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
@@ -185,7 +206,8 @@ static bool create_pass(VkFormat format) {
         .format = format, .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED, .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = g.surface ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     };
     const VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     const VkSubpassDescription subpass = {
@@ -329,6 +351,114 @@ static int refresh_swapchain(void) {
     if (g.generation < INT64_MAX) ++g.generation;
     return present_ok;
 }
+
+#ifdef RN_VK_OFFSCREEN
+static bool allocate_target_memory(VkMemoryRequirements req, VkMemoryPropertyFlags flags, VkDeviceMemory *out) {
+    VkPhysicalDeviceMemoryProperties properties;
+    vkGetPhysicalDeviceMemoryProperties(g.physical, &properties);
+    for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
+        if (!(req.memoryTypeBits & (UINT32_C(1) << i)) ||
+            (properties.memoryTypes[i].propertyFlags & flags) != flags) continue;
+        const VkMemoryAllocateInfo alloc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = i,
+        };
+        if (vkAllocateMemory(g.device, &alloc, NULL, out) == VK_SUCCESS) return true;
+    }
+    fputs("Vulkan window: compatible target memory not available\n", stderr);
+    return false;
+}
+
+static bool create_offscreen_target(void) {
+    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    const uint32_t w = g.extent.width, h = g.extent.height;
+    const VkImageCreateInfo image = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
+        .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    };
+    const VkDeviceSize bytes = (VkDeviceSize)w * h * 4;
+    const VkBufferCreateInfo buffer = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    };
+    VkMemoryRequirements req;
+    if (!create_pass(format) ||
+        !checked(vkCreateImage(g.device, &image, NULL, &g.color_image), "create offscreen color image")) return false;
+    vkGetImageMemoryRequirements(g.device, g.color_image, &req);
+    if (!allocate_target_memory(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &g.color_memory) ||
+        !checked(vkBindImageMemory(g.device, g.color_image, g.color_memory, 0), "bind offscreen color memory") ||
+        !checked(vkCreateBuffer(g.device, &buffer, NULL, &g.read_buffer), "create readback buffer")) return false;
+    vkGetBufferMemoryRequirements(g.device, g.read_buffer, &req);
+    if (!allocate_target_memory(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &g.read_memory) ||
+        !checked(vkBindBufferMemory(g.device, g.read_buffer, g.read_memory, 0), "bind readback memory")) return false;
+    void *mapped;
+    if (!checked(vkMapMemory(g.device, g.read_memory, 0, bytes, 0, &mapped), "map readback memory")) return false;
+    g.read_mapped = mapped;
+    g.targets = calloc(1, sizeof *g.targets);
+    if (!g.targets) return false;
+    g.target_count = 1;
+    const VkImageViewCreateInfo view = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g.color_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    if (!checked(vkCreateImageView(g.device, &view, NULL, &g.targets[0].view), "create offscreen image view")) return false;
+    const VkFramebufferCreateInfo fb = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = g.pass,
+        .attachmentCount = 1, .pAttachments = &g.targets[0].view, .width = w, .height = h, .layers = 1,
+    };
+    return checked(vkCreateFramebuffer(g.device, &fb, NULL, &g.targets[0].framebuffer), "create offscreen framebuffer");
+}
+
+int64_t rn_vk_offscreen_open(int64_t width, int64_t height) {
+    if (g.open || width <= 0 || width > 2048 || height <= 0 || height > 2048) return 0;
+    const VkApplicationInfo app = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "Ran Pong", .apiVersion = VK_API_VERSION_1_0,
+    };
+    const VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    if (!checked(vkCreateInstance(&info, NULL, &g.instance), "create offscreen Vulkan instance") || !select_device()) goto fail;
+#ifdef __ANDROID__
+    VkPhysicalDeviceProperties gpu;
+    vkGetPhysicalDeviceProperties(g.physical, &gpu);
+    __android_log_print(ANDROID_LOG_INFO, "RanPong", "Offscreen Vulkan GPU=%s api=%u driver=%u",
+                        gpu.deviceName, gpu.apiVersion, gpu.driverVersion);
+#endif
+    g.logical_width = (uint32_t)width;
+    g.logical_height = (uint32_t)height;
+    g.extent = (VkExtent2D){g.logical_width, g.logical_height};
+    if (!create_device() || !create_offscreen_target()) goto fail;
+    g.open = true;
+    return 1;
+fail:
+    rn_vk_window_close();
+    return 0;
+}
+
+static void copy_offscreen_frame(void) {
+    const VkImageMemoryBarrier image = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = g.color_image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    vkCmdPipelineBarrier(g.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, NULL, 0, NULL, 1, &image);
+    const VkBufferImageCopy copy = {
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .imageExtent = {g.extent.width, g.extent.height, 1},
+    };
+    vkCmdCopyImageToBuffer(g.cmd, g.color_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.read_buffer, 1, &copy);
+    const VkBufferMemoryBarrier host = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = g.read_buffer, .size = VK_WHOLE_SIZE,
+    };
+    vkCmdPipelineBarrier(g.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 0, NULL, 1, &host, 0, NULL);
+}
+#endif
 
 static bool valid_size(int64_t width, int64_t height) {
     return width > 0 && width <= max_window_size && height > 0 && height <= max_window_size;
@@ -532,6 +662,9 @@ static bool record_frame(uint32_t index) {
         paint((VkRect2D){start, {end_x - x, end_y - y}}, r.rgb);
     }
     vkCmdEndRenderPass(g.cmd);
+#ifdef RN_VK_OFFSCREEN
+    if (!g.surface) copy_offscreen_frame();
+#endif
 #ifdef RN_VK_TEST_SPRITES
     if (!vk_sprite_probe_batches(sprites, batches)) return false;
     vk_sprite_probe_copy(&g.probe, g.cmd, g.targets[index].image, canvas, g.logical_width, g.logical_height);
@@ -574,9 +707,28 @@ static int present_frame(void) {
 }
 
 int64_t rn_vk_window_present(void) {
-    if (!g.recording) return present_error;
+    if (!g.recording || !g.surface) return present_error;
     g.recording = false;
     const int result = present_frame();
     if (result == present_error) g.failed = true;
     return result;
 }
+
+#ifdef RN_VK_OFFSCREEN
+int64_t rn_vk_offscreen_read(void *pixels, size_t row_stride) {
+    const size_t row_bytes = (size_t)g.extent.width * 4;
+    if (!g.recording || !g.read_mapped || !pixels || row_stride < row_bytes ||
+        row_stride > SIZE_MAX / g.extent.height) return present_error;
+    g.recording = false;
+    const VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &g.cmd};
+    if (!record_frame(0) || !checked(vkResetFences(g.device, 1, &g.fence), "reset offscreen fence") ||
+        !checked(vkQueueSubmit(g.queue, 1, &submit, g.fence), "submit offscreen frame") ||
+        !checked(vkWaitForFences(g.device, 1, &g.fence, VK_TRUE, UINT64_C(2000000000)), "wait for offscreen frame")) {
+        g.failed = true;
+        return present_error;
+    }
+    for (size_t y = 0; y < g.extent.height; ++y)
+        memcpy((uint8_t *)pixels + y * row_stride, g.read_mapped + y * row_bytes, row_bytes);
+    return present_ok;
+}
+#endif

@@ -40,9 +40,9 @@ for abi in arm64-v8a x86_64; do
         "$android/pong_gl.c" "$addon/image.c" "$addon/pam.c" -lm -landroid -lEGL -lGLESv2 \
         -o "$work/libs/$abi/libran_pong.so"
     # Android 6 can load the OpenGL library; Vulkan is loaded separately on 7+.
-    "$cc" --target="${target}24" -std=c11 -O2 -fPIC -shared -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+    "$cc" --target="${target}24" -std=c11 -O2 -fPIC -shared -DRN_VK_OFFSCREEN -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
         -I "$addon" "$android/pong_vulkan.c" "$addon/vulkan_window.c" "$addon/sprite.c" \
-        "$addon/image.c" "$addon/pam.c" -lvulkan -landroid -llog -o "$work/libs/$abi/libpong_vulkan.so"
+        "$addon/image.c" "$addon/pam.c" -lvulkan -ljnigraphics -llog -o "$work/libs/$abi/libpong_vulkan.so"
 done
 "${GRADLE:-gradle}" -p "$root" --no-daemon --console=plain \
     "-PpongBuildDir=$work/build" "-PpongLibs=$work/libs" "-PpongAssets=$work/assets" :pong-android:assembleDebug

@@ -1,49 +1,30 @@
-#define VK_USE_PLATFORM_ANDROID_KHR
 #include "surface.h"
+#include "offscreen.h"
 #include "renderer.h"
+#include <android/bitmap.h>
 
-#include <android/native_window_jni.h>
-#include <stdio.h>
-
-int64_t rn_vk_window_open(const char *, int64_t, int64_t, int64_t, int64_t);
 int64_t rn_vk_window_close(void);
 int64_t rn_vk_window_enable_sprites(const char *, const char *);
 int64_t rn_vk_window_texture(const char *);
 int64_t rn_vk_window_begin(int64_t);
 int64_t rn_vk_window_rect(int64_t, int64_t, int64_t, int64_t, int64_t);
 int64_t rn_vk_window_sprite_tinted(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-int64_t rn_vk_window_present(void);
-
-static ANativeWindow *window;
 static int64_t ball, font;
 
-bool rn_vk_platform_open(int width, int height, const char *title) {
-    (void)width; (void)height; (void)title;
-    return window != NULL;
-}
-void rn_vk_platform_close(void) {
-    if (window) ANativeWindow_release(window);
-    window = NULL;
-}
-const char *const *rn_vk_platform_extensions(uint32_t *count) {
-    static const char *const names[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
-    *count = 2;
-    return names;
-}
+/* Android Vulkan renders to an image, not a platform swapchain. The shared
+ * draw core still links these platform hooks for its desktop entry points. */
+bool rn_vk_platform_open(int w, int h, const char *title) { (void)w; (void)h; (void)title; return false; }
+void rn_vk_platform_close(void) {}
+const char *const *rn_vk_platform_extensions(uint32_t *count) { *count = 0; return NULL; }
 VkResult rn_vk_platform_surface(VkInstance instance, VkSurfaceKHR *surface) {
-    const VkAndroidSurfaceCreateInfoKHR info = {.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = window};
-    return vkCreateAndroidSurfaceKHR(instance, &info, NULL, surface);
+    (void)instance; (void)surface; return VK_ERROR_EXTENSION_NOT_PRESENT;
 }
-VkExtent2D rn_vk_platform_extent(void) {
-    if (!window) return (VkExtent2D){0, 0};
-    const int width = ANativeWindow_getWidth(window), height = ANativeWindow_getHeight(window);
-    return (VkExtent2D){width > 0 ? (uint32_t)width : 0, height > 0 ? (uint32_t)height : 0};
-}
-bool rn_vk_platform_poll(void) { return window != NULL; }
+VkExtent2D rn_vk_platform_extent(void) { return (VkExtent2D){0, 0}; }
+bool rn_vk_platform_poll(void) { return false; }
 bool rn_vk_platform_key(int64_t key) { (void)key; return false; }
-void rn_vk_platform_resize(int width, int height) { (void)width; (void)height; }
+void rn_vk_platform_resize(int w, int h) { (void)w; (void)h; }
 
-JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkOpen(JNIEnv *env, jclass cls, jobject surface,
+JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkOpen(JNIEnv *env, jclass cls,
     jstring ball_path, jstring font_path, jstring vert_path, jstring frag_path) {
     (void)cls;
     const char *paths[4] = {0};
@@ -53,8 +34,7 @@ JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkOpen(JNIEnv *env, jclass
         paths[i] = (*env)->GetStringUTFChars(env, values[i], NULL);
         if (!paths[i]) goto done;
     }
-    window = ANativeWindow_fromSurface(env, surface);
-    if (!rn_vk_window_open("Ran Pong", pong_width, pong_height, pong_width, pong_height)) goto done;
+    if (!rn_vk_offscreen_open(pong_width, pong_height)) goto done;
     status = -2;
     if (!rn_vk_window_enable_sprites(paths[2], paths[3])) goto done;
     ball = rn_vk_window_texture(paths[0]);
@@ -71,7 +51,7 @@ JNIEXPORT void JNICALL Java_dev_ran_pong_MainActivity_vkClose(JNIEnv *env, jclas
     rn_vk_window_close();
 }
 
-JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkDraw(JNIEnv *env, jclass cls, jintArray list, jint count, jint background) {
+JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkDraw(JNIEnv *env, jclass cls, jintArray list, jint count, jint background, jobject bitmap) {
     (void)cls;
     jint cmds[pong_draw_limit * pong_stride];
     if (!pong_read_frame(env, list, count, cmds) || !rn_vk_window_begin(background)) return -1;
@@ -86,5 +66,12 @@ JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkDraw(JNIEnv *env, jclass
             if (!rn_vk_window_sprite_tinted(c[0] == pong_ball ? ball : font, c[1], c[2], extent, region, rgba)) return -1;
         }
     }
-    return (jint)rn_vk_window_present();
+    AndroidBitmapInfo info;
+    void *pixels;
+    if (!bitmap || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width != pong_width || info.height != pong_height ||
+        AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return -1;
+    const jint result = (jint)rn_vk_offscreen_read(pixels, info.stride);
+    if (AndroidBitmap_unlockPixels(env, bitmap) != ANDROID_BITMAP_RESULT_SUCCESS) return -1;
+    return result;
 }

@@ -6,13 +6,10 @@ import android.graphics.BitmapFactory;
 import android.widget.FrameLayout;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.MotionEvent;
-import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -40,25 +37,24 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("ran_pong"); }
     private static native void advance(int[] pose, int target, int ticks, boolean reset);
     private static native boolean glOpen(Surface s, String ball, String font);
-    private static native int vkOpen(Surface s, String ball, String font, String vert, String frag);
+    private static native int vkOpen(String ball, String font, String vert, String frag);
     private static native void glClose();
     private static native void vkClose();
     private static native int glDraw(int[] list, int count, int bg);
-    private static native int vkDraw(int[] list, int count, int bg);
+    private static native int vkDraw(int[] list, int count, int bg, Bitmap frame);
 
     private final int[] pose = new int[6]; // paddle y, paddle y, ball x/y, score, score
     private final int[] commands = new int[256 * 10];
     private SurfaceView view;
     private PongHud hud;
-    private Bitmap cover;
+    private Bitmap cover, vulkanFrame;
     private String diagnostic = "";
     private Surface surface;
     private boolean resumed, scheduled, redrawLog, moved, vkLibrary, vkTried, fallback;
     private int scene = MENU, requested, surfacePreference, active, count, finger = NO_TOUCH, target = NO_TOUCH;
-    private int rendererEpoch, probeAttempts;
-    private boolean vkProbing, copyPending;
+    private boolean vkProbing;
     private int fitX, fitY, fitW, fitH;
-    private long time, probeDeadline;
+    private long time;
     private String ball, font, vert, frag;
 
     @Override public void onCreate(Bundle state) {
@@ -119,7 +115,7 @@ public final class MainActivity extends Activity {
     }
 
     private void reopenSurface(int preference) {
-        // Keep PixelCopy and the next graphics producer on different buffer queues.
+        // Give a new graphics producer a fresh buffer queue.
         surfacePreference = preference;
         stopFrames();
         closeRenderer();
@@ -224,8 +220,8 @@ public final class MainActivity extends Activity {
         return vkLibrary;
     }
     private void closeRenderer() {
-        ++rendererEpoch;
-        vkProbing = copyPending = false;
+        vkProbing = false;
+        if (hud != null) hud.setVulkanFrame(null);
         if (active == VK) vkClose();
         if (active == GL) glClose();
         active = AUTO;
@@ -239,14 +235,16 @@ public final class MainActivity extends Activity {
             if (!vulkanLibrary()) {
                 diagnostic = Build.VERSION.SDK_INT < 24 ? "Для Vulkan нужен Android 7 или новее" : "Загрузчик Vulkan не запустился";
             } else {
-                int status = vkOpen(surface, ball, font, vert, frag);
+                int status = vkOpen(ball, font, vert, frag);
                 if (status == 1) {
                     active = VK;
                     vkProbing = true;
-                    probeAttempts = 0;
-                    probeDeadline = SystemClock.uptimeMillis() + 1800;
+                    if (vulkanFrame == null) {
+                        vulkanFrame = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+                        vulkanFrame.setHasAlpha(false);
+                    }
                 } else {
-                    diagnostic = status == -2 ? "Pong не загрузил ресурсы Vulkan" : "Pong не открыл окно Vulkan";
+                    diagnostic = status == -2 ? "Pong не загрузил ресурсы Vulkan" : "Pong не запустил драйвер Vulkan";
                     Log.w(TAG, "Vulkan initialization stage=" + status + "; trying OpenGL ES");
                 }
             }
@@ -268,40 +266,6 @@ public final class MainActivity extends Activity {
         Log.w(TAG, reason + "; falling back to OpenGL ES");
         diagnostic = message;
         reopenSurface(GL);
-    }
-
-    // Some Android drivers accept the swapchain and present only the clear
-    // color. Check a small visible primitive via PixelCopy before declaring
-    // the renderer active. Do this only on activation, not on every frame.
-    private void checkVulkanSurface() {
-        if (!vkProbing || copyPending || fitW <= 0 || fitH <= 0) return;
-        final int epoch = rendererEpoch;
-        final int width = view.getWidth(), height = view.getHeight();
-        if (width <= 0 || height <= 0) return;
-        final Bitmap sample = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
-        final int x = (fitX + PROBE_X * fitW / W) * W / width;
-        final int y = (fitY + PROBE_Y * fitH / H) * H / height;
-        copyPending = true;
-        try {
-            PixelCopy.request(surface, sample, result -> {
-                int pixel = result == PixelCopy.SUCCESS ? sample.getPixel(x, y) : 0;
-                sample.recycle();
-                if (epoch != rendererEpoch) return;
-                copyPending = false;
-                boolean marked = ((pixel >>> 16) & 255) > 220 && ((pixel >>> 8) & 255) < 30 && (pixel & 255) > 220;
-                if (marked) {
-                    vkProbing = false;
-                    redrawLog = true;
-                } else if (++probeAttempts >= 4) {
-                    glFallback("Vulkan startup sample failed: PixelCopy=" + result + " ARGB=" + Integer.toHexString(pixel),
-                               result == PixelCopy.SUCCESS ? "Pong не увидел кадр Vulkan" : "Pong не смог проверить кадр Vulkan");
-                }
-            }, new Handler(Looper.getMainLooper()));
-        } catch (IllegalArgumentException error) {
-            sample.recycle();
-            copyPending = false;
-            if (++probeAttempts >= 4) glFallback("Vulkan surface could not be verified", "Pong не смог проверить кадр Vulkan");
-        }
     }
 
     private void setRenderer(int preference) {
@@ -329,8 +293,9 @@ public final class MainActivity extends Activity {
     private final Choreographer.FrameCallback frame = now -> {
         scheduled = false;
         if (!resumed || active == AUTO) return;
-        if (vkProbing && SystemClock.uptimeMillis() >= probeDeadline) {
-            glFallback("Vulkan startup frame verification timed out", "Pong не дождался кадра Vulkan");
+        // Menus use the vector HUD only. Do not read invisible GPU frames.
+        if (active == VK && scene != GAME && !vkProbing && !redrawLog) {
+            schedule();
             return;
         }
         if (scene == GAME && !won()) {
@@ -350,7 +315,7 @@ public final class MainActivity extends Activity {
         drawScene();
         hud.update(scene, requested, active, pose[4], pose[5], diagnostic, !vkProbing);
         if (vkProbing) rect(PROBE_X - 6, PROBE_Y - 6, 12, 12, 0xff00ffff);
-        int result = active == VK ? vkDraw(commands, count, BACKGROUND) : glDraw(commands, count, BACKGROUND);
+        int result = active == VK ? vkDraw(commands, count, BACKGROUND, vulkanFrame) : glDraw(commands, count, BACKGROUND);
         if (result < 0) {
             if (active == VK) {
                 glFallback("Vulkan presentation failed", "Сбой вывода кадра в Vulkan");
@@ -359,13 +324,23 @@ public final class MainActivity extends Activity {
                 showError("Не удалось отобразить игру");
             }
         } else if (result > 0 && vkProbing) {
-            checkVulkanSurface();
-        } else if (result > 0 && redrawLog && fitW > 0 && fitH > 0) {
-            redrawLog = false;
-            int[] pos = new int[2];
-            view.getLocationOnScreen(pos);
-            Log.i(TAG, "frame scene=" + scene + " renderer=" + (active == VK ? "Vulkan" : "OpenGL") +
-                  " fallback=" + fallback + " viewport=" + (fitX + pos[0]) + "," + (fitY + pos[1]) + "," + fitW + "," + fitH);
+            // Read Vulkan's output directly. Success is not inferred from the
+            // window compositor, and this test frame is never shown to the user.
+            if ((vulkanFrame.getPixel(PROBE_X, PROBE_Y) & 0xffffff) != 0xff00ff) {
+                glFallback("offscreen Vulkan draw returned an unexpected pixel", "Pong не получил кадр Vulkan");
+            } else {
+                vkProbing = false;
+                Log.i(TAG, "Vulkan RGBA frame verified");
+            }
+        } else if (result > 0) {
+            if (active == VK && scene == GAME) hud.setVulkanFrame(vulkanFrame);
+            if (redrawLog && fitW > 0 && fitH > 0) {
+                redrawLog = false;
+                int[] pos = new int[2];
+                view.getLocationOnScreen(pos);
+                Log.i(TAG, "frame scene=" + scene + " renderer=" + (active == VK ? "Vulkan" : "OpenGL") +
+                      " fallback=" + fallback + " viewport=" + (fitX + pos[0]) + "," + (fitY + pos[1]) + "," + fitW + "," + fitH);
+            }
         }
         schedule();
     };

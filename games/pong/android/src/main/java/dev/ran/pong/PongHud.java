@@ -32,6 +32,8 @@ final class PongHud extends View {
     private final Path path = new Path();
     private final Bitmap cover;
     private final Rect crop;
+    private final RectF court = new RectF(0, 0, W, H);
+    private Bitmap vulkanFrame;
     private int fitX, fitY, fitW, fitH, scene, requested, active, leftScore, rightScore;
     private String diagnostic = "";
     private boolean ready;
@@ -51,6 +53,11 @@ final class PongHud extends View {
 
     void fit(int x, int y, int w, int h) {
         fitX = x; fitY = y; fitW = w; fitH = h;
+        invalidate();
+    }
+
+    void setVulkanFrame(Bitmap frame) {
+        vulkanFrame = frame;
         invalidate();
     }
 
@@ -78,6 +85,12 @@ final class PongHud extends View {
             }
             paint.setColor(0xffffffff); paint.setShader(SHADE);
             c.drawRect(card, paint); paint.setShader(null);
+        }
+        if (ready && scene == GAME && vulkanFrame != null) {
+            paint.setColor(0xffffffff);
+            paint.setFilterBitmap(false);
+            c.drawBitmap(vulkanFrame, null, court, paint);
+            paint.setFilterBitmap(true);
         }
         if (!ready) label(c, "Подготовка графики…", 160, 93, 12, TEXT, true, true);
         else if (scene == MENU) menu(c);
