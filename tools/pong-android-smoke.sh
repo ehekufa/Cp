@@ -44,6 +44,7 @@ wait_frame() {
     printf 'Expected frame %s\n%s\n' "$expected" "$log" >&2
     local detail
     detail=$(printf '%s\n' "$log" | grep -E 'RanPong|Caused by|Exception|FATAL' | tail -15 || true)
+    detail="$detail"$'\n'"$(adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true)"
     detail=${detail//%/%25}
     detail=${detail//$'\r'/%0D}
     detail=${detail//$'\n'/%0A}

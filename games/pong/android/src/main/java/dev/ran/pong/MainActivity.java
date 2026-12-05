@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
     private SurfaceView view;
     private Surface surface;
     private boolean resumed, scheduled, redrawLog, moved, vkLibrary, vkTried, fallback;
-    private int scene = MENU, requested, active, count, finger = NO_TOUCH, target = NO_TOUCH;
+    private int scene = MENU, requested, surfacePreference, active, count, finger = NO_TOUCH, target = NO_TOUCH;
     private int rendererEpoch, probeAttempts;
     private boolean vkProbing, copyPending;
     private int fitX, fitY, fitW, fitH;
@@ -77,26 +77,45 @@ public final class MainActivity extends Activity {
             return;
         }
         requested = getPreferences(MODE_PRIVATE).getInt("renderer", AUTO);
-        view = new SurfaceView(this);
-        view.setContentDescription("Ran Pong — игровое поле");
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+        surfacePreference = requested;
+        installSurfaceView();
+    }
+
+    private void installSurfaceView() {
+        SurfaceView installed = new SurfaceView(this);
+        view = installed;
+        installed.setContentDescription("Ran Pong — игровое поле");
+        installed.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) {
+                if (view != installed) return;
                 surface = holder.getSurface();
-                if (resumed) switchRenderer(requested);
+                if (resumed) switchRenderer(surfacePreference);
             }
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-                fit(view.getWidth(), view.getHeight());
+                if (view != installed) return;
+                fit(installed.getWidth(), installed.getHeight());
                 redrawLog = true;
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                if (view != installed) return;
                 stopFrames();
                 closeRenderer();
                 surface = null;
             }
         });
-        view.setOnTouchListener((ignored, event) -> touch(event));
-        setContentView(view);
+        installed.setOnTouchListener((ignored, event) -> touch(event));
+        setContentView(installed);
         fullScreen();
+    }
+
+    private void reopenSurface(int preference) {
+        // Keep PixelCopy and the next graphics producer on different buffer queues.
+        surfacePreference = preference;
+        stopFrames();
+        closeRenderer();
+        surface = null;
+        fitW = fitH = 0;
+        installSurfaceView();
     }
 
     private void showError(String message) {
@@ -150,7 +169,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (surface != null) switchRenderer(requested);
+        if (surface != null) switchRenderer(surfacePreference);
     }
     @Override protected void onPause() {
         resumed = false;
@@ -214,7 +233,7 @@ public final class MainActivity extends Activity {
         }
         if (active == AUTO && glOpen(surface, ball, font)) {
             active = GL;
-            fallback = preference != GL;
+            fallback = requested != GL;
         }
         if (active == AUTO) {
             Log.e(TAG, "no renderer could open a surface");
@@ -227,8 +246,7 @@ public final class MainActivity extends Activity {
     }
     private void glFallback(String reason) {
         Log.w(TAG, reason + "; falling back to OpenGL ES");
-        switchRenderer(GL);
-        fallback = true;
+        reopenSurface(GL);
     }
 
     // Some Android drivers accept the swapchain and present only the clear
@@ -267,7 +285,11 @@ public final class MainActivity extends Activity {
     private void setRenderer(int preference) {
         requested = preference;
         getPreferences(MODE_PRIVATE).edit().putInt("renderer", preference).apply();
-        if (requested != active || requested == AUTO) switchRenderer(requested);
+        if (requested != active || requested == AUTO) reopenSurface(requested);
+        else {
+            surfacePreference = requested;
+            fallback = false;
+        }
         redrawLog = true;
     }
     private void schedule() {
