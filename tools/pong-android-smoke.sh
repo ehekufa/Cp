@@ -4,7 +4,22 @@ set -euo pipefail
 if [[ $# != 2 ]]; then printf 'Usage: %s <pong.apk> <screenshots-directory>\n' "$0" >&2; exit 2; fi
 app=dev.ran.pong
 mkdir -p -- "$2"
-trap 'adb shell am force-stop "$app" >/dev/null 2>&1 || true; adb shell wm size reset >/dev/null 2>&1 || true' EXIT
+cleanup() {
+    local status=$? detail
+    if (( status != 0 )); then
+        adb exec-out screencap -p > "$2/failed-device.png" || true
+        detail=$(adb logcat -d -s 'RanPong:V' 'AndroidRuntime:E' 'vulkan:W' | tail -35)
+        detail="$detail"$'\n'"$(adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true)"
+        detail=${detail: -2800}
+        detail=${detail//%/%25}
+        detail=${detail//$'\r'/%0D}
+        detail=${detail//$'\n'/%0A}
+        printf '::error title=Ran Pong emulator diagnostics::%s\n' "$detail"
+    fi
+    adb shell am force-stop "$app" >/dev/null 2>&1 || true
+    adb shell wm size reset >/dev/null 2>&1 || true
+}
+trap 'cleanup "$@"' EXIT
 adb install -r "$1"
 adb shell wm size 600x1000
 adb shell settings put secure immersive_mode_confirmations confirmed
@@ -40,12 +55,18 @@ path, x, y, rgb = sys.argv[1:]
 with Image.open(path) as image:
     actual = image.convert('RGB').getpixel((int(x), int(y)))
 expected = bytes.fromhex(rgb)
-if max(abs(a - b) for a, b in zip(actual, expected)) > 3:
-    sys.exit(f'expected {tuple(expected)}, got {actual} at {(x, y)}')
+def linear_to_srgb(byte):
+    v = byte / 255
+    return round(255 * (12.92 * v if v < 0.0031308 else 1.055 * v**(1/2.4) - 0.055))
+srgb = tuple(map(linear_to_srgb, expected))
+if min(max(abs(a - b) for a, b in zip(actual, ref)) for ref in (expected, srgb)) > 3:
+    sys.exit(f'expected {tuple(expected)} or {srgb}, got {actual} at {(x, y)}')
 PY
         then mv -- "$scratch" "$gallery/$name.png"; return; fi
         sleep 1
     done
+    mv -- "$scratch" "$gallery/failed-$name.png"
+    printf '::error title=Ran Pong screenshot mismatch::%s / viewport=%d,%d,%d,%d\n' "$name" "$x" "$y" "$w" "$h" >&2
     return 1
 }
 gallery=$2

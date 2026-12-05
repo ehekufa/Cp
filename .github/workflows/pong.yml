@@ -82,6 +82,12 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -feature Vulkan -no-snapshot -no-boot-anim
           script: bash tools/pong-android-smoke.sh "$RUNNER_TEMP/ran-pong.apk" "$RUNNER_TEMP/pong-gallery"
+      - name: Report emulator setup failure
+        if: failure()
+        run: |
+          if [[ ! -d "$RUNNER_TEMP/pong-gallery" ]]; then
+            echo '::error title=Ran Pong emulator did not reach the test script::No Android test output was created.'
+          fi
       - name: Upload game screenshots
         if: always()
         uses: actions/upload-artifact@v6
