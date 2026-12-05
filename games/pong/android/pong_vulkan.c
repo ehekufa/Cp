@@ -43,26 +43,27 @@ bool rn_vk_platform_poll(void) { return window != NULL; }
 bool rn_vk_platform_key(int64_t key) { (void)key; return false; }
 void rn_vk_platform_resize(int width, int height) { (void)width; (void)height; }
 
-JNIEXPORT jboolean JNICALL Java_dev_ran_pong_MainActivity_vkOpen(JNIEnv *env, jclass cls, jobject surface,
+JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkOpen(JNIEnv *env, jclass cls, jobject surface,
     jstring ball_path, jstring font_path, jstring vert_path, jstring frag_path) {
     (void)cls;
     const char *paths[4] = {0};
     const jstring values[] = {ball_path, font_path, vert_path, frag_path};
-    bool ok = false;
+    int status = -1;
     for (unsigned i = 0; i < 4; ++i) {
         paths[i] = (*env)->GetStringUTFChars(env, values[i], NULL);
         if (!paths[i]) goto done;
     }
     window = ANativeWindow_fromSurface(env, surface);
-    if (!rn_vk_window_open("Ran Pong", pong_width, pong_height, pong_width, pong_height) ||
-        !rn_vk_window_enable_sprites(paths[2], paths[3])) goto done;
+    if (!rn_vk_window_open("Ran Pong", pong_width, pong_height, pong_width, pong_height)) goto done;
+    status = -2;
+    if (!rn_vk_window_enable_sprites(paths[2], paths[3])) goto done;
     ball = rn_vk_window_texture(paths[0]);
     font = rn_vk_window_texture(paths[1]);
-    ok = ball > 0 && font > 0;
+    if (ball > 0 && font > 0) status = 1;
 done:
     for (unsigned i = 0; i < 4; ++i) if (paths[i]) (*env)->ReleaseStringUTFChars(env, values[i], paths[i]);
-    if (!ok) rn_vk_window_close();
-    return ok;
+    if (status != 1) rn_vk_window_close();
+    return status;
 }
 
 JNIEXPORT void JNICALL Java_dev_ran_pong_MainActivity_vkClose(JNIEnv *env, jclass cls) {

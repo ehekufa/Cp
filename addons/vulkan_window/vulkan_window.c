@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 enum { max_window_size = 8192, max_draws = 1024 };
 enum { present_error = -1, present_skipped = 0, present_ok = 1 };
@@ -59,7 +62,11 @@ static struct {
 
 static bool checked(VkResult result, const char *what) {
     if (result == VK_SUCCESS) return true;
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_WARN, "RanPong", "Vulkan: %s failed (%d)", what, (int)result);
+#else
     fprintf(stderr, "Vulkan window: %s failed (%d)\n", what, (int)result);
+#endif
     return false;
 }
 
@@ -295,11 +302,19 @@ static int refresh_swapchain(void) {
     }
     g.probe_format = format.format;
 #endif
+    VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
+#ifdef __ANDROID__
+    /* Commands use the landscape View's coordinates, not a framebuffer
+     * pre-rotated for the phone's natural display orientation. */
+    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    __android_log_print(ANDROID_LOG_INFO, "RanPong", "Vulkan surface %ux%u transform=%u current=%u format=%d",
+                        extent.width, extent.height, (unsigned)transform, (unsigned)caps.currentTransform, (int)format.format);
+#endif
     const VkSwapchainCreateInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g.surface,
         .minImageCount = count, .imageFormat = format.format, .imageColorSpace = format.colorSpace,
         .imageExtent = extent, .imageArrayLayers = 1, .imageUsage = usage,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = transform,
         .compositeAlpha = alpha, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE,
     };
     if (!checked(vkCreateSwapchainKHR(g.device, &info, NULL, &g.swap), "create swapchain") ||
@@ -338,6 +353,12 @@ int64_t rn_vk_window_open(const char *title, int64_t width, int64_t height, int6
         fputs("Vulkan window: no device with a combined graphics/present queue and swapchain support\n", stderr);
         goto fail;
     }
+#ifdef __ANDROID__
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(g.physical, &properties);
+    __android_log_print(ANDROID_LOG_INFO, "RanPong", "Vulkan GPU=%s api=%u driver=%u",
+                        properties.deviceName, properties.apiVersion, properties.driverVersion);
+#endif
     if (!create_device()) goto fail;
 #ifdef RN_VK_TEST_SPRITES
     if (!vk_sprite_probe_init(&g.probe, g.device, g.physical)) goto fail;

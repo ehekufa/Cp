@@ -82,21 +82,21 @@ gallery=$2
 scratch=$gallery/.pending.png
 pixel_failures=0
 wait_frame 'scene=0 renderer=(Vulkan|OpenGL)'
-capture 01-menu 279 13 22323d
+capture 01-menu 283 25 4a4059
 tap 293 25
 wait_frame 'scene=2 renderer=(Vulkan|OpenGL)'
 tap 234 104
 wait_frame 'scene=2 renderer=OpenGL fallback=false'
-capture 02-opengl-settings 252 111 245765
+capture 02-opengl-settings 252 98 d0bcff
 tap 160 104
 wait_frame 'scene=2 renderer=(Vulkan fallback=false|OpenGL fallback=true)'
 # The settings option must work on Vulkan-capable emulators. On a driver that
 # cannot initialize, verify the visible fallback instead of pretending it ran.
 if adb logcat -d -s 'RanPong:I' | grep 'frame scene=2 renderer=' | tail -1 | grep -q 'renderer=Vulkan'; then
-    capture 03-vulkan-settings 181 111 245765
+    capture 03-vulkan-settings 181 98 d0bcff
     result="Emulator verified Vulkan and OpenGL ES"
 else
-    capture 03-vulkan-fallback 181 111 245765
+    capture 03-vulkan-fallback 181 98 d0bcff
     result="Emulator verified OpenGL ES fallback; Vulkan was not available"
     if [[ ${PONG_REQUIRE_VULKAN:-0} == 1 ]]; then
         printf 'Vulkan was required but initialization failed\n' >&2
@@ -105,13 +105,13 @@ else
 fi
 tap 24 20
 wait_frame 'scene=0 renderer=(Vulkan|OpenGL)'
-tap 160 116
+tap 79 116
 wait_frame 'scene=1 renderer=(Vulkan|OpenGL)'
 adb shell input swipe "$((x + 40 * w / 320))" "$((y + 42 * h / 180))" \
     "$((x + 40 * w / 320))" "$((y + 140 * h / 180))" 700
 adb logcat -d -s 'RanPong:I' | grep -F 'paddle moved'
 # Center line is drawn by the graphics backend and remains static during play.
-capture 04-game 160 22 314659
+capture 04-game 160 58 4a4059
 (( pixel_failures == 0 ))
 printf '::notice title=Ran Pong graphics::%s\n' "$result"
 printf 'Ran Pong Android: gear, renderer selection, gameplay and rendered pixels verified\n'

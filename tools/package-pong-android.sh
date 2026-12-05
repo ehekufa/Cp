@@ -22,6 +22,7 @@ mkdir -p "$work/assets"
 addon=$root/addons/vulkan_window
 android=$root/games/pong/android
 cp "$addon/ball-atlas.png" "$addon/ui-font.png" "$root/LICENSE" "$work/assets/"
+cp "$root/games/cloudline/assets/cover.jpg" "$work/assets/cloudline-cover.jpg"
 for shader in vert frag; do
     "${GLSLANG_VALIDATOR:-glslangValidator}" -V --target-env vulkan1.0 -o "$work/assets/sprite.$shader.spv" "$addon/sprite.$shader"
 done
@@ -41,7 +42,7 @@ for abi in arm64-v8a x86_64; do
     # Android 6 can load the OpenGL library; Vulkan is loaded separately on 7+.
     "$cc" --target="${target}24" -std=c11 -O2 -fPIC -shared -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
         -I "$addon" "$android/pong_vulkan.c" "$addon/vulkan_window.c" "$addon/sprite.c" \
-        "$addon/image.c" "$addon/pam.c" -lvulkan -landroid -o "$work/libs/$abi/libpong_vulkan.so"
+        "$addon/image.c" "$addon/pam.c" -lvulkan -landroid -llog -o "$work/libs/$abi/libpong_vulkan.so"
 done
 "${GRADLE:-gradle}" -p "$root" --no-daemon --console=plain \
     "-PpongBuildDir=$work/build" "-PpongLibs=$work/libs" "-PpongAssets=$work/assets" :pong-android:assembleDebug

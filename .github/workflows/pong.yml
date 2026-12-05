@@ -6,6 +6,7 @@ on:
     paths: &pong_paths
       - '.github/workflows/pong.yml'
       - 'games/pong/**'
+      - 'games/cloudline/assets/cover.jpg'
       - 'addons/vulkan_window/**'
       - 'tools/*pong-android.sh'
       - 'tools/pong-android-smoke.sh'
@@ -47,7 +48,7 @@ jobs:
           python3 - "$RUNNER_TEMP/ran-pong.apk" <<'PY'
           import struct, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
-              for name in ('sprite.vert.spv', 'sprite.frag.spv', 'ball-atlas.png', 'ui-font.png'):
+              for name in ('sprite.vert.spv', 'sprite.frag.spv', 'ball-atlas.png', 'ui-font.png', 'cloudline-cover.jpg'):
                   assert apk.getinfo('assets/' + name).file_size > 0
               for abi, machine in (('arm64-v8a', 183), ('x86_64', 62)):
                   for library in ('libran_pong.so', 'libpong_vulkan.so'):
