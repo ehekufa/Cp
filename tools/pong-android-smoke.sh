@@ -5,9 +5,10 @@ if [[ $# != 2 ]]; then printf 'Usage: %s <pong.apk> <screenshots-directory>\n' "
 app=dev.ran.pong
 mkdir -p -- "$2"
 cleanup() {
-    local status=$? detail
+    local status=$1 folder=$2 detail
+    set +e
     if (( status != 0 )); then
-        adb exec-out screencap -p > "$2/failed-device.png" || true
+        adb exec-out screencap -p > "$folder/failed-device.png" || true
         detail=$(adb logcat -d -s 'RanPong:V' 'AndroidRuntime:E' 'vulkan:W' | tail -35)
         detail="$detail"$'\n'"$(adb shell dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true)"
         detail=${detail: -2800}
@@ -19,7 +20,7 @@ cleanup() {
     adb shell am force-stop "$app" >/dev/null 2>&1 || true
     adb shell wm size reset >/dev/null 2>&1 || true
 }
-trap 'cleanup "$@"' EXIT
+trap 'cleanup "$?" "$2"' EXIT
 adb install -r "$1"
 adb shell wm size 600x1000
 adb shell settings put secure immersive_mode_confirmations confirmed
@@ -45,10 +46,10 @@ wait_frame() {
 }
 tap() { adb shell input tap "$((x + $1 * w / 320))" "$((y + $2 * h / 180))"; }
 capture() {
-    local name=$1 px=$2 py=$3 rgb=$4
+    local name=$1 px=$2 py=$3 rgb=$4 result
     for ((i=0; i<5; ++i)); do
         adb exec-out screencap -p > "$scratch" 2>/dev/null || true
-        if /usr/bin/python3 - "$scratch" "$((x + px*w/320))" "$((y + py*h/180))" "$rgb" <<'PY'
+        if result=$(/usr/bin/python3 - "$scratch" "$((x + px*w/320))" "$((y + py*h/180))" "$rgb" 2>&1 <<'PY'
 from PIL import Image
 import sys
 path, x, y, rgb = sys.argv[1:]
@@ -62,15 +63,17 @@ srgb = tuple(map(linear_to_srgb, expected))
 if min(max(abs(a - b) for a, b in zip(actual, ref)) for ref in (expected, srgb)) > 3:
     sys.exit(f'expected {tuple(expected)} or {srgb}, got {actual} at {(x, y)}')
 PY
-        then mv -- "$scratch" "$gallery/$name.png"; return; fi
+        ); then mv -- "$scratch" "$gallery/$name.png"; return; fi
         sleep 1
     done
     mv -- "$scratch" "$gallery/failed-$name.png"
-    printf '::error title=Ran Pong screenshot mismatch::%s / viewport=%d,%d,%d,%d\n' "$name" "$x" "$y" "$w" "$h" >&2
-    return 1
+    result=${result//$'\n'/ }
+    printf '::error title=Ran Pong screenshot mismatch::%s / viewport=%d,%d,%d,%d / %s\n' "$name" "$x" "$y" "$w" "$h" "$result" >&2
+    pixel_failures=$((pixel_failures + 1))
 }
 gallery=$2
 scratch=$gallery/.pending.png
+pixel_failures=0
 wait_frame 'scene=0 renderer=(Vulkan|OpenGL)'
 capture 01-menu 279 13 22323d
 tap 293 25
@@ -84,8 +87,10 @@ wait_frame 'scene=2 renderer=(Vulkan fallback=false|OpenGL fallback=true)'
 # cannot initialize, verify the visible fallback instead of pretending it ran.
 if adb logcat -d -s 'RanPong:I' | grep 'frame scene=2 renderer=' | tail -1 | grep -q 'renderer=Vulkan'; then
     capture 03-vulkan-settings 181 111 245765
+    echo '::notice title=Ran Pong graphics::Emulator presented with both Vulkan and OpenGL ES'
 else
     capture 03-vulkan-fallback 181 111 245765
+    echo '::notice title=Ran Pong graphics::Emulator verified OpenGL ES fallback; Vulkan was not available'
     if [[ ${PONG_REQUIRE_VULKAN:-0} == 1 ]]; then
         printf 'Vulkan was required but initialization failed\n' >&2
         exit 1
@@ -100,4 +105,5 @@ adb shell input swipe "$((x + 40 * w / 320))" "$((y + 42 * h / 180))" \
 adb logcat -d -s 'RanPong:I' | grep -F 'paddle moved'
 # Center line is drawn by the graphics backend and remains static during play.
 capture 04-game 160 22 314659
+(( pixel_failures == 0 ))
 printf 'Ran Pong Android: gear, renderer selection, gameplay and rendered pixels verified\n'
