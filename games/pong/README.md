@@ -6,7 +6,8 @@ along the left side of the court to move. The gear icon opens graphics
 settings without a text label in the main menu.
 
 **Auto** tries Vulkan and falls back to OpenGL ES 2.0 if initialization or
-presentation fails. You can select either explicitly, and the settings show
+presentation fails, including drivers that report success but do not draw
+the startup test primitive. You can select either explicitly, and the settings show
 which one is active. Choices persist between launches. Vulkan requires
 Android 7+ and a compatible driver; the OpenGL ES path supports Android 6+.
 Both paths draw the same atlas-backed game and UI, not a Canvas imitation of

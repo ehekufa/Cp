@@ -10,6 +10,7 @@ int64_t rn_vk_window_close(void);
 int64_t rn_vk_window_enable_sprites(const char *, const char *);
 int64_t rn_vk_window_texture(const char *);
 int64_t rn_vk_window_begin(int64_t);
+int64_t rn_vk_window_rect(int64_t, int64_t, int64_t, int64_t, int64_t);
 int64_t rn_vk_window_sprite_tinted(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 int64_t rn_vk_window_present(void);
 
@@ -76,15 +77,13 @@ JNIEXPORT jint JNICALL Java_dev_ran_pong_MainActivity_vkDraw(JNIEnv *env, jclass
     for (int i = 0; i < count; ++i) {
         const jint *c = cmds + i * pong_stride;
         const uint32_t rgba = (uint32_t)c[9];
-        /* Android emulator drivers may drop successive clear-attachment
-         * rectangles. Render solid geometry with the same pipeline as text:
-         * a single opaque white texel (the top row of 'A' in ui-font.png). */
-        const bool solid = c[0] == pong_rect;
-        const int sx = solid ? 7 : c[5], sy = solid ? 16 : c[6];
-        const int sw = solid ? 1 : c[7], sh = solid ? 1 : c[8];
-        const int64_t region = (((int64_t)sh * 4096 + sw) * 4096 + sy) * 4096 + sx;
-        const int64_t extent = (int64_t)c[4] * 16384 + c[3];
-        if (!rn_vk_window_sprite_tinted(c[0] == pong_ball ? ball : font, c[1], c[2], extent, region, rgba)) return -1;
+        if (c[0] == pong_rect) {
+            if (!rn_vk_window_rect(c[1], c[2], c[3], c[4], rgba >> 8)) return -1;
+        } else {
+            const int64_t region = (((int64_t)c[8] * 4096 + c[7]) * 4096 + c[6]) * 4096 + c[5];
+            const int64_t extent = (int64_t)c[4] * 16384 + c[3];
+            if (!rn_vk_window_sprite_tinted(c[0] == pong_ball ? ball : font, c[1], c[2], extent, region, rgba)) return -1;
+        }
     }
     return (jint)rn_vk_window_present();
 }
