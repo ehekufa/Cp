@@ -87,10 +87,10 @@ wait_frame 'scene=2 renderer=(Vulkan fallback=false|OpenGL fallback=true)'
 # cannot initialize, verify the visible fallback instead of pretending it ran.
 if adb logcat -d -s 'RanPong:I' | grep 'frame scene=2 renderer=' | tail -1 | grep -q 'renderer=Vulkan'; then
     capture 03-vulkan-settings 181 111 245765
-    echo '::notice title=Ran Pong graphics::Emulator presented with both Vulkan and OpenGL ES'
+    result="Emulator verified Vulkan and OpenGL ES"
 else
     capture 03-vulkan-fallback 181 111 245765
-    echo '::notice title=Ran Pong graphics::Emulator verified OpenGL ES fallback; Vulkan was not available'
+    result="Emulator verified OpenGL ES fallback; Vulkan was not available"
     if [[ ${PONG_REQUIRE_VULKAN:-0} == 1 ]]; then
         printf 'Vulkan was required but initialization failed\n' >&2
         exit 1
@@ -106,4 +106,5 @@ adb logcat -d -s 'RanPong:I' | grep -F 'paddle moved'
 # Center line is drawn by the graphics backend and remains static during play.
 capture 04-game 160 22 314659
 (( pixel_failures == 0 ))
+printf '::notice title=Ran Pong graphics::%s\n' "$result"
 printf 'Ran Pong Android: gear, renderer selection, gameplay and rendered pixels verified\n'
