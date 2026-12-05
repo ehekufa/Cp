@@ -42,6 +42,12 @@ wait_frame() {
         sleep 1
     done
     printf 'Expected frame %s\n%s\n' "$expected" "$log" >&2
+    local detail
+    detail=$(printf '%s\n' "$log" | grep -E 'RanPong|Caused by|Exception|FATAL' | tail -15 || true)
+    detail=${detail//%/%25}
+    detail=${detail//$'\r'/%0D}
+    detail=${detail//$'\n'/%0A}
+    printf '::error title=Ran Pong frame not observed::Expected %s. %s\n' "$expected" "$detail"
     return 1
 }
 tap() { adb shell input tap "$((x + $1 * w / 320))" "$((y + $2 * h / 180))"; }

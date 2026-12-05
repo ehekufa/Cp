@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
     private int rendererEpoch, probeAttempts;
     private boolean vkProbing, copyPending;
     private int fitX, fitY, fitW, fitH;
-    private long time;
+    private long time, probeDeadline;
     private String ball, font, vert, frag;
 
     @Override public void onCreate(Bundle state) {
@@ -210,6 +210,7 @@ public final class MainActivity extends Activity {
             active = VK;
             vkProbing = true;
             probeAttempts = 0;
+            probeDeadline = SystemClock.uptimeMillis() + 1200;
         }
         if (active == AUTO && glOpen(surface, ball, font)) {
             active = GL;
@@ -283,6 +284,10 @@ public final class MainActivity extends Activity {
     private final Choreographer.FrameCallback frame = now -> {
         scheduled = false;
         if (!resumed || active == AUTO) return;
+        if (vkProbing && SystemClock.uptimeMillis() >= probeDeadline) {
+            glFallback("Vulkan startup frame verification timed out");
+            return;
+        }
         if (scene == GAME && !won()) {
             if (time == 0 || now < time) time = now;
             if (now - time > 6 * STEP) time = now - 6 * STEP;
